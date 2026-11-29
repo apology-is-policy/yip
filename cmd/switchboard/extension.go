@@ -1,0 +1,179 @@
+package main
+
+// #include "bridge.h"
+import "C"
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const (
+	extReview = int(C.EXT_REVIEW)
+	extApply  = int(C.EXT_APPLY)
+	extDoctor = int(C.EXT_DOCTOR)
+)
+
+var extensionName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+func agentArguments(v []string) ([]string, string, error) {
+	line, agent := strings.TrimSpace(v[C.EXT_LINE]), strings.TrimSpace(v[C.EXT_NAME])
+	if !extensionName.MatchString(line) || !extensionName.MatchString(agent) {
+		return nil, "", fmt.Errorf("enter a line and an extension name using letters, digits, hyphens or underscores")
+	}
+	runtime := v[C.EXT_ASSISTANT]
+	switch runtime {
+	case "codex", "agy":
+	case "claude":
+		switch v[C.EXT_WAKEUP] {
+		case "", "Automatic background wakeup":
+			runtime = "claude-rewake"
+		case "Live Channels":
+			runtime = "claude-channels"
+		case "During active turns":
+		default:
+			return nil, "", fmt.Errorf("choose a Claude wakeup mode")
+		}
+	default:
+		return nil, "", fmt.Errorf("choose a coding assistant")
+	}
+	args := []string{"install", "--line", line, "--as", agent, "--runtime", runtime}
+	switch v[C.EXT_WORKSPACE] {
+	case "This folder":
+	case "Another folder", "New worktree":
+		if strings.TrimSpace(v[C.EXT_FOLDER]) == "" {
+			return nil, "", fmt.Errorf("enter the workspace path")
+		}
+	case "Codex profile":
+		if v[C.EXT_ASSISTANT] != "codex" || !extensionName.MatchString(strings.TrimSpace(v[C.EXT_PROFILE])) {
+			return nil, "", fmt.Errorf("choose Codex and enter a valid profile name")
+		}
+		args = append(args, "--profile", strings.TrimSpace(v[C.EXT_PROFILE]))
+	default:
+		return nil, "", fmt.Errorf("choose where the extension will work")
+	}
+	if v[C.EXT_ASSISTANT] != "claude" && v[C.EXT_WORKSPACE] != "Codex profile" && v[C.EXT_SEAT] != "" {
+		args = append(args, "--seat")
+	}
+	if v[C.EXT_ASSISTANT] == "claude" && v[C.EXT_SHARED_SETTINGS] == "" {
+		args = append(args, "--local")
+	}
+	return args, "", nil
+}
+
+// Only the path for the chosen workspace is active. Hidden values from a
+// previous choice must never redirect installation or Doctor.
+func extensionDir(dir string, v []string) (string, error) {
+	if v[C.EXT_WORKSPACE] == "Another folder" || v[C.EXT_WORKSPACE] == "New worktree" {
+		path, err := expandHomePath(strings.TrimSpace(v[C.EXT_FOLDER]))
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(path) {
+			dir = path
+		} else {
+			dir = filepath.Join(dir, path)
+		}
+	}
+	return filepath.Abs(dir)
+}
+
+type extensionReview struct {
+	commit string
+	text   string
+}
+
+var safeDisplayArg = regexp.MustCompile("^[A-Za-z0-9/_.:@%+=,-]+$")
+
+func commandDisplay(args []string) string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if !safeDisplayArg.MatchString(arg) {
+			arg = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
+		}
+		out = append(out, arg)
+	}
+	return strings.Join(out, " ")
+}
+
+func reviewWorktree(ctx context.Context, dir, path string) (extensionReview, error) {
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return extensionReview{}, fmt.Errorf("choose an unused worktree path")
+	}
+	branch := filepath.Base(path)
+	if checked, err := runAction(ctx, "git", dir, []string{"check-ref-format", "--branch", branch}, ""); err != nil || checked != branch {
+		return extensionReview{}, fmt.Errorf("the last part of the path must be a valid new branch name")
+	}
+	oid, err := runAction(ctx, "git", dir, []string{"rev-parse", "--verify", "HEAD^{commit}"}, "")
+	if err != nil {
+		return extensionReview{}, fmt.Errorf("start Switchboard in a Git repository with at least one commit")
+	}
+	if _, err := runAction(ctx, "git", dir, []string{"show-ref", "--verify", "--quiet", "refs/heads/" + branch}, ""); err == nil {
+		return extensionReview{}, fmt.Errorf("branch %s already exists; choose a new folder name or an existing checkout", branch)
+	}
+	args := []string{"git", "worktree", "add", "-b", branch, "--", path, oid}
+	return extensionReview{oid, "Create worktree: " + path + "\nNew branch: " + branch + "\nStarting commit: " + oid + "\n" + commandDisplay(args) + "\nAfter creation, review the extension settings in the new checkout."}, nil
+}
+
+func runExtension(ctx context.Context, yip, dir string, args, values []string, task int, reviewed string) (string, string, error) {
+	target, err := extensionDir(dir, values)
+	if err != nil {
+		return "", "", err
+	}
+	if values[C.EXT_WORKSPACE] == "New worktree" {
+		plan, err := reviewWorktree(ctx, dir, target)
+		if err != nil {
+			return "", "", err
+		}
+		planID := fmt.Sprintf("%x", sha256.Sum256([]byte(plan.text)))
+		if task == extReview {
+			return plan.text, planID, nil
+		}
+		if task != extApply || reviewed != planID {
+			return "", "", fmt.Errorf("the worktree plan changed; review again")
+		}
+		msg, err := runAction(ctx, "git", dir, []string{"worktree", "add", "-b", filepath.Base(target), "--", target, plan.commit}, "")
+		return msg, "", err
+	}
+	if st, err := os.Stat(target); err != nil || !st.IsDir() {
+		return "", "", fmt.Errorf("choose an existing folder: %s", target)
+	}
+	switch task {
+	case extReview:
+		msg, err := runAction(ctx, yip, target, append([]string{"install-preview"}, args[1:]...), "")
+		if err != nil {
+			return msg, "", err
+		}
+		header, body, ok := strings.Cut(msg, "\n")
+		id, prefix := strings.CutPrefix(header, "Plan ")
+		decoded, err := hex.DecodeString(id)
+		if !ok || !prefix || err != nil || len(decoded) != 32 {
+			return "", "", fmt.Errorf("this Yip binary did not return an installation plan")
+		}
+		return body + "\n\nCommand: " + commandDisplay(append([]string{yip}, args...)), id, nil
+	case extApply:
+		if reviewed == "" {
+			return "", "", fmt.Errorf("review this installation first")
+		}
+		msg, err := runAction(ctx, yip, target, append([]string{"install-reviewed", reviewed}, args[1:]...), "")
+		return msg, "", err
+	case extDoctor:
+		doctor := []string{"doctor"}
+		for i := 1; i < len(args); i++ {
+			if args[i] == "--line" || args[i] == "--as" || args[i] == "--profile" || args[i] == "--runtime" {
+				doctor = append(doctor, args[i], args[i+1])
+				i++
+			}
+		}
+		msg, err := runAction(ctx, yip, target, doctor, "")
+		return msg, "", err
+	default:
+		return "", "", fmt.Errorf("unknown extension action")
+	}
+}

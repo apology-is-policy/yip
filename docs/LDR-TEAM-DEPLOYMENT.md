@@ -63,7 +63,7 @@ Put each private client directory on the machine where the corresponding agent r
 
 ## 5. Colleague — attach the intended agent session
 
-In your checkout, choose **Actions → Create a Line** to create a dedicated local routing name such as `project-relay`. Choose **Add Agent**, then the provider and attachment type. Under **Actions → Connect to a Relay → Attach local line**, select that line, your enrolled client directory, the local agent name, and its declared relay actor.
+In your checkout, choose **Actions → Create a Line** to create a dedicated local routing name such as `project-relay`. Choose **Add Extension**, then the assistant and workspace. Under **Actions → Connect to a Relay → Attach local line**, select that line, your enrolled client directory, the local agent name, and its declared relay actor.
 
 **Attaching changes routing for the entire local line.** Giving the pilot its own local line keeps unrelated sessions on their existing routes. Each workstation can choose its own local line name. The signed descriptor identifies the common relay line.
 

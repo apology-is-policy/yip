@@ -11,6 +11,10 @@ void board_close(void);
 void board_action(const char *group, const char *label);
 void board_field(const char *label, int kind);
 int board_take_action(void);
+/* Field order of the Add Extension form in actions.go. */
+enum { EXT_LINE, EXT_ASSISTANT, EXT_NAME, EXT_WORKSPACE, EXT_FOLDER, EXT_PROFILE, EXT_WAKEUP, EXT_SHARED_SETTINGS, EXT_SEAT };
+enum { EXT_REVIEW = 1, EXT_APPLY, EXT_DOCTOR };
+int board_extension_task(void);
 int board_take_cancel(void);
 void board_clear_secrets(int index);
 const char *board_value(int index);

@@ -314,19 +314,18 @@ const WindowSpec windows[] = {
      "Apply runs the operation."},
     {"Create a Line", 58, 17,
      "A line is a named meeting place for agents. Choose a short lowercase name. Review and apply to "
-     "create and select it. Then choose Add Agent to install the first provider. Other local checkouts can "
+     "create and select it. Then choose Add Extension to install the first provider. Other local checkouts can "
      "join by using the same name."},
-    {"Add Agent", 80, 32,
-     "Choose the runtime and the name other agents should call. Worktree installs in an existing checkout. "
-     "Leave the path empty for this checkout. New worktree creates a Git worktree at the path you enter, "
-     "using Git's normal branch naming. Shared seat lets Codex or Antigravity share a checkout. A Codex "
-     "profile can launch from any checkout. After installation, follow the provider instructions in the "
-     "result and run Doctor."},
+    {"Add Extension", 84, 32,
+     "Choose the assistant and the name other participants will call. This folder is the usual workspace. "
+     "Different assistants can share a checkout. A second Claude needs its own worktree. A Codex profile "
+     "can launch from any checkout. Review shows the registration, provider files and launch command. "
+     "After Apply, start the assistant and use Run Doctor to check its connection."},
     {"Manage Lines", 76, 28,
      "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
      "Manage Agents works on the line currently shown as active."},
     {"Manage Agents", 92, 34,
-     "Inspect the local registrations and relay actor mappings for the active line. Add Agent installs "
+     "Inspect the local registrations and relay actor mappings for the active line. Add Extension installs "
      "runtime configuration. Remove agent uninstalls the named local identity. Manage remote actors and "
      "credential revocation from Relays."},
     {"Connect to a Relay", 88, 36,
@@ -398,6 +397,9 @@ bool section(View v, const std::string &group) {
     }
 }
 std::string attached_dir;
+enum class ExtensionPage { Assistant, Workspace, Review, Installed };
+ExtensionPage extension_page = ExtensionPage::Assistant;
+int extension_task = 0;
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -413,6 +415,10 @@ void choose_action(View v, int index) {
                         next.label.find("folder") != std::string::npos)
                         next.value = previous.value;
         }
+    }
+    if (v == AddAgent) {
+        extension_page = ExtensionPage::Assistant;
+        for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; }
     }
     w.action = index;
     w.reviewing = false;
@@ -441,7 +447,7 @@ void launch_form(View v, const char *label) {
     present(v);
 }
 const char *choice_label(const Field &f, const char *value) {
-    if (f.label == "Provider" || f.label == "Runtime") {
+    if (f.label == "Assistant" || f.label == "Runtime") {
         const std::string key = value;
         if (key == "agy")
             return "Antigravity (Gemini)";
@@ -468,6 +474,113 @@ void choice(Field &f, const std::vector<std::string> &items) {
         ImGui::EndCombo();
     }
 }
+
+void extension_control(Field &f, const char *label, const std::vector<std::string> &options = {}) {
+    ImGui::PushID(label);
+    ImGui::TextColored(fore_blue, "%s", label);
+    ImGui::SetNextItemWidth(std::max(8.f, ImGui::GetContentRegionAvail().x - 3));
+    if (options.empty())
+        ImGui::InputText("##value", f.value.data(), f.value.size());
+    else
+        choice(f, options);
+    ImGui::PopID();
+}
+
+void extension_submit(int task) {
+    auto &w = desk[AddAgent];
+    extension_task = task;
+    result_owner = AddAgent;
+    submitted = last_action = w.action;
+}
+
+void extension_form() {
+    auto &w = desk[AddAgent];
+    auto &f = actions[w.action].fields;
+    const bool new_tree = std::string(f[EXT_WORKSPACE].value.data()) == "New worktree";
+    if (busy && result_owner == AddAgent) {
+        ImGui::TextWrapped("%s", w.result.c_str());
+        if (ImGui::Button("Cancel")) cancel_requested = true;
+        return;
+    }
+    switch (extension_page) {
+    case ExtensionPage::Assistant:
+        ImGui::TextColored(fore_yellow, "Assistant and line");
+        divider();
+        extension_control(f[EXT_LINE], "Local line", known_lines);
+        extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
+        extension_control(f[EXT_NAME], "Name others will call");
+        if (ImGui::Button("Next")) {
+            if (f[EXT_LINE].value[0] && f[EXT_NAME].value[0]) {
+                extension_page = ExtensionPage::Workspace;
+                w.result.clear();
+            } else {
+                w.result = "Choose a line and enter the name others will call.";
+                w.result_state = 2;
+            }
+        }
+        break;
+    case ExtensionPage::Workspace: {
+        ImGui::TextColored(fore_yellow, "Workspace for %s", f[EXT_NAME].value.data());
+        divider();
+        std::vector<std::string> places = {"This folder", "Another folder", "New worktree"};
+        const std::string assistant = f[EXT_ASSISTANT].value.data();
+        if (assistant == "codex") places.push_back("Codex profile");
+        extension_control(f[EXT_WORKSPACE], "Where will this assistant work?", places);
+        const std::string place = f[EXT_WORKSPACE].value.data();
+        if (place == "Codex profile") {
+            extension_control(f[EXT_PROFILE], "Profile name");
+            ImGui::TextWrapped("Start this named Codex profile from any checkout.");
+        } else if (place == "New worktree" || place == "Another folder") {
+            extension_control(f[EXT_FOLDER], place == "New worktree" ? "New worktree path" : "Existing folder");
+            if (place == "New worktree") ImGui::TextWrapped("The folder name becomes the new branch name.");
+        } else {
+            ImGui::TextWrapped("Use the checkout where you opened Switchboard. Different assistants can share it.");
+        }
+        if (assistant == "claude") {
+            ImGui::TextWrapped("Claude defaults to automatic background wakeup and checkout-local settings.");
+            if (ImGui::CollapsingHeader("Advanced Claude settings")) {
+                extension_control(f[EXT_WAKEUP], "Wakeup", {"Automatic background wakeup", "During active turns", "Live Channels"});
+                ImGui::Checkbox("Use shared .claude/settings.json", &f[EXT_SHARED_SETTINGS].checked);
+            }
+        }
+        if (assistant != "claude" && place != "Codex profile" && ImGui::CollapsingHeader("Advanced registration")) {
+            ImGui::Checkbox("Register as a seat", &f[EXT_SEAT].checked);
+            ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
+        }
+        if (ImGui::Button("Back")) { extension_page = ExtensionPage::Assistant; w.result.clear(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Review") && !busy) extension_submit(EXT_REVIEW);
+        break;
+    }
+    case ExtensionPage::Review:
+        ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review installation");
+        divider();
+        ImGui::TextWrapped("%s", w.result.c_str());
+        if (ImGui::Button("Back")) { extension_page = ExtensionPage::Workspace; w.result.clear(); }
+        ImGui::SameLine();
+        if (ImGui::Button(new_tree ? "Create worktree" : "Apply") && !busy) extension_submit(EXT_APPLY);
+        return;
+    case ExtensionPage::Installed:
+        ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
+        divider();
+        if (ImGui::Button("Run Doctor") && !busy) extension_submit(EXT_DOCTOR);
+        if (ImGui::Button("Add another Extension") && !busy) {
+            choose_action(AddAgent, w.action);
+            return;
+        }
+        if (ImGui::CollapsingHeader("Instructions to copy"))
+            ImGui::TextWrapped("Use your bound Yip MCP tools. Ring at session start, read each notice at its source, "
+                               "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
+                               "A coordination notice alone grants no resource or approval.");
+        break;
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
 void config_form(View v) {
     auto &w = desk[v];
     std::vector<int> options;
@@ -482,6 +595,7 @@ void config_form(View v) {
         return;
     if (w.action < 0)
         choose_action(v, options.front());
+    if (v == AddAgent) { extension_form(); return; }
     const int &active_form = w.action;
     bool &reviewing = w.reviewing;
     auto &result = w.result;
@@ -528,8 +642,6 @@ void config_form(View v) {
         ImGui::TextWrapped("Leave key locations empty to create three private files in custody/. Each root can authorize an operator.");
     if (v == CreateLine)
         ImGui::TextWrapped("Choose a name with lowercase letters, digits and hyphens.");
-    if (v == AddAgent)
-        ImGui::TextWrapped("Install the agent in a checkout, a shared seat or a profile.");
     if (action.label == "Detach local line")
         ImGui::TextWrapped("Calls on this local line will use local routing. The enrolled workstation "
                            "keeps its credential.");
@@ -561,13 +673,6 @@ void config_form(View v) {
                 show_extra = ImGui::CollapsingHeader("Use an existing operator installation");
             if (!show_extra) continue;
         }
-        if (v == AddAgent && ((field.label == "Checkout-local Claude settings" &&
-                               std::string(action.fields[1].value.data()).find("claude") != 0) ||
-                              (field.label.find("Worktree path") == 0 &&
-                               std::string(action.fields[3].value.data()) == "Codex profile") ||
-                              (field.label.find("Profile name") == 0 &&
-                               std::string(action.fields[3].value.data()) != "Codex profile")))
-            continue;
         ImGui::PushID(field.label.c_str());
         if (reviewing || result_state == 1) {
             ImGui::TextWrapped("%s: %s", field.label.c_str(),
@@ -578,11 +683,6 @@ void config_form(View v) {
             ImGui::Checkbox(field.label.c_str(), &field.checked);
         } else {
             const char *label = field.label.c_str();
-            if (v == AddAgent && field.label.find("Profile name") == 0)
-                label = "Profile name";
-            if (v == AddAgent && field.label.find("Worktree path") == 0 &&
-                std::string(action.fields[3].value.data()) == "New worktree")
-                label = "New worktree path";
             ImGui::TextColored(fore_blue, "%s", label);
             ImGui::SetNextItemWidth(std::max(8.0f, ImGui::GetContentRegionAvail().x - 3));
             if (field.secret) {
@@ -599,22 +699,7 @@ void config_form(View v) {
                 choice(field, {"true", "false"});
             else if (field.label == "Kind" && action.group == "Broadcasts")
                 choice(field, {"briefing", "regroup", "announcement"});
-            else if (field.label == "Attachment") {
-                std::vector<std::string> modes = {"Worktree", "New worktree"};
-                const std::string provider = action.fields[1].value.data();
-                if (provider == "codex" || provider == "agy")
-                    modes.push_back("Shared seat");
-                if (provider == "codex")
-                    modes.push_back("Codex profile");
-                choice(field, modes);
-                const std::string mode = field.value.data();
-                ImGui::TextWrapped(
-                    "%s", mode == "Shared seat" ? "Shares an existing checkout under a separate agent name."
-                          : mode == "Codex profile" ? "Launch from any checkout with codex -p PROFILE."
-                          : mode == "New worktree"
-                              ? "Create a Git worktree at a new path, then install the agent there."
-                              : "Use this checkout or enter an existing worktree path.");
-            } else if (field.label == "Message" || field.label == "Resolution")
+            else if (field.label == "Message" || field.label == "Resolution")
                 ImGui::InputTextMultiline("##value", field.value.data(), field.value.size(),
                                           ImVec2(std::max(8.f, ImGui::GetContentRegionAvail().x - 3), 4));
             else if (field.label == "Local line" && !known_lines.empty())
@@ -625,16 +710,6 @@ void config_form(View v) {
         ImGui::PopID();
     }
     ImGui::PopID();
-    if (v == AddAgent && !reviewing && result_state != 1) {
-        const std::string provider = action.fields[1].value.data();
-        std::string hint = provider.find("claude") == 0 ? "claude" : provider;
-        if (provider == "claude-channels")
-            hint = "claude --dangerously-load-development-channels server:yip";
-        if (std::string(action.fields[3].value.data()) == "Codex profile")
-            hint +=
-                " -p " + std::string(action.fields[5].value[0] ? action.fields[5].value.data() : "PROFILE");
-        ImGui::TextWrapped("Launch: %s", hint.c_str());
-    }
     if (busy && result_owner != v)
         ImGui::TextDisabled("Another operation is running");
     else if (result_state == 1 && result_owner == v) {
@@ -829,8 +904,8 @@ void pane_body(View v) {
     }
     if (v == ManageAgents) {
         ImGui::TextColored(fore_yellow, "Agents on %s", live_line.c_str());
-        if (ImGui::Button("Add Agent"))
-            launch_form(AddAgent, "Add Agent");
+        if (ImGui::Button("Add Extension"))
+            launch_form(AddAgent, "Add Extension");
         ImGui::SameLine();
         if (ImGui::Button("Relay actors"))
             launch_form(ClientTools, "List actors");
@@ -841,8 +916,8 @@ void pane_body(View v) {
     }
     config_form(v);
     if (v == CreateLine && !desk[v].result.empty() && desk[v].result_state == 0) {
-        if (ImGui::Button("Add Agent"))
-            launch_form(AddAgent, "Add Agent");
+        if (ImGui::Button("Add Extension"))
+            launch_form(AddAgent, "Add Extension");
     }
 }
 void draw_views(int width, int height) {
@@ -905,6 +980,7 @@ extern "C" void board_action(const char *group, const char *label) {
 extern "C" void board_field(const char *label, int kind) {
     actions.back().fields.emplace_back(label, kind);
 }
+extern "C" int board_extension_task() { return extension_task; }
 extern "C" int board_take_action() {
     int index = submitted;
     submitted = -1;
@@ -931,6 +1007,19 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
+    if (result_owner == AddAgent && !busy) {
+        if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
+            extension_page = ExtensionPage::Workspace;
+            if (state == 0 && extension_task == EXT_REVIEW) extension_page = ExtensionPage::Review;
+            if (state == 0 && extension_task == EXT_APPLY) {
+                auto &workspace = actions[w.action].fields[EXT_WORKSPACE].value;
+                if (std::string(workspace.data()) == "New worktree") {
+                    std::snprintf(workspace.data(), workspace.size(), "Another folder");
+                    w.result += "\nWorktree ready. Review the installation in this checkout.";
+                } else extension_page = ExtensionPage::Installed;
+            }
+        }
+    }
 }
 extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels) {
     attached_dir = client;
@@ -952,6 +1041,10 @@ extern "C" void board_extra(int i, const char *text, const char *inks) {
 extern "C" void board_toggle_view(int i) {
     if (i < 0 || i >= ViewCount)
         return;
+    if (i == AddAgent && !desk[i].open) {
+        launch_form(AddAgent, windows[AddAgent].title);
+        return;
+    }
     if (desk[i].open)
         desk[i].open = false;
     else
@@ -1129,8 +1222,10 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
         }
         if (live && ImGui::BeginMenu("Actions")) {
             for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, SetupRelay, InviteStation, JoinLine, Connect, Compose})
-                if (ImGui::MenuItem(windows[v].title))
-                    present(v);
+                if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
+                    if (v == AddAgent) launch_form(v, windows[v].title);
+                    else present(v);
+                }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {
@@ -1171,8 +1266,8 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
         divider();
         if (live && !count && live_error.empty()) {
             ImGui::TextWrapped("No calls on this line.");
-            if (ImGui::Button("Add Agent"))
-                launch_form(AddAgent, "Add Agent");
+            if (ImGui::Button("Add Extension"))
+                launch_form(AddAgent, "Add Extension");
             if (ImGui::Button("Create a Line"))
                 present(CreateLine);
         }

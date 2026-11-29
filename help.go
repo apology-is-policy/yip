@@ -54,6 +54,9 @@ TRANSPORT SETUP AND DIAGNOSTICS
   switch for existing delivery bindings. MCP-only operations are available via
   api; --help-agents contains their exact argument schemas.
 
+  Inspect local registration, provider paths and the launch command before installing:
+    yip install-preview --runtime claude-rewake --local --as reviewer --line myproject
+
   Claude hooks (compatible default installation):
     yip install --runtime claude --as reviewer --line myproject
     yip doctor

@@ -391,7 +391,7 @@ func check() error {
 			return fmt.Errorf("missing Roadmaps window at %v", size)
 		}
 	}
-	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Agent", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
+	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
 	for _, size := range [][2]int{{124, 36}, {80, 24}, {40, 10}} {
 		screen.SetSize(size[0], size[1])
 		for i, title := range titles {
@@ -545,6 +545,78 @@ func check() error {
 	}
 	actionStatus("", false, false)
 	C.board_toggle_view(16)
+	// Exercise the same form and event queue as a real operator. Review must
+	// be a distinct read-only request, including after Back and retry.
+	screen.SetSize(92, 28)
+	C.board_toggle_view(6)
+	draw(idle)
+	clickLabel := func(label string, dy int) error {
+		grid := draw(idle)
+		for y, row := range strings.Split(grid, "\n") {
+			if at := strings.Index(row, label); at >= 0 {
+				click(len([]rune(row[:at]))+1, y+dy)
+				return nil
+			}
+		}
+		return fmt.Errorf("missing extension control %q\n%s", label, grid)
+	}
+	if err := clickLabel("Name others will call", 1); err != nil {
+		return err
+	}
+	for _, r := range "sable" {
+		C.board_key(0, C.uint(r))
+		draw(idle)
+	}
+	if err := clickLabel("Next", 0); err != nil {
+		return err
+	}
+	if grid := draw(idle); !strings.Contains(grid, "This folder") || !strings.Contains(grid, "Advanced Claude settings") {
+		return fmt.Errorf("missing default extension workspace\n%s", grid)
+	}
+	reviewExtension := func() error {
+		if err := clickLabel("Review", 0); err != nil {
+			return err
+		}
+		idx := int(C.board_take_action())
+		if idx < 0 || actions[idx].command != "@agent" || C.board_extension_task() != C.EXT_REVIEW ||
+			C.GoString(C.board_value(2)) != "sable" {
+			return fmt.Errorf("review submitted the wrong operation")
+		}
+		actionStatus("Create .mcp.json\nLaunch: claude", false, false)
+		return nil
+	}
+	if err := reviewExtension(); err != nil {
+		return err
+	}
+	if err := clickLabel("Back", 0); err != nil {
+		return err
+	}
+	if C.board_take_action() >= 0 {
+		return fmt.Errorf("back applied an installation")
+	}
+	if err := reviewExtension(); err != nil {
+		return err
+	}
+	if err := clickLabel("Apply", 0); err != nil {
+		return err
+	}
+	if C.board_take_action() < 0 || C.board_extension_task() != C.EXT_APPLY {
+		return fmt.Errorf("Apply lost the reviewed extension")
+	}
+	actionStatus("Launch: claude", false, false)
+	if err := clickLabel("Run Doctor", 0); err != nil {
+		return err
+	}
+	if C.board_take_action() < 0 || C.board_extension_task() != C.EXT_DOCTOR {
+		return fmt.Errorf("missing installed extension diagnostics")
+	}
+	actionStatus("Start the assistant to check its connection", false, true)
+	if err := clickLabel("Add another Extension", 0); err != nil {
+		return err
+	}
+	if grid := draw(idle); !strings.Contains(grid, "Name others will call") || strings.Contains(grid, "sable") {
+		return fmt.Errorf("new extension reused the previous identity\n%s", grid)
+	}
 	fmt.Println("Switchboard views, ImTUI palette, minimizer states, one-row menu, frame spacing, drag, resize, selection and Unicode verified")
 	return nil
 }

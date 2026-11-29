@@ -113,7 +113,7 @@ var actions = []boardAction{
 	form("Enroll workstation", "Activate reader epoch", "ldr epoch activate", adminDir, operatorKey),
 	form("Enroll workstation", "Revoke credential", "ldr join revoke", adminDir, operatorKey, field("Credential ID", "--cred-id")),
 	form("Create a Line", "Create a Line", "switchboard --create-line", field("Line name", "")),
-	form("Add Agent", "Add Agent", "@agent", lineField, field("Provider", ""), field("Agent name", ""), field("Attachment", ""), optional("Worktree path", ""), optional("Profile name", ""), toggle("Checkout-local Claude settings", "--local")),
+	form("Add Extension", "Add Extension", "@agent", lineField, field("Assistant", ""), field("Extension name", ""), field("Workspace", ""), optional("Folder", ""), optional("Profile name", ""), field("Claude wakeup", ""), toggle("Use shared Claude settings", ""), toggle("Register a seat explicitly", "")),
 	form("Manage Lines", "View another line", "@line", lineField),
 	form("Manage Agents", "Remove agent", "uninstall", lineField, field("Agent name", "--as"), profileField),
 	form("Diagnostics", "Run Doctor", "doctor", runtimeField, profileField, optional("Line", "--line")),
@@ -167,42 +167,6 @@ var actions = []boardAction{
 	form("Calls", "Arbitrate local dispute", "switchboard --arbitrate", lineField, field("Call ID", "--call"), field("Dispute ID", "--dispute"), byField, field("Resolution", "@stdin")),
 }
 
-// Resolve the setup choices before invoking install in the requested checkout.
-func agentArguments(values []string) ([]string, string, error) {
-	line, provider, agent, mode := strings.TrimSpace(values[0]), values[1], strings.TrimSpace(values[2]), values[3]
-	if line == "" || agent == "" || strings.HasPrefix(line, "-") || strings.HasPrefix(agent, "-") {
-		return nil, "", fmt.Errorf("enter a line and an agent name")
-	}
-	switch provider {
-	case "codex", "agy", "claude", "claude-channels", "claude-rewake":
-	default:
-		return nil, "", fmt.Errorf("choose a provider")
-	}
-	args := []string{"install", "--line", line, "--as", agent, "--runtime", provider}
-	switch mode {
-	case "Worktree", "New worktree":
-		if mode == "New worktree" && strings.TrimSpace(values[4]) == "" {
-			return nil, "", fmt.Errorf("enter a new worktree path")
-		}
-	case "Shared seat":
-		if provider != "codex" && provider != "agy" {
-			return nil, "", fmt.Errorf("shared seats require Codex or Antigravity")
-		}
-		args = append(args, "--seat")
-	case "Codex profile":
-		if provider != "codex" || strings.TrimSpace(values[5]) == "" || strings.HasPrefix(values[5], "-") {
-			return nil, "", fmt.Errorf("choose Codex and enter a profile name")
-		}
-		args = append(args, "--profile", strings.TrimSpace(values[5]))
-	default:
-		return nil, "", fmt.Errorf("choose an attachment")
-	}
-	if strings.HasPrefix(provider, "claude") && values[6] != "" {
-		args = append(args, "--local")
-	}
-	return args, "", nil
-}
-
 func expandHomePath(path string) (string, error) {
 	if !strings.HasPrefix(path, "~/") {
 		return path, nil
@@ -212,39 +176,6 @@ func expandHomePath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, path[2:]), nil
-}
-
-func installBoardAgent(ctx context.Context, yip, dir string, args, values []string) (string, error) {
-	path := strings.TrimSpace(values[4])
-	if path != "" && values[3] != "Codex profile" {
-		var err error
-		path, err = expandHomePath(path)
-		if err != nil {
-			return "", err
-		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
-		}
-		path, err = filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		if values[3] == "New worktree" {
-			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				return "", fmt.Errorf("choose an unused worktree path")
-			}
-			output, err := runAction(ctx, "git", dir, []string{"worktree", "add", "--", path}, "")
-			if err != nil {
-				return output, err
-			}
-		}
-		dir = path
-	}
-	msg, err := runAction(ctx, yip, dir, args, "")
-	if err != nil && values[3] == "New worktree" {
-		msg += "\nWorktree created at " + dir + ". Select Worktree to retry installation there."
-	}
-	return msg, err
 }
 
 func cstrings(values ...string) ([]*C.char, func()) {
