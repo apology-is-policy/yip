@@ -26,7 +26,7 @@ Set up a relay
   initialize                                        (on the operator workstation)
 Pair directly through the relay
   pair-invite [(--setup <operator setup folder> | --admin-dir <admin client> --operator-key <path>) --namespace <name> [--actor-limit N] [--no-reader] [--ttl 30m]] [--code <confirmed code>] [--wait]
-  pair-cancel
+  pair-cancel [--setup <operator setup folder> | --admin-dir <admin client> --operator-key <path>]
   pair-join   [--ticket-stdin | --ticket-file <path>] [--actor <name>] [--wait]
 Invite a workstation
   invite      (--setup <operator setup folder> | --admin-dir <admin client> --operator-key <path>) --namespace <name> [--actor-limit N] [--no-reader]
@@ -124,6 +124,9 @@ func wizardCLIWithIO(ctx context.Context, args []string, in io.Reader, out, prog
 		f.BoolVar(&a.wait, "wait", false, "wait up to two minutes for the workstation")
 	case "pair-cancel":
 		role = "operator"
+		f.StringVar(&a.setupDir, "setup", "", "operator setup folder")
+		f.StringVar(&a.admin, "admin-dir", "", "operator client directory")
+		f.StringVar(&a.operator, "operator-key", "", "operator signing key")
 	case "pair-join":
 		role = "workstation"
 		f.BoolVar(&a.ticketStdin, "ticket-stdin", false, "read pairing ticket from standard input")

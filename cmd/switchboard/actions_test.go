@@ -156,3 +156,29 @@ func TestProgressStreamExtractsFramedUpdatesWithoutPollutingOutput(t *testing.T)
 		t.Fatalf("display output = %q", got)
 	}
 }
+
+func TestPairCancelSupportsOptionalCoOperatorCredentials(t *testing.T) {
+	for _, a := range actions {
+		if a.group == "Invite a workstation" && a.label == "Cancel relay invitation" {
+			defArgs, _, err := a.arguments([]string{"/tmp/inv-one", "", ""})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDef := []string{"ldr", "wizard", "pair-cancel", "--workspace", "/tmp/inv-one"}
+			if !reflect.DeepEqual(defArgs, wantDef) {
+				t.Fatalf("default args = %q, want %q", defArgs, wantDef)
+			}
+
+			overrideArgs, _, err := a.arguments([]string{"/tmp/inv-one", "/tmp/op-admin", "/tmp/op2.key"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOverride := []string{"ldr", "wizard", "pair-cancel", "--workspace", "/tmp/inv-one", "--admin-dir", "/tmp/op-admin", "--operator-key", "/tmp/op2.key"}
+			if !reflect.DeepEqual(overrideArgs, wantOverride) {
+				t.Fatalf("override args = %q, want %q", overrideArgs, wantOverride)
+			}
+			return
+		}
+	}
+	t.Fatal("missing Invite a workstation / Cancel relay invitation form")
+}
