@@ -292,6 +292,10 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					C.board_toggle_view(6) // Add Extension
 					continue
 				}
+				if e.Key() == tcell.KeyF9 || e.Key() == tcell.KeyF10 {
+					C.board_extension_shortcut(C.int(9 + e.Key() - tcell.KeyF9))
+					continue
+				}
 				if e.Key() >= tcell.KeyF3 && e.Key() <= tcell.KeyF7 {
 					C.board_toggle_view(C.int(e.Key() - tcell.KeyF3))
 					continue
