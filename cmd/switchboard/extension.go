@@ -167,13 +167,7 @@ func runExtension(ctx context.Context, yip, dir string, args, values []string, t
 		if err != nil {
 			return msg, "", err
 		}
-		header, body, ok := strings.Cut(msg, "\n")
-		id, prefix := strings.CutPrefix(header, "Plan ")
-		decoded, err := hex.DecodeString(id)
-		if !ok || !prefix || err != nil || len(decoded) != 32 {
-			return "", "", fmt.Errorf("this Yip binary did not return an installation plan")
-		}
-		return body + "\n\nCommand: " + commandDisplay(append([]string{yip}, args...)), id, nil
+		return parseReviewedPlan(msg, commandDisplay(append([]string{yip}, args...)))
 	case extApply:
 		if reviewed == "" {
 			return "", "", fmt.Errorf("review this installation first")
@@ -192,5 +186,69 @@ func runExtension(ctx context.Context, yip, dir string, args, values []string, t
 		return msg, "", err
 	default:
 		return "", "", fmt.Errorf("unknown extension action")
+	}
+}
+
+func parseReviewedPlan(msg, command string) (string, string, error) {
+	header, body, ok := strings.Cut(msg, "\n")
+	id, prefix := strings.CutPrefix(header, "Plan ")
+	decoded, err := hex.DecodeString(id)
+	if !ok || !prefix || err != nil || len(decoded) != 32 {
+		return "", "", fmt.Errorf("this Yip binary did not return a reviewable plan")
+	}
+	if command != "" {
+		body += "\n\nCommand: " + command
+	}
+	return body, id, nil
+}
+
+func settingsArguments(v []string) ([]string, string, error) {
+	if !extensionName.MatchString(v[0]) || !extensionName.MatchString(v[1]) {
+		return nil, "", fmt.Errorf("select a registered extension on the active line")
+	}
+	args := []string{"ext", "settings", "--line", v[0], "--as", v[1]}
+	switch v[2] {
+	case "Keep current":
+	case "Local to this checkout":
+		args = append(args, "--instructions", "local")
+	case "Shared with the team":
+		args = append(args, "--instructions", "team")
+	case "Copy instructions myself":
+		args = append(args, "--instructions", "copy")
+	default:
+		return nil, "", fmt.Errorf("choose a project instructions setting")
+	}
+	switch v[3] {
+	case "Keep current":
+	case "Show in Git":
+		args = append(args, "--show-local")
+	case "Exclude eligible files":
+		args = append(args, "--exclude-local")
+	default:
+		return nil, "", fmt.Errorf("choose Git visibility")
+	}
+	return args, "", nil
+}
+
+func runWorkspaceSettings(ctx context.Context, yip, dir string, args []string, task int, reviewed string) (string, string, error) {
+	switch task {
+	case int(C.EXT_INSPECT):
+		// Selections in the form are drafts. Inspect reads saved settings.
+		msg, err := runAction(ctx, yip, dir, args[:6], "")
+		return msg, "", err
+	case extReview:
+		msg, err := runAction(ctx, yip, dir, append(args, "--preview"), "")
+		if err != nil {
+			return msg, "", err
+		}
+		return parseReviewedPlan(msg, "")
+	case extApply:
+		if reviewed == "" {
+			return "", "", fmt.Errorf("review these settings first")
+		}
+		msg, err := runAction(ctx, yip, dir, append(args, "--apply-plan", reviewed), "")
+		return msg, "", err
+	default:
+		return "", "", fmt.Errorf("unknown workspace settings action")
 	}
 }

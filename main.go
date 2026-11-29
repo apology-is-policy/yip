@@ -240,6 +240,10 @@ func main() {
 			}
 		}
 	}
+	if cmd == "ext" {
+		check(extensionSettings(args, as, os.Stdout))
+		return
+	}
 	if cmd == "ldr" {
 		if as != "" && first(args) == "attach" {
 			args = append(args, "--as", as)

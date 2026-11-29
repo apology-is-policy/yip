@@ -126,14 +126,15 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		}
 	}()
 	type completion struct {
-		message  string
-		err      error
-		canceled bool
-		reviewID string
+		message     string
+		err         error
+		canceled    bool
+		reviewID    string
+		actionIndex int
 	}
 	finished := make(chan completion, 1)
 	progressCh := make(chan string, 8)
-	var reviewedExtension string
+	reviewedPlans := map[int]string{}
 	var cancelAction context.CancelFunc
 	defer func() {
 		if cancelAction != nil {
@@ -169,7 +170,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			}
 			C.board_clear_secrets(C.int(index))
 			extTask := int(C.board_extension_task())
-			priorReview := reviewedExtension
+			priorReview := reviewedPlans[index]
+			delete(reviewedPlans, index)
 			args, body, err := a.arguments(values)
 			if err != nil {
 				actionStatus(err.Error(), false, true)
@@ -208,6 +210,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					var err error
 					if a.command == "@agent" {
 						msg, reviewID, err = runExtension(actCtx, yip, dir, args, values, extTask, priorReview)
+					} else if a.command == "@workspace" {
+						msg, reviewID, err = runWorkspaceSettings(actCtx, yip, dir, args, extTask, priorReview)
 					} else {
 						msg, err = runActionWithProgress(actCtx, yip, dir, args, body, func(status string) {
 							select {
@@ -231,7 +235,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					if msg == "" && err == nil {
 						msg = a.label + " completed"
 					}
-					finished <- completion{message: msg, err: err, canceled: actCtx.Err() == context.Canceled && ctx.Err() == nil, reviewID: reviewID}
+					finished <- completion{message: msg, err: err, canceled: actCtx.Err() == context.Canceled && ctx.Err() == nil, reviewID: reviewID, actionIndex: index}
 				}()
 			}
 		}
@@ -246,7 +250,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			}
 		case r := <-finished:
 			if r.reviewID != "" {
-				reviewedExtension = r.reviewID
+				reviewedPlans[r.actionIndex] = r.reviewID
 			}
 			if cancelAction != nil {
 				cancelAction()

@@ -18,7 +18,8 @@ type workspaceOwner struct {
 	Hide                    bool
 	Docs                    map[string]string
 	Created                 []string
-	Hidden                  []string // exact repository-relative paths first created by this setup
+	Hidden                  []string          // eligible paths this extension requests to exclude
+	PluginDigests           map[string]string `json:",omitempty"` // exact generated Antigravity files
 }
 
 type workspaceLedger struct {
@@ -32,6 +33,7 @@ type workspaceLedger struct {
 type workspaceStore struct {
 	root, common, exclude, path string
 	state                       workspaceLedger
+	rebased                     bool
 }
 
 func workspaceLocation(root string) (workspaceStore, error) {
@@ -60,14 +62,55 @@ func workspaceLocation(root string) (workspaceStore, error) {
 }
 
 func (w *workspaceStore) load() error {
-	w.state = workspaceLedger{Version: 1, Owners: map[string]workspaceOwner{}, Files: map[string]workspaceBlock{}, Prepared: map[string][]string{}}
+	w.state = workspaceLedger{}
+	if _, err := os.Stat(w.path); os.IsNotExist(err) {
+		w.state = workspaceLedger{Version: 1, Owners: map[string]workspaceOwner{}, Files: map[string]workspaceBlock{}, Prepared: map[string][]string{}}
+		return nil
+	} else if err != nil {
+		return err
+	}
 	if err := readState(w.path, &w.state); err != nil {
 		return err
 	}
 	if w.state.Version != 1 || w.state.Owners == nil || w.state.Files == nil || w.state.Prepared == nil {
 		return fmt.Errorf("invalid workspace ownership record %s", w.path)
 	}
+	for _, o := range w.state.Owners {
+		for p := range o.Docs {
+			if filepath.Dir(p) != o.Root || !workspaceDocPath(p) {
+				return fmt.Errorf("unexpected instruction path in %s", w.path)
+			}
+		}
+		for p := range o.PluginDigests {
+			if !strings.HasPrefix(p, ".agents/plugins/yip/") || !slices.Contains(runtimeLocalPaths("agy", false), p) {
+				return fmt.Errorf("unexpected plugin path in %s", w.path)
+			}
+		}
+	}
+	for _, p := range w.state.Pending {
+		if p.Path == w.exclude && w.exclude != "" {
+			continue
+		}
+		parent := filepath.Dir(p.Path)
+		if !workspaceDocPath(p.Path) || !filepath.IsAbs(parent) || filepath.Clean(p.Path) != p.Path {
+			return fmt.Errorf("unexpected pending instruction path in %s", w.path)
+		}
+		if parent != w.root {
+			other, err := workspaceLocation(parent)
+			if err != nil || w.common == "" || other.common != w.common || parent != checkoutRoot(parent) {
+				return fmt.Errorf("pending instruction path is outside this repository: %s", p.Path)
+			}
+		}
+	}
 	return nil
+}
+
+func workspaceDocPath(path string) bool {
+	switch filepath.Base(path) {
+	case "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md":
+		return true
+	}
+	return false
 }
 
 func (w *workspaceStore) read(path string) (workspaceFile, error) {
@@ -83,9 +126,69 @@ func (w *workspaceStore) read(path string) (workspaceFile, error) {
 	return f, nil
 }
 
+// Rebase only during preview or fingerprint-checked apply. Ordinary cleanup
+// still requires the original fingerprints before replaying a pending edit.
+func (w *workspaceStore) prepareReview() error {
+	for i, p := range w.state.Pending {
+		f, err := readWorkspaceFile(p.Path)
+		if err != nil {
+			return err
+		}
+		digest := f.digest()
+		if digest == p.Before || digest == p.After {
+			continue
+		}
+		if p.Transition == nil {
+			_, err := p.result(f)
+			return err
+		}
+		from, to := p.Transition.From, p.Transition.To
+		exclude := p.Path == w.exclude
+		start, end, err := locateWorkspaceBlock(p.Path, f.text, exclude)
+		if err != nil {
+			return err
+		}
+		if start < 0 && to.Text == "" || start >= 0 && f.text[start:end] == to.Text {
+			// The prior write landed. Preserve any newly added surrounding text.
+			p.Before, p.After = digest, digest
+			p.Start, p.End, p.Insert = 0, 0, ""
+		} else {
+			body := ""
+			if to.Text != "" {
+				lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(to.Text, "\r\n", "\n"), "\n"), "\n")
+				if len(lines) < 3 {
+					return fmt.Errorf("invalid pending workspace block for %s", p.Path)
+				}
+				body = strings.Join(lines[1:len(lines)-1], "\n")
+			}
+			receipt, edit, err := editWorkspaceBlock(p.Path, f, from, body, exclude)
+			if err != nil {
+				return err
+			}
+			if edit == nil {
+				return fmt.Errorf("unable to reconcile a pending edit to %s", p.Path)
+			}
+			p = *edit
+			if receipt.Text != "" {
+				receipt.LocalOnly = w.state.Files[p.Path].LocalOnly
+				w.state.Files[p.Path] = receipt
+			}
+		}
+		w.state.Pending[i] = p
+		w.rebased = true
+	}
+	return nil
+}
+
 func (w *workspaceStore) finish() error {
 	if len(w.state.Pending) == 0 {
 		return nil
+	}
+	if w.rebased {
+		if err := writeState(w.path, w.state); err != nil {
+			return err
+		}
+		w.rebased = false
 	}
 	for _, p := range w.state.Pending {
 		if err := p.apply(); err != nil {
@@ -254,9 +357,26 @@ func runtimeLocalPaths(runtime string, local bool) []string {
 
 // A generated provider file can become a mixed-use configuration later.
 // Recheck its contents before continuing to hide it during a settings change.
-func machineLocalFile(path, name string) bool {
+func (w *workspaceStore) machineLocalFile(root, name string) bool {
+	path := filepath.Join(root, name)
+	if strings.HasPrefix(name, ".agents/plugins/yip/") {
+		f, err := readWorkspaceFile(path)
+		if err != nil || !f.exists {
+			return false
+		}
+		digest := f.digest()
+		for _, prior := range w.state.Owners {
+			if prior.Root == root && prior.PluginDigests[name] == digest {
+				return true
+			}
+		}
+		return false
+	}
 	base := strings.TrimSuffix(name, ".yip-backup")
 	switch base {
+	case ".codex/yip-install.lock", ".agents/yip-install.lock":
+		st, err := os.Lstat(path)
+		return err == nil && st.Mode().IsRegular() && st.Size() == 0
 	case ".mcp.json":
 		m, err := readJSON(path)
 		if err != nil {
@@ -296,7 +416,7 @@ func machineLocalFile(path, name string) bool {
 	}
 }
 
-func (w *workspaceStore) candidates(o workspaceOwner, key, mode, runtime string, local bool) ([]string, error) {
+func (w *workspaceStore) candidates(o workspaceOwner, key, mode, runtime string, local, settingsOnly bool) ([]string, error) {
 	paths := runtimeLocalPaths(runtime, local)
 	if mode == "local" {
 		for path := range o.Docs {
@@ -313,31 +433,31 @@ func (w *workspaceStore) candidates(o workspaceOwner, key, mode, runtime string,
 			continue
 		}
 		path := filepath.Join(w.root, name)
-		_, err = os.Lstat(path)
+		st, err := os.Lstat(path)
 		owned := slices.Contains(w.state.Prepared[key], name)
 		for _, prior := range w.state.Owners {
 			if prior.Root == w.root && slices.Contains(prior.Created, name) {
 				owned = true
 			}
 		}
-		if err == nil && owned && !machineLocalFile(path, name) {
+		if err == nil && owned && (!st.Mode().IsRegular() || !w.machineLocalFile(w.root, name)) {
 			owned = false
 		}
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		if block := w.state.Files[path]; block.Created && strings.HasSuffix(name, ".md") {
+		if block := w.state.Files[path]; block.Text != "" && strings.HasSuffix(name, ".md") {
 			f, err := w.read(path)
 			if err != nil {
 				return nil, err
 			}
-			owned = f.text == block.Text
+			owned = block.Created && f.text == block.Text
 		}
-		if os.IsNotExist(err) || owned {
+		if owned || os.IsNotExist(err) && (!settingsOnly || o.Docs[path] != "") {
 			result = append(result, name)
 			if runtime == "codex" && (name == ".codex/config.toml" || name == ".codex/hooks.json") {
 				backup := name + ".yip-backup"
-				if _, err := os.Lstat(filepath.Join(w.root, backup)); os.IsNotExist(err) || slices.Contains(w.state.Owners[key].Created, backup) && machineLocalFile(filepath.Join(w.root, backup), backup) {
+				if _, err := os.Lstat(filepath.Join(w.root, backup)); os.IsNotExist(err) && (!settingsOnly || slices.Contains(w.state.Owners[key].Created, backup)) || err == nil && slices.Contains(w.state.Owners[key].Created, backup) && w.machineLocalFile(w.root, backup) {
 					result = append(result, backup)
 				}
 			}
@@ -351,6 +471,7 @@ func (w *workspaceStore) plan(agent, runtime string, opts InstallOptions, local,
 	c := workspaceChange{owners: maps.Clone(w.state.Owners), files: maps.Clone(w.state.Files)}
 	key := workspaceKey(w.root, Root(), agent)
 	o := workspaceOwner{Root: w.root, Line: Root(), Agent: agent, Mode: opts.Instructions, Hide: opts.ExcludeLocal, Docs: map[string]string{}}
+	o.PluginDigests = maps.Clone(w.state.Owners[key].PluginDigests)
 	paths := map[string]bool{}
 	for k, prior := range c.owners {
 		if prior.Root == w.root && prior.Line == Root() && (prior.Agent == agent || remove && agent == "") {
@@ -369,7 +490,7 @@ func (w *workspaceStore) plan(agent, runtime string, opts InstallOptions, local,
 		}
 		if w.common != "" {
 			var err error
-			o.Created, err = w.candidates(o, key, opts.Instructions, runtime, local)
+			o.Created, err = w.candidates(o, key, opts.Instructions, runtime, local, opts.settingsOnly)
 			if err != nil {
 				return c, err
 			}
@@ -415,15 +536,28 @@ func (w *workspaceStore) plan(agent, runtime string, opts InstallOptions, local,
 		}
 		c.sources = append(c.sources, path+" "+f.digest())
 		old := w.state.Files[path]
-		if !exclude && body == "" && w.common != "" && old.Text != "" && (old.LocalOnly || opts.Instructions == "local") {
+		if !exclude && body == "" && w.common != "" && old.Text != "" {
 			tracked, err := gitTracksFile(w.root, filepath.Base(path))
 			if err != nil {
 				return c, err
 			}
 			if tracked {
-				delete(c.files, path)
-				c.report = append(c.report, "Leave the tracked instructions in "+path)
-				continue
+				keep := old.LocalOnly || opts.Instructions == "local"
+				if !keep {
+					// Team members can adopt a block into the shared Git index.
+					// Removing a workstation must preserve that shared decision.
+					indexed, err := exec.Command("git", "-C", w.root, "show", ":"+filepath.Base(path)).Output()
+					if err != nil {
+						return c, fmt.Errorf("inspect staged instructions for %s: %w", path, err)
+					}
+					normalize := func(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+					keep = strings.Contains(normalize(string(indexed)), strings.TrimSuffix(normalize(old.Text), "\n"))
+				}
+				if keep {
+					delete(c.files, path)
+					c.report = append(c.report, "Leave the tracked instructions in "+path)
+					continue
+				}
 			}
 		}
 		next, edit, err := editWorkspaceBlock(path, f, old, body, exclude)
@@ -481,22 +615,19 @@ func (w *workspaceStore) excludeBody(owners map[string]workspaceOwner, c *worksp
 	for _, name := range slices.Sorted(maps.Keys(all)) {
 		safe := true
 		for _, root := range trees {
+			path := filepath.Join(root, name)
 			owned := false
 			for _, o := range owners {
-				if o.Root == root && slices.Contains(o.Hidden, name) {
-					owned = true
+				if o.Root != root {
+					continue
 				}
-			}
-			// A newly created team document must be visible to Git immediately.
-			for _, o := range owners {
-				if o.Root == root && o.Docs[filepath.Join(root, name)] != "" && !slices.Contains(o.Hidden, name) {
+				if slices.Contains(o.Hidden, name) {
+					owned = true
+				} else if o.Docs[path] != "" || slices.Contains(o.Created, name) {
+					// A shared exclude cannot hide one user's copy and show another's.
 					safe = false
 				}
 			}
-			if owned {
-				continue
-			}
-			path := filepath.Join(root, name)
 			gone := false
 			for _, p := range c.edits {
 				if p.Path == path && p.After == "absent" {
@@ -506,10 +637,32 @@ func (w *workspaceStore) excludeBody(owners map[string]workspaceOwner, c *worksp
 			if gone {
 				continue
 			}
-			if _, err := os.Lstat(filepath.Join(root, name)); os.IsNotExist(err) {
+			st, err := os.Lstat(path)
+			if os.IsNotExist(err) {
 				continue
-			} else if err != nil {
+			}
+			if err != nil {
 				return "", err
+			}
+			// A previous owner can still have generated files on disk while
+			// uninstall is releasing its claim. Validate those bytes too.
+			for key, prior := range w.state.Owners {
+				if _, kept := owners[key]; !kept && prior.Root == root && slices.Contains(prior.Created, name) {
+					owned = true
+				}
+			}
+			if owned && st.Mode().IsRegular() {
+				if block := w.state.Files[path]; block.Text != "" {
+					current, err := w.read(path)
+					if err != nil {
+						return "", err
+					}
+					if block.Created && current.text == block.Text {
+						continue
+					}
+				} else if w.machineLocalFile(root, name) {
+					continue
+				}
 			}
 			tracked, err := gitTracksFile(root, name)
 			if err != nil {
@@ -526,6 +679,46 @@ func (w *workspaceStore) excludeBody(owners map[string]workspaceOwner, c *worksp
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+func (w *workspaceStore) verifyPluginFiles(agent string) error {
+	for _, o := range w.state.Owners {
+		if o.Line != Root() || o.Root != w.root || agent != "" && agent != o.Agent {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(o.PluginDigests)) {
+			f, err := readWorkspaceFile(filepath.Join(w.root, name))
+			if err != nil {
+				return err
+			}
+			if f.exists && f.digest() != o.PluginDigests[name] {
+				return fmt.Errorf("%s has edits since installation; move the edited file aside before replacing or removing the plugin", filepath.Join(w.root, name))
+			}
+		}
+	}
+	return nil
+}
+
+// Antigravity owns several complete files inside its plugin. Record their
+// installed bytes so a later Git settings change can recognize a user's edits.
+func (w *workspaceStore) recordPluginFiles(c workspaceChange, agent string) error {
+	key := workspaceKey(w.root, Root(), agent)
+	o := c.owners[key]
+	o.PluginDigests = map[string]string{}
+	for _, name := range o.Created {
+		if !strings.HasPrefix(name, ".agents/plugins/yip/") {
+			continue
+		}
+		f, err := readWorkspaceFile(filepath.Join(w.root, name))
+		if err != nil {
+			return err
+		}
+		if f.exists {
+			o.PluginDigests[name] = f.digest()
+		}
+	}
+	c.owners[key] = o
+	return nil
 }
 
 func (w *workspaceStore) commit(c workspaceChange, agent string) error {
@@ -557,6 +750,13 @@ func (w *workspaceStore) review(c workspaceChange, res *installResult) error {
 	res.Plan += "\n\nWorkspace settings\n" + strings.Join(c.report, "\n")
 	for _, p := range w.state.Pending {
 		res.Plan += "\nFinish previously reviewed edit: " + p.Path
+		if p.Transition != nil && p.Before != p.After {
+			if block := p.Transition.To.Text; block != "" {
+				res.Plan += "\n" + strings.TrimRight(block, "\r\n")
+			} else {
+				res.Plan += " (remove the marked block)"
+			}
+		}
 	}
 	res.PlanID = fmt.Sprintf("%x", sha256.Sum256(append([]byte(res.PlanID+"\x00"+res.Plan+"\x00"), raw...)))
 	return nil
@@ -578,6 +778,9 @@ func removeWorkspaceSettings(root, agent string) error {
 	}
 	defer unlock()
 	if err = w.load(); err != nil {
+		return err
+	}
+	if err = w.verifyPluginFiles(agent); err != nil {
 		return err
 	}
 	if err = w.finish(); err != nil {

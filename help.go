@@ -46,6 +46,9 @@ TRANSPORT SETUP AND DIAGNOSTICS
   yip --help                    human operations guide; no state writes
   yip --help-agents             agent protocol and complete tool schemas
   yip version                   build identity
+  yip ext settings --line LINE --as NAME     inspect a registered extension's workspace
+  Add --preview to review --instructions local|team|copy and --exclude-local or --show-local.
+  Repeat those options with --apply-plan DIGEST to save the reviewed settings.
   yip init                      create the state directory only (legacy/manual)
   yip read CALL --since N --since-note M    incremental transcript
   yip api attach '{"call":"CALL","path":"/absolute/path/to/file"}'

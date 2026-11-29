@@ -115,6 +115,7 @@ var actions = []boardAction{
 	form("Create a Line", "Create a Line", "switchboard --create-line", field("Line name", "")),
 	form("Add Extension", "Add Extension", "@agent", lineField, field("Assistant", ""), field("Extension name", ""), field("Workspace", ""), optional("Folder", ""), optional("Profile name", ""), field("Claude wakeup", ""), toggle("Use shared Claude settings", ""), toggle("Register a seat explicitly", ""), field("Project instructions", ""), toggle("Show local files in Git", "")),
 	form("Manage Lines", "View another line", "@line", lineField),
+	form("Extension settings", "Extension settings", "@workspace", lineField, field("Extension", "--as"), field("Project instructions", ""), field("Git visibility", "")),
 	form("Manage Agents", "Remove agent", "uninstall", lineField, field("Agent name", "--as"), profileField),
 	form("Diagnostics", "Run Doctor", "doctor", runtimeField, profileField, optional("Line", "--line")),
 	form("Diagnostics", "Re-probe overdue local endpoints", "switchboard --reprobe", lineField, byField),
@@ -214,6 +215,9 @@ func registerActions() {
 func (a boardAction) arguments(values []string) (args []string, body string, err error) {
 	if len(values) != len(a.fields) {
 		return nil, "", fmt.Errorf("invalid field count")
+	}
+	if a.command == "@workspace" {
+		return settingsArguments(values)
 	}
 	if a.command == "@agent" {
 		return agentArguments(values)

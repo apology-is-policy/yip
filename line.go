@@ -190,6 +190,7 @@ type installResult struct {
 
 // InstallOptions configures membership, delivery and optional review before installation.
 type InstallOptions struct {
+	settingsOnly bool   // update project files without running a provider installer
 	Instructions string // local, team or copy. Empty preserves legacy installer behavior.
 	ExcludeLocal bool
 	Preview      bool   // inspect registration and configuration without creating files or locks
@@ -418,6 +419,16 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 			if err = workspace.load(); err != nil {
 				return nil, err
 			}
+			if runtime == "agy" {
+				if err = workspace.verifyPluginFiles(agent); err != nil {
+					return nil, err
+				}
+			}
+			if opts.Preview || opts.ExpectedPlan != "" {
+				if err = workspace.prepareReview(); err != nil {
+					return nil, err
+				}
+			}
 			changes, err = workspace.plan(agent, runtime, opts, local, false)
 			if err != nil {
 				return nil, err
@@ -587,11 +598,16 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 		return nil, err
 	}
 	if manageWorkspace {
+		if runtime == "agy" {
+			if err := workspace.recordPluginFiles(changes, agent); err != nil {
+				return nil, err
+			}
+		}
 		if err := workspace.commit(changes, agent); err != nil {
 			return nil, fmt.Errorf("extension registered; repeat Review and Apply to finish workspace settings: %w", err)
 		}
 		res.Notes = append(res.Notes, "Workspace instructions: "+opts.Instructions+".")
-		if opts.Instructions == "copy" {
+		if opts.Instructions == "copy" || len(changes.owners[workspaceKey(root, Root(), agent)].Docs) == 0 {
 			res.Notes = append(res.Notes, workspaceInstructions)
 		}
 	}

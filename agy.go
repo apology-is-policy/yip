@@ -129,8 +129,42 @@ func agyFiles(root, bin, line, agent string, remove bool) error {
 				return fmt.Errorf("%s serves %q, not %q", pluginDir, owner, agent)
 			}
 		}
-		if err := os.RemoveAll(pluginDir); err != nil && !os.IsNotExist(err) {
-			return err
+		// Remove the four plugin files Yip supplies. A checkout may contain
+		// user notes or other assets in the same directory.
+		files := []string{"rules/AGENTS.md", "hooks.json", "mcp_config.json", "plugin.json"}
+		for _, name := range files {
+			if _, err := readWorkspaceFile(filepath.Join(pluginDir, name)); err != nil {
+				return err
+			}
+		}
+		for _, name := range files {
+			if err := os.Remove(filepath.Join(pluginDir, name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		for _, dir := range []string{filepath.Join(pluginDir, "rules", ".tmp"), filepath.Join(pluginDir, "rules"), filepath.Join(pluginDir, ".tmp"), pluginDir} {
+			st, err := os.Lstat(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !st.IsDir() {
+				continue
+			}
+			entries, err := os.ReadDir(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if len(entries) == 0 {
+				if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
 		}
 		return nil
 	}
