@@ -22,7 +22,7 @@ func TestNewWorktreeReviewIsSeparateFromProviderInstallation(t *testing.T) {
 	git("init", "-q")
 	git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "baseline")
 	dir := filepath.Join(t.TempDir(), "sable")
-	v := []string{"team", "claude", "sable", "New worktree", dir, "", "", "", ""}
+	v := []string{"team", "claude", "sable", "New worktree", dir, "", "", "", "", "", ""}
 	args, _, err := agentArguments(v)
 	if err != nil {
 		t.Fatal(err)
