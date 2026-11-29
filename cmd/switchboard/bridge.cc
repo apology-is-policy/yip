@@ -555,7 +555,8 @@ void config_form(View v) {
         if (!reviewing && result_state != 1) {
             if (action.label == "Prepare keys and sign line" && field.label.find("First root key") == 0)
                 show_extra = ImGui::CollapsingHeader("Choose key storage");
-            if ((action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation)) &&
+            if ((action.label == "Create invitation" || action.label == "Cancel relay invitation" ||
+                 (action.label == "Pair through relay" && v == InviteStation)) &&
                 field.label.find("Existing operator client") == 0)
                 show_extra = ImGui::CollapsingHeader("Use an existing operator installation");
             if (!show_extra) continue;

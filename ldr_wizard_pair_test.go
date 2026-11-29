@@ -463,6 +463,10 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	// mode 1: fail BEFORE relay processes request (network drop post-enroll, pre-complete).
 	// mode 2: let relay commit PairStateCompleted, then abort HTTP stream BEFORE client receives ack!
 	var completeFaultMode atomic.Int32
+	// Fault injection between credential_enroll (/submit #1) and key_epoch_activate:
+	// state 1 -> armed: wait for next /submit to complete, then transition to state 2;
+	// state 2 -> fail the very next /session/challenge with 503 so key_epoch_activate fails before outbox prepare!
+	var epochDialFault atomic.Int32
 
 	startServer := func(ln net.Listener) (*ldrrelay.RelayEngine, *http.Server) {
 		st, err := ldrstore.OpenFileStore(relayDir)
@@ -476,6 +480,10 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		}
 		rs := ldrrelay.NewRelayServer(eng)
 		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/session/challenge") && epochDialFault.CompareAndSwap(2, 0) {
+				http.Error(w, "simulated dial failure before key_epoch_activate", http.StatusServiceUnavailable)
+				return
+			}
 			if strings.HasSuffix(r.URL.Path, "/pair/complete") {
 				switch completeFaultMode.Load() {
 				case 1:
@@ -489,6 +497,9 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 				}
 			}
 			rs.ServeHTTP(w, r)
+			if strings.HasSuffix(r.URL.Path, "/submit") {
+				epochDialFault.CompareAndSwap(1, 2)
+			}
 		})}
 		rs.TrackConnections(hs)
 		go func() { _ = hs.Serve(tls.NewListener(ln, tlsCfg)) }()
@@ -649,5 +660,138 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	finOut, _ := wizard(true, "fault-ws", "pair-join", "", "--wait")
 	if !strings.Contains(finOut, "verified checkpoint") {
 		t.Fatalf("fault-ws did not finish activation:\n%s", finOut)
+	}
+
+	runLDR := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := LDRCLI(args, &out); err != nil {
+			t.Fatalf("ldr %v: %v (%s)", args, err, out.String())
+		}
+		return out.String()
+	}
+
+	// Regression 4 (Turn 6): Mid-enroll boundary where credential_enroll commits
+	// on the relay while key_epoch_activate has NOT committed yet (enrolled && !ready).
+	// - pair-cancel must refuse ("already committed") WITHOUT writing enrolled.txt;
+	// - even if a stale enrolled.txt is present, pair-invite must verify readyOnLine,
+	//   finish key_epoch_activate via w.enroll, deliver complete.seal, and allow the
+	//   workstation to decrypt an encrypted call!
+	invEpochOut, _ := wizard(true, "inv-epoch", "pair-invite", "", "--setup", path("operator"), "--namespace", "epoch-ws")
+	tkEpoch := extractTicketLine(t, invEpochOut)
+	wizard(true, "epoch-ws", "pair-join", tkEpoch, "--ticket-stdin", "--actor", "epoch-actor")
+	wizard(true, "inv-epoch", "pair-invite", "")
+	_, epochDig, err := ldrclient.LoadJoinRequest(path("inv-epoch", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-epoch", "pair-invite", "", "--code", wizardCode(epochDig))
+	wizard(true, "epoch-ws", "pair-join", "")
+
+	// Arm fault so credential_enroll commits on /submit, then key_epoch_activate fails on Dial!
+	epochDialFault.Store(1)
+	wizard(false, "inv-epoch", "pair-invite", "")
+	epochDialFault.Store(0)
+
+	if exists, _ := wizardExists(path("inv-epoch", "enrolled.txt")); exists {
+		t.Fatal("enrolled.txt must not be written before key_epoch_activate commits")
+	}
+	if _, cancelErr := wizard(false, "inv-epoch", "pair-cancel", ""); cancelErr == nil || !strings.Contains(cancelErr.Error(), "already committed") {
+		t.Fatalf("pair-cancel after credential_enroll should report committed membership, got %v", cancelErr)
+	}
+	if exists, _ := wizardExists(path("inv-epoch", "enrolled.txt")); exists {
+		t.Fatal("pair-cancel must NOT write enrolled.txt while reader epoch activation is still incomplete")
+	}
+
+	// Even if a stale enrolled.txt were present, pair-invite must check readyOnLine and finish key_epoch_activate!
+	if err := wizardSave(path("inv-epoch", "enrolled.txt"), []byte(hex.EncodeToString(epochDig[:])+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-epoch", "pair-invite", "")
+	epochJoinOut, _ := wizard(true, "epoch-ws", "pair-join", "", "--wait")
+	if !strings.Contains(epochJoinOut, `with actor "epoch-actor"`) {
+		t.Fatalf("epoch-ws did not activate with actor epoch-actor:\n%s", epochJoinOut)
+	}
+
+	// Declare an actor on fault-ws and verify epoch-ws decrypts a call opened in the newly activated epoch!
+	runLDR("actor", "declare", "--dir", path("fault-ws", "client"), "--actor", "fault-actor")
+	runLDR("call", "open", "--dir", path("fault-ws", "client"), "--from", "fault-actor", "--to", "epoch-actor", "--call", "epoch-check", "--subject", "Epoch readiness", "--body", "Reader epoch key verified!")
+	runLDR("sync", "--dir", path("epoch-ws", "client"), "--project", "--scan")
+	if transcript := runLDR("call", "read", "--dir", path("epoch-ws", "client"), "--actor", "epoch-actor", "--call", "epoch-check"); !strings.Contains(transcript, "Reader epoch key verified!") {
+		t.Fatalf("epoch-ws failed to decrypt call after resumed key_epoch_activate:\n%s", transcript)
+	}
+
+	// Regression 5 (Turn 6): When a pairing ticket expires after proof verification
+	// (before PairComplete delivers wakeup), pair-invite still finishes w.enroll,
+	// persists the manual Activate instruction in completed.txt, and preserves that
+	// exact guidance on repeated pair-invite runs!
+	wizard(true, "inv-exp", "invite", "", "--setup", path("operator"), "--namespace", "exp-ws")
+	var expInv wizardInvitation
+	if err := wizardLoad(path("inv-exp", "invitation.yip"), &expInv); err != nil {
+		t.Fatal(err)
+	}
+	expDesc, _, err := expInv.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTicket, err := ldrclient.NewPairTicket(expDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortEncoded, err := shortTicket.EncodeTicket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wizardSave(path("inv-exp", "ticket.yip"), []byte(shortEncoded+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-exp", "pair-invite", "")
+	wizard(true, "exp-ws", "pair-join", shortEncoded, "--ticket-stdin")
+	wizard(true, "inv-exp", "pair-invite", "")
+	_, expDig, err := ldrclient.LoadJoinRequest(path("inv-exp", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-exp", "pair-invite", "", "--code", wizardCode(expDig))
+	wizard(true, "exp-ws", "pair-join", "")
+
+	// Fetch proof.cbor onto disk, failing right after credential_enroll, then let the ticket expire!
+	epochDialFault.Store(1)
+	wizard(false, "inv-exp", "pair-invite", "")
+	epochDialFault.Store(0)
+	time.Sleep(1900 * time.Millisecond)
+
+	// Ticket is now expired: pair-invite still finishes key_epoch_activate and returns manual Activate guidance!
+	expMsg1, _ := wizard(true, "inv-exp", "pair-invite", "")
+	if !strings.Contains(expMsg1, "Activate workstation") {
+		t.Fatalf("expected manual Activate workstation guidance on expired ticket, got:\n%s", expMsg1)
+	}
+	expMsg2, _ := wizard(true, "inv-exp", "pair-invite", "")
+	if expMsg2 != expMsg1 {
+		t.Fatalf("repeated pair-invite lost manual Activate workstation guidance:\ngot:  %s\nwant: %s", expMsg2, expMsg1)
+	}
+	actOut, _ := wizard(true, "exp-ws", "activate", "")
+	if !strings.Contains(actOut, "verified checkpoint") {
+		t.Fatalf("manual Activate workstation failed after expired wakeup:\n%s", actOut)
+	}
+
+	// Regression 6 (Turn 6): Co-operator / rotated operator can cancel a pending
+	// invitation slot via pair-cancel --admin-dir ... --operator-key ...!
+	coopOut, _ := wizard(true, "inv-coop", "pair-invite", "", "--setup", path("operator"), "--namespace", "coop-ws")
+	coopTicket := extractTicketLine(t, coopOut)
+	op2Key := path("op2.key")
+	op2Pub := path("op2.pub")
+	runLDR("root", "keygen", "--out", op2Key, "--pub", op2Pub)
+	var custody wizardCustody
+	if err := wizardLoad(path("operator", "custody.json"), &custody); err != nil {
+		t.Fatal(err)
+	}
+	runLDR("root", "authorize-operator", "--dir", path("operator", "admin"), "--root-key", custody.RootA, "--operator-pub", op2Pub)
+	cancelCoopOut, _ := wizard(true, "inv-coop", "pair-cancel", "", "--admin-dir", path("operator", "admin"), "--operator-key", op2Key)
+	if !strings.Contains(cancelCoopOut, "Cancelled") {
+		t.Fatalf("unexpected co-operator cancel output: %s", cancelCoopOut)
+	}
+	if _, joinErr := wizard(false, "coop-ws", "pair-join", coopTicket, "--ticket-stdin"); joinErr == nil || !strings.Contains(joinErr.Error(), "cancelled") {
+		t.Fatalf("expected cancelled error after co-operator pair-cancel, got: %v", joinErr)
 	}
 }

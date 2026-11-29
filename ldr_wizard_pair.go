@@ -250,18 +250,60 @@ func (w wizardArgs) deliverCompletionReceipt(
 		return "", fmt.Errorf("workstation %q is enrolled on the line, but delivering the wakeup receipt failed (%w); repeat this step to finish notifying the workstation", namespace, cErr)
 	}
 	if cRep.Class == "ok" && cRep.State == ldrrelay.PairStateCompleted {
-		if err := wizardSave(w.path("completed.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
+		msg := fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate).", namespace)
+		if err := wizardSave(w.path("completed.txt"), []byte(msg+"\n")); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate).", namespace), nil
+		return msg, nil
 	}
 	if cRep.Code == "pair_not_found" && currentUnixMS() >= ticket.ExpiresMS {
-		if err := wizardSave(w.path("completed.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
+		msg := fmt.Sprintf("Enrolled %q. Pairing ticket expired before wakeup delivery; ask the workstation owner to run Activate workstation.", namespace)
+		if err := wizardSave(w.path("completed.txt"), []byte(msg+"\n")); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Enrolled %q. Pairing ticket expired before wakeup delivery; ask the workstation owner to run Activate workstation.", namespace), nil
+		return msg, nil
 	}
 	return "", fmt.Errorf("workstation %q is enrolled on the line, but relay refused wakeup receipt (%s / %s); repeat this step to retry", namespace, cRep.Class, cRep.Code)
+}
+
+func (w wizardArgs) resolveCancelAuthority() (wizardAuthority, error) {
+	if w.setupDir != "" {
+		if w.admin != "" || w.operator != "" {
+			return wizardAuthority{}, errors.New("choose either an operator setup folder or an existing administrative client and signing key")
+		}
+		var custody wizardCustody
+		if err := wizardLoad(filepath.Join(w.setupDir, "custody.json"), &custody); err != nil {
+			return wizardAuthority{}, err
+		}
+		admin, err := filepath.Abs(filepath.Join(w.setupDir, "admin"))
+		if err != nil {
+			return wizardAuthority{}, err
+		}
+		key, err := filepath.Abs(custody.Operator)
+		if err != nil {
+			return wizardAuthority{}, err
+		}
+		return wizardAuthority{Admin: admin, Key: key}, nil
+	}
+	if w.admin != "" || w.operator != "" {
+		if w.admin == "" || w.operator == "" {
+			return wizardAuthority{}, errors.New("provide both --admin-dir and --operator-key when overriding operator credentials")
+		}
+		admin, err := filepath.Abs(w.admin)
+		if err != nil {
+			return wizardAuthority{}, err
+		}
+		key, err := filepath.Abs(w.operator)
+		if err != nil {
+			return wizardAuthority{}, err
+		}
+		return wizardAuthority{Admin: admin, Key: key}, nil
+	}
+	var auth wizardAuthority
+	if err := wizardLoad(w.path("authority.json"), &auth); err != nil {
+		return wizardAuthority{}, err
+	}
+	return auth, nil
 }
 
 func (w wizardArgs) pairCancel() (string, error) {
@@ -292,8 +334,8 @@ func (w wizardArgs) pairCancel() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var auth wizardAuthority
-	if err := wizardLoad(w.path("authority.json"), &auth); err != nil {
+	auth, err := w.resolveCancelAuthority()
+	if err != nil {
 		return "", err
 	}
 	if hasRev, err := wizardExists(w.path("reviewed.cbor")); err != nil {
@@ -307,12 +349,15 @@ func (w wizardArgs) pairCancel() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		enrolledOnLine, _, err := wizardMembership(auth, km, req, reqDigest)
+		enrolledOnLine, readyOnLine, err := wizardMembership(auth, km, req, reqDigest)
 		if err != nil {
 			return "", err
 		}
 		if enrolledOnLine {
-			_ = wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest)))
+			// Only mark receipt-ready when BOTH membership AND reader epoch activation have committed.
+			if readyOnLine {
+				_ = wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest)))
+			}
 			return "", errors.New("workstation membership is already committed; use Revoke credential to withdraw an enrolled workstation")
 		}
 	}
@@ -386,6 +431,13 @@ func (w wizardArgs) pairInvite() (string, error) {
 	if completed, err := wizardExists(w.path("completed.txt")); err != nil {
 		return "", err
 	} else if completed {
+		b, err := wizardRead(w.path("completed.txt"))
+		if err != nil {
+			return "", err
+		}
+		if msg := strings.TrimSpace(string(b)); msg != "" {
+			return msg, nil
+		}
 		return fmt.Sprintf("Enrolled %q. Pairing complete.", inv.Namespace), nil
 	}
 
@@ -428,18 +480,55 @@ func (w wizardArgs) pairInvite() (string, error) {
 		return "", err
 	}
 
-	// If enrollment already committed on a prior attempt (before complete.seal
-	// was confirmed by the relay, or after a lost PairComplete acknowledgment),
-	// resume straight into idempotent receipt delivery without calling PairOpen.
-	if hasEnrolled, err := wizardExists(w.path("enrolled.txt")); err != nil {
+	// Once both approval and the verified proof (or enrolled.txt) are durable on
+	// disk, resume straight into idempotent enrollment/epoch completion and wakeup
+	// receipt delivery without calling PairOpen (so even an expired ticket still
+	// finishes any pending key_epoch_activate and reports manual Activate guidance).
+	hasEnrolled, err := wizardExists(w.path("enrolled.txt"))
+	if err != nil {
 		return "", err
-	} else if hasEnrolled {
-		_, reqDigest, err := ldrclient.LoadJoinRequest(w.path("reviewed.cbor"))
+	}
+	hasApprovalOnDisk, err := wizardExists(w.path("approved.json"))
+	if err != nil {
+		return "", err
+	}
+	hasProofOnDisk, err := wizardExists(w.path("proof.cbor"))
+	if err != nil {
+		return "", err
+	}
+	if hasEnrolled || (hasApprovalOnDisk && hasProofOnDisk) {
+		req, reqDigest, err := ldrclient.LoadJoinRequest(w.path("reviewed.cbor"))
 		if err != nil {
 			return "", err
 		}
 		savedReqSHA, err := w.loadOrRecoverReviewedReqSHA(pm, reqDigest, nil)
 		if err != nil {
+			return "", err
+		}
+		if hasApprovalOnDisk {
+			var appr wizardPairApproval
+			if err := wizardLoad(w.path("approved.json"), &appr); err != nil {
+				return "", err
+			}
+			if appr.RequestDigest != hex.EncodeToString(reqDigest[:]) || appr.RequestEnvelopeID != hex.EncodeToString(savedReqSHA[:]) {
+				return "", errors.New("saved approval does not match the reviewed workstation request")
+			}
+			code := wizardCode(reqDigest)
+			if strings.TrimSpace(w.code) != "" && !strings.EqualFold(strings.TrimSpace(w.code), code) {
+				return "", errors.New("entered code differs from the already approved workstation request")
+			}
+		}
+		enrolledOnLine, readyOnLine, err := wizardMembership(auth, km, req, reqDigest)
+		if err != nil {
+			return "", err
+		}
+		if !enrolledOnLine || !readyOnLine {
+			w.emitProgress(fmt.Sprintf("Proof verified. Enrolling %q and activating reader epoch…", inv.Namespace))
+			if err := w.enroll(auth, w.path("reviewed.cbor"), w.path("proof.cbor")); err != nil {
+				return "", err
+			}
+		}
+		if err := wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
 			return "", err
 		}
 		return w.deliverCompletionReceipt(auth, pm, ticket, inv.Namespace, reqDigest, *savedReqSHA)
