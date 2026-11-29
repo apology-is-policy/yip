@@ -318,7 +318,7 @@ func wizardAnchor(cl *ldrclient.Client, km *ldrclient.SigningKeyMaterial, root b
 	return cl.State().Line, nil
 }
 
-func wizardMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, req ldrcrypto.JoinRequest, d [32]byte) (enrolled, ready bool, err error) {
+func wizardCheckMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, req ldrcrypto.JoinRequest, d [32]byte, retry ...string) (enrolled, ready bool, err error) {
 	cl, err := ldrclient.OpenClient(auth.Admin)
 	if err != nil {
 		return false, false, err
@@ -328,7 +328,7 @@ func wizardMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, re
 	if cd != req.DescriptorDigest {
 		return false, false, errors.New("operator directory belongs to another line")
 	}
-	line, err := wizardAnchor(cl, km, false, fmt.Sprintf("wizard-enroll:%x", d), fmt.Sprintf("wizard-epoch:%x", d))
+	line, err := wizardAnchor(cl, km, false, retry...)
 	if err != nil {
 		return false, false, err
 	}
@@ -342,6 +342,16 @@ func wizardMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, re
 		return false, false, errors.New("credential retired or enrolled with a different request")
 	}
 	return true, rekeyed && (!cr.Reader || slices.Contains(line.Readers[line.KeyEpoch], id)), nil
+}
+
+// wizardCommittedMembership queries and replays committed relay history without
+// submitting any pending outbox operations.
+func wizardCommittedMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, req ldrcrypto.JoinRequest, d [32]byte) (enrolled, ready bool, err error) {
+	return wizardCheckMembership(auth, km, req, d)
+}
+
+func wizardMembership(auth wizardAuthority, km *ldrclient.SigningKeyMaterial, req ldrcrypto.JoinRequest, d [32]byte) (enrolled, ready bool, err error) {
+	return wizardCheckMembership(auth, km, req, d, fmt.Sprintf("wizard-enroll:%x", d), fmt.Sprintf("wizard-epoch:%x", d))
 }
 
 func (w wizardArgs) enroll(auth wizardAuthority, reqPath, proofPath string) error {

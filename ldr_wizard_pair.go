@@ -274,6 +274,14 @@ func isBareHexSHA256(s string) bool {
 	return err == nil
 }
 
+func (w wizardArgs) verifyProofAgainstLocalSecret(opPub ldrcrypto.PublicKey, req ldrcrypto.JoinRequest, proof ldrcrypto.JoinProof) error {
+	sec, ch, err := ldrclient.LoadJoinSecretWithChallenge(w.path("secret.cbor"))
+	if err != nil {
+		return err
+	}
+	return ldrcrypto.VerifyJoinProof(opPub, req, ch, sec, proof)
+}
+
 func (w wizardArgs) resolveCancelAuthority() (wizardAuthority, error) {
 	if w.setupDir != "" {
 		if w.admin != "" || w.operator != "" {
@@ -377,7 +385,7 @@ func (w wizardArgs) pairCancel() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		enrolledOnLine, readyOnLine, err := wizardMembership(auth, km, req, reqDigest)
+		enrolledOnLine, readyOnLine, err := wizardCommittedMembership(auth, km, req, reqDigest)
 		if err != nil {
 			return "", err
 		}
@@ -552,7 +560,7 @@ func (w wizardArgs) pairInvite() (string, error) {
 				return "", errors.New("entered code differs from the already approved workstation request")
 			}
 		}
-		enrolledOnLine, readyOnLine, err := wizardMembership(auth, km, req, reqDigest)
+		enrolledOnLine, readyOnLine, err := wizardCommittedMembership(auth, km, req, reqDigest)
 		if err != nil {
 			return "", err
 		}
@@ -902,8 +910,19 @@ func (w wizardArgs) pairInvite() (string, error) {
 		if pErr != nil {
 			return "", pErr
 		}
+		if err := w.verifyProofAgainstLocalSecret(km.Signer.PublicKey(), req, pr); err != nil {
+			return "", fmt.Errorf("verify workstation proof: %w", err)
+		}
 		if err := ldrclient.SaveJoinProof(proofPath, pr); err != nil {
 			return "", err
+		}
+	} else {
+		pr, err := ldrclient.LoadJoinProof(proofPath)
+		if err != nil {
+			return "", err
+		}
+		if err := w.verifyProofAgainstLocalSecret(km.Signer.PublicKey(), req, pr); err != nil {
+			return "", fmt.Errorf("verify workstation proof: %w", err)
 		}
 	}
 

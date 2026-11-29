@@ -472,6 +472,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	// preSubmitFaultOnce: fail /submit BEFORE relay processes credential_enroll (after /pair/admit committed PairStateAdmitting!).
 	var admitFaultOnce atomic.Bool
 	var preSubmitFaultOnce atomic.Bool
+	var submitCount atomic.Int64
 
 	startServer := func(ln net.Listener) (*ldrrelay.RelayEngine, *http.Server) {
 		st, err := ldrstore.OpenFileStore(relayDir)
@@ -485,6 +486,9 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		}
 		rs := ldrrelay.NewRelayServer(eng)
 		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/submit") {
+				submitCount.Add(1)
+			}
 			if strings.HasSuffix(r.URL.Path, "/session/challenge") && epochDialFault.CompareAndSwap(2, 0) {
 				http.Error(w, "simulated dial failure before key_epoch_activate", http.StatusServiceUnavailable)
 				return
@@ -958,4 +962,184 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	if strings.Contains(legacyRepeatOut, legacyHex) || !strings.Contains(legacyRepeatOut, "Activate workstation") {
 		t.Fatalf("legacy bare-hex completed.txt printed raw hex or omitted readable guidance:\n%s", legacyRepeatOut)
 	}
+
+	// Regression 10 (Turn 10): Read-only committed-membership lookup in pairCancel and
+	// the pairInvite resume precheck MUST NOT submit pending outbox enrollment/epoch ops!
+	// 10a. Original operator calling pair-cancel with a pending wizard-enroll outbox entry sends ZERO /submit calls.
+	pcOut, _ := wizard(true, "inv-pend-cancel", "pair-invite", "", "--setup", path("operator-other"), "--namespace", "pend-cancel-ws")
+	pcTicket := extractTicketLine(t, pcOut)
+	wizard(true, "pend-cancel-ws", "pair-join", pcTicket, "--ticket-stdin")
+	wizard(true, "inv-pend-cancel", "pair-invite", "")
+	_, pcDig, err := ldrclient.LoadJoinRequest(path("inv-pend-cancel", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-pend-cancel", "pair-invite", "", "--code", wizardCode(pcDig))
+	wizard(true, "pend-cancel-ws", "pair-join", "")
+	admitFaultOnce.Store(true)
+	wizard(false, "inv-pend-cancel", "pair-invite", "")
+	admitFaultOnce.Store(false)
+	// Stage an OutPending wizard-enroll:<pcDig> entry in operator-other/admin under the ORIGINAL operator!
+	preSubmitFaultOnce.Store(true)
+	if stageErr := ldrJoinAction([]string{
+		"enroll",
+		"--dir", path("operator-other", "admin"),
+		"--operator-key", otherCustody.Operator,
+		"--request", path("inv-pend-cancel", "reviewed.cbor"),
+		"--challenge", path("inv-pend-cancel", "challenge.cbor"),
+		"--secret", path("inv-pend-cancel", "secret.cbor"),
+		"--proof", path("inv-pend-cancel", "proof.cbor"),
+	}, bytes.NewBuffer(nil), "wizard-enroll:"+hex.EncodeToString(pcDig[:])); stageErr == nil {
+		t.Fatal("expected preSubmitFaultOnce to block credential_enroll send")
+	}
+	preSubmitFaultOnce.Store(false)
+
+	submitsBeforeCancel := submitCount.Load()
+	wizard(true, "inv-pend-cancel", "pair-cancel", "")
+	if got := submitCount.Load(); got != submitsBeforeCancel {
+		t.Fatalf("pair-cancel as original operator sent %d /submit request(s); want 0", got-submitsBeforeCancel)
+	}
+	wizard(false, "pend-cancel-ws", "activate", "")
+
+	// 10b. pair-invite resume precheck with an OutPending wizard-enroll entry MUST NOT promote/submit
+	// that pending enrollment before checking slot validity (refused after expiry with ZERO /submit calls).
+	wizard(true, "inv-pend-exp", "invite", "", "--setup", path("operator-other"), "--namespace", "pend-exp-ws")
+	var peInv wizardInvitation
+	if err := wizardLoad(path("inv-pend-exp", "invitation.yip"), &peInv); err != nil {
+		t.Fatal(err)
+	}
+	peDesc, _, err := peInv.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peTicket, err := ldrclient.NewPairTicket(peDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peEncoded, err := peTicket.EncodeTicket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wizardSave(path("inv-pend-exp", "ticket.yip"), []byte(peEncoded+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-pend-exp", "pair-invite", "")
+	wizard(true, "pend-exp-ws", "pair-join", peEncoded, "--ticket-stdin")
+	wizard(true, "inv-pend-exp", "pair-invite", "")
+	_, peDig, err := ldrclient.LoadJoinRequest(path("inv-pend-exp", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-pend-exp", "pair-invite", "", "--code", wizardCode(peDig))
+	wizard(true, "pend-exp-ws", "pair-join", "")
+	admitFaultOnce.Store(true)
+	wizard(false, "inv-pend-exp", "pair-invite", "")
+	admitFaultOnce.Store(false)
+	preSubmitFaultOnce.Store(true)
+	if stageErr := ldrJoinAction([]string{
+		"enroll",
+		"--dir", path("operator-other", "admin"),
+		"--operator-key", otherCustody.Operator,
+		"--request", path("inv-pend-exp", "reviewed.cbor"),
+		"--challenge", path("inv-pend-exp", "challenge.cbor"),
+		"--secret", path("inv-pend-exp", "secret.cbor"),
+		"--proof", path("inv-pend-exp", "proof.cbor"),
+	}, bytes.NewBuffer(nil), "wizard-enroll:"+hex.EncodeToString(peDig[:])); stageErr == nil {
+		t.Fatal("expected preSubmitFaultOnce to block credential_enroll send")
+	}
+	preSubmitFaultOnce.Store(false)
+
+	time.Sleep(1900 * time.Millisecond)
+	submitsBeforeResume := submitCount.Load()
+	if _, peErr := wizard(false, "inv-pend-exp", "pair-invite", ""); peErr == nil || !strings.Contains(peErr.Error(), "expired") {
+		t.Fatalf("expected expired error on resume with pending outbox enroll, got: %v", peErr)
+	}
+	if got := submitCount.Load(); got != submitsBeforeResume {
+		t.Fatalf("resume precheck promoted/sent %d /submit request(s); want 0", got-submitsBeforeResume)
+	}
+	wizard(false, "pend-exp-ws", "activate", "")
+
+	// Regression 11 (Turn 10): Invalid JoinProof is rejected BEFORE PairAdmit (both live and on resume),
+	// leaving the relay slot cancellable and the credential absent!
+	bpOut, _ := wizard(true, "inv-badproof", "pair-invite", "", "--setup", path("operator"), "--namespace", "badproof-ws")
+	bpTicketRaw := extractTicketLine(t, bpOut)
+	bpTicket, err := ldrclient.ParsePairTicket(bpTicketRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpMat, err := bpTicket.DeriveMaterial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "badproof-ws", "pair-join", bpTicketRaw, "--ticket-stdin")
+	wizard(true, "inv-badproof", "pair-invite", "")
+	bpReq, bpDig, err := ldrclient.LoadJoinRequest(path("inv-badproof", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-badproof", "pair-invite", "", "--code", wizardCode(bpDig))
+	bpCh, err := ldrclient.LoadJoinChallenge(path("inv-badproof", "challenge.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Craft a well-formed JoinProof with a bad signature so LoadJoinProof succeeds while VerifyJoinProof fails!
+	_ = bpReq
+	forgedProof := ldrcrypto.JoinProof{
+		ChallengeID:   bytes.Clone(bpCh.ChallengeID),
+		RequestDigest: bpCh.RequestDigest,
+		SecretCommit:  [32]byte{0x42},
+		Sig:           make([]byte, 64),
+	}
+	forgedProofPath := path("forged-proof.cbor")
+	if err := ldrclient.SaveJoinProof(forgedProofPath, forgedProof); err != nil {
+		t.Fatal(err)
+	}
+	forgedRaw, err := os.ReadFile(forgedProofPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedSeal, err := bpMat.Seal(ldrclient.PairStepProof, forgedRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpReqSeal, err := os.ReadFile(path("badproof-ws", "request.seal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bpReqSHA [32]byte
+	if savedSHA, err := loadSavedReqSHA(path("inv-badproof", "reviewed.reqsha")); err != nil || savedSHA == nil {
+		t.Fatalf("load reviewed.reqsha: %v", err)
+	} else {
+		bpReqSHA = *savedSHA
+	}
+	_ = bpReqSeal
+	pcBad, err := ldrrelay.DialPairClient(context.Background(), bpTicket.Origin, bpTicket.LineID, bpMat.SlotID, bpMat.Signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _, err := pcBad.SubmitProof(context.Background(), bpReqSHA, forgedSeal); err != nil || st != http.StatusOK {
+		pcBad.Close()
+		t.Fatalf("SubmitProof(forged): st=%d err=%v", st, err)
+	}
+	pcBad.Close()
+
+	// Live receive rejects invalid proof BEFORE saving proof.cbor or calling PairAdmit!
+	if _, bpErr := wizard(false, "inv-badproof", "pair-invite", ""); bpErr == nil || !strings.Contains(bpErr.Error(), "verify workstation proof") {
+		t.Fatalf("expected verify workstation proof error on live invalid proof, got: %v", bpErr)
+	}
+	if exists, _ := wizardExists(path("inv-badproof", "proof.cbor")); exists {
+		t.Fatal("invalid proof must not be saved to proof.cbor")
+	}
+
+	// Resume path ALSO rejects a corrupt/forged proof.cbor on disk BEFORE calling PairAdmit!
+	if err := ldrclient.SaveJoinProof(path("inv-badproof", "proof.cbor"), forgedProof); err != nil {
+		t.Fatal(err)
+	}
+	if _, bpResErr := wizard(false, "inv-badproof", "pair-invite", ""); bpResErr == nil || !strings.Contains(bpResErr.Error(), "verify workstation proof") {
+		t.Fatalf("expected verify workstation proof error on resumed invalid proof, got: %v", bpResErr)
+	}
+
+	// Slot was NEVER moved to PairStateAdmitting, so pair-cancel succeeds cleanly and credential is absent!
+	wizard(true, "inv-badproof", "pair-cancel", "")
+	wizard(false, "badproof-ws", "activate", "")
 }
