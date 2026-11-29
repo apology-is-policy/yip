@@ -540,6 +540,20 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	if st, _, err := pcB.SubmitProof(ctx, reqBSHA, []byte("pr-b")); err != nil || st != http.StatusOK {
 		t.Fatalf("SubmitProof(slotB): %d, %v", st, err)
 	}
+	if rep, err := sOp2.PairAdmit(ctx, slotB, reqBSHA); err != nil || rep.Code != "unauthorized_principal" {
+		t.Fatalf("op2 PairAdmit on op1 slotB must fail unauthorized_principal, got %+v, %v", rep, err)
+	}
+	if rep, err := sOp1.PairAdmit(ctx, slotB, reqBSHA); err != nil || rep.State != PairStateAdmitting {
+		t.Fatalf("op1 PairAdmit(slotB): %+v, %v", rep, err)
+	}
+	// Once PairAdmit crosses the admission decision point, co-operator PairCancel MUST refuse with slot_closed!
+	if rep, err := sOp2.PairCancel(ctx, slotB); err != nil || rep.Code != "slot_closed" {
+		t.Fatalf("op2 PairCancel on admitting slotB must fail slot_closed, got %+v, %v", rep, err)
+	}
+	// Idempotent PairAdmit retry succeeds cleanly.
+	if rep, err := sOp1.PairAdmit(ctx, slotB, reqBSHA); err != nil || rep.State != PairStateAdmitting {
+		t.Fatalf("op1 idempotent PairAdmit(slotB): %+v, %v", rep, err)
+	}
 	if rep, err := sOp2.PairComplete(ctx, slotB, reqBSHA, []byte("comp-b")); err != nil || rep.Code != "unauthorized_principal" {
 		t.Fatalf("op2 PairComplete on op1 slotB must fail unauthorized_principal, got %+v, %v", rep, err)
 	}

@@ -303,7 +303,7 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 		s.handleRegisterPut(w, lineID, cb, body, reqDigest)
 	case "register/list":
 		s.handleRegisterList(w, lineID, cb, body, reqDigest)
-	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/complete", "pair/cancel",
+	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel",
 		"pair/fetch", "pair/request", "pair/joiner-poll", "pair/proof":
 		s.handlePairEndpoint(w, r, lineID, cb, endpoint, body, reqDigest)
 	default:
