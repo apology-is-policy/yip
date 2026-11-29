@@ -400,6 +400,7 @@ std::string attached_dir;
 enum class ExtensionPage { Assistant, Workspace, Review, Installed };
 ExtensionPage extension_page = ExtensionPage::Assistant;
 int extension_task = 0;
+bool focus_extension_name = false, advance_extension = false;
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -418,6 +419,8 @@ void choose_action(View v, int index) {
     }
     if (v == AddAgent) {
         extension_page = ExtensionPage::Assistant;
+        focus_extension_name = true;
+        advance_extension = false;
         for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; }
     }
     w.action = index;
@@ -496,6 +499,8 @@ void extension_submit(int task) {
 void extension_form() {
     auto &w = desk[AddAgent];
     auto &f = actions[w.action].fields;
+    const bool shortcut = advance_extension;
+    advance_extension = false;
     const bool new_tree = std::string(f[EXT_WORKSPACE].value.data()) == "New worktree";
     if (busy && result_owner == AddAgent) {
         ImGui::TextWrapped("%s", w.result.c_str());
@@ -508,8 +513,12 @@ void extension_form() {
         divider();
         extension_control(f[EXT_LINE], "Local line", known_lines);
         extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
+        if (focus_extension_name) {
+            ImGui::SetKeyboardFocusHere();
+            focus_extension_name = false;
+        }
         extension_control(f[EXT_NAME], "Name others will call");
-        if (ImGui::Button("Next")) {
+        if (ImGui::Button("Next (F9)") || shortcut) {
             if (f[EXT_LINE].value[0] && f[EXT_NAME].value[0]) {
                 extension_page = ExtensionPage::Workspace;
                 w.result.clear();
@@ -549,7 +558,7 @@ void extension_form() {
         }
         if (ImGui::Button("Back")) { extension_page = ExtensionPage::Assistant; w.result.clear(); }
         ImGui::SameLine();
-        if (ImGui::Button("Review") && !busy) extension_submit(EXT_REVIEW);
+        if ((ImGui::Button("Review (F9)") || shortcut) && !busy) extension_submit(EXT_REVIEW);
         break;
     }
     case ExtensionPage::Review:
@@ -558,7 +567,7 @@ void extension_form() {
         ImGui::TextWrapped("%s", w.result.c_str());
         if (ImGui::Button("Back")) { extension_page = ExtensionPage::Workspace; w.result.clear(); }
         ImGui::SameLine();
-        if (ImGui::Button(new_tree ? "Create worktree" : "Apply") && !busy) extension_submit(EXT_APPLY);
+        if ((ImGui::Button(new_tree ? "Create worktree (F10)" : "Apply (F10)") || shortcut) && !busy) extension_submit(EXT_APPLY);
         return;
     case ExtensionPage::Installed:
         ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
@@ -979,6 +988,14 @@ extern "C" void board_action(const char *group, const char *label) {
 }
 extern "C" void board_field(const char *label, int kind) {
     actions.back().fields.emplace_back(label, kind);
+}
+extern "C" void board_extension_shortcut(int key) {
+    const auto &g = *ImGui::GetCurrentContext();
+    auto *window = ImGui::FindWindowByName(" Add Extension");
+    if (busy || !desk[AddAgent].open || !g.NavWindow || g.OpenPopupStack.Size || g.NavWindow->RootWindow != window)
+        return;
+    advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace)) ||
+                        (key == 10 && extension_page == ExtensionPage::Review);
 }
 extern "C" int board_extension_task() { return extension_task; }
 extern "C" int board_take_action() {

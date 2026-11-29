@@ -150,6 +150,31 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                         os.write(master, f'\x1b[<0;{x};{y+1+row_offset}{suffix}'.encode())
                         drain(.12)
 
+                # Install from the real terminal using only the keyboard. F9
+                # must stop at Review even if another F9 arrives there.
+                def extension_text(label):
+                    return any(label in row for row in terminal_rows(output, 160, 44))
+
+                os.write(master, b'\x1b[19~')  # F8 opens Add Extension
+                wait_for(lambda: extension_text('Name others will call'), 'extension name field')
+                drain(.2)  # focus is applied on the next ImGui frame
+                os.write(master, b'pty-extension')
+                wait_for(lambda: extension_text('pty-extension'), 'typed extension name')
+                os.write(master, b'\x1b[20~')
+                wait_for(lambda: extension_text('Where will this assistant work?'), 'extension workspace')
+                os.write(master, b'\x1b[20~')
+                wait_for(lambda: extension_text('Apply (F10)'), 'reviewed extension install')
+                os.write(master, b'\x1b[20~')
+                drain(.2)
+                assert extension_text('Apply (F10)') and not (root/'.mcp.json').exists()
+                os.write(master, b'\x1b[21~')
+                wait_for(lambda: extension_text('Installed: pty-extension'), 'installed extension')
+                assert (root/'.claude'/'settings.local.json').is_file()
+                assert json.loads((root/'.mcp.json').read_text())['mcpServers']['yip']['args'] == [
+                    'serve', '--as', 'pty-extension', '--line', 'isolated-ui-fixture']
+                os.write(master, b'\x1b[19~')
+                wait_for(lambda: not extension_text('Add another Extension'), 'extension wizard to close')
+
                 for title, field in [('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),
                                      ('Join a line', 'Pairing ticket from operator')]:
