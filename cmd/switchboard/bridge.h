@@ -9,8 +9,10 @@ extern "C" {
 void board_init(const char *unicode_sample, uint32_t foreground[256]);
 void board_close(void);
 void board_action(const char *group, const char *label);
-void board_field(const char *label, int checkbox);
+void board_field(const char *label, int kind);
 int board_take_action(void);
+int board_take_cancel(void);
+void board_clear_secrets(int index);
 const char *board_value(int index);
 void board_result(const char *text, int state);
 void board_lines(const char *lines, const char *relays, const char *client,const char *labels);

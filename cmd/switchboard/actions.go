@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 	"unsafe"
 )
@@ -20,7 +21,7 @@ import (
 type formField struct {
 	label, flag      string
 	optional, toggle bool
-	path             bool
+	path, secret     bool
 }
 
 func field(label, flag string) formField { return formField{label: label, flag: flag} }
@@ -32,6 +33,9 @@ func pathField(label, flag string) formField {
 }
 func optionalPath(label, flag string) formField {
 	return formField{label: label, flag: flag, optional: true, path: true}
+}
+func optionalSecret(label, flag string) formField {
+	return formField{label: label, flag: flag, optional: true, secret: true}
 }
 func toggle(label, flag string) formField {
 	return formField{label: label, flag: flag, optional: true, toggle: true}
@@ -77,12 +81,16 @@ var actions = []boardAction{
 	form("Set up a relay", "Start relay here", "@wizard-serve", hostFolder, optional("Listener address override", "--listen")),
 	form("Set up a relay", "Initialize line", "ldr wizard initialize", setupFolder),
 	form("Set up a relay", "Show setup progress", "ldr wizard status", setupFolder),
+	form("Invite a workstation", "Pair through relay", "ldr wizard pair-invite", inviteFolder, field("Workstation name", "--namespace"), optionalPath("Operator setup folder", "--setup"), optional("Maximum actors (default 4)", "--actor-limit"), toggle("Exclude encrypted content", "--no-reader"), optional("Ticket lifetime (default 30m)", "--ttl"), optionalPath("Existing operator client directory", "--admin-dir"), optionalPath("Existing operator signing key", "--operator-key")),
+	form("Invite a workstation", "Approve relay workstation", "ldr wizard pair-invite --wait", inviteFolder, optional("Confirmed workstation code", "--code")),
+	form("Invite a workstation", "Cancel relay invitation", "ldr wizard pair-cancel", inviteFolder),
 	form("Invite a workstation", "Create invitation", "ldr wizard invite", inviteFolder, field("Workstation name", "--namespace"), optionalPath("Operator setup folder", "--setup"), optional("Maximum actors (default 4)", "--actor-limit"), toggle("Exclude encrypted content", "--no-reader"), optionalPath("Existing operator client directory", "--admin-dir"), optionalPath("Existing operator signing key", "--operator-key")),
 	form("Invite a workstation", "Review workstation request", "ldr wizard review", inviteFolder, pathField("Request from workstation", "--in")),
 	form("Invite a workstation", "Approve workstation", "ldr wizard approve", inviteFolder, field("Code from workstation owner", "--code")),
 	form("Invite a workstation", "Complete enrollment", "ldr wizard admit", inviteFolder, pathField("Proof from workstation", "--in")),
 	form("Invite a workstation", "Pair using an exchange folder", "ldr wizard exchange-invite", inviteFolder, exchangeFolder, optional("Confirmed workstation code", "--code"), toggle("Wait for the workstation (2 minutes)", "--wait")),
 	form("Invite a workstation", "Show invitation progress", "ldr wizard status", inviteFolder),
+	form("Join a line", "Pair through relay", "ldr wizard pair-join --wait", memberFolder, optionalSecret("Pairing ticket from operator", "@stdin"), optional("Declare actor", "--actor")),
 	form("Join a line", "Open invitation", "ldr wizard join", memberFolder, pathField("Invitation from operator", "--in")),
 	form("Join a line", "Answer operator challenge", "ldr wizard prove", memberFolder, pathField("Challenge from operator", "--in")),
 	form("Join a line", "Activate workstation", "ldr wizard activate", memberFolder),
@@ -261,11 +269,13 @@ func registerActions() {
 				label += " (optional)"
 			}
 			s, free := cstrings(label)
-			var checkbox C.int
+			var kind C.int
 			if f.toggle {
-				checkbox = 1
+				kind = 1
+			} else if f.secret {
+				kind = 2
 			}
-			C.board_field(s[0], checkbox)
+			C.board_field(s[0], kind)
 			free()
 		}
 	}
@@ -296,6 +306,9 @@ func (a boardAction) arguments(values []string) (args []string, body string, err
 		}
 		if f.flag == "@stdin" {
 			body = values[i]
+			if f.secret && strings.HasPrefix(a.command, "ldr wizard pair-join") {
+				args = append(args, "--ticket-stdin")
+			}
 			continue
 		}
 		if strings.HasPrefix(v, "--") {
@@ -330,33 +343,95 @@ func (a boardAction) arguments(values []string) (args []string, body string, err
 
 // Keep the process draining output after the display budget is consumed.
 type displayOutput struct {
-	strings.Builder
+	mu        sync.Mutex
+	buf       strings.Builder
 	truncated bool
 }
 
 func (w *displayOutput) Write(b []byte) (int, error) {
-	n := min(len(b), 65536-w.Len())
-	_, _ = w.Builder.Write(b[:n])
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := min(len(b), 65536-w.buf.Len())
+	_, _ = w.buf.Write(b[:n])
 	if n < len(b) {
 		w.truncated = true
 	}
 	return len(b), nil
 }
-func runAction(ctx context.Context, yip, dir string, args []string, body string) (string, error) {
-	cmd := exec.CommandContext(ctx, yip, args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(body)
-	var out displayOutput
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	msg := strings.Map(func(r rune) rune {
+
+type progressStream struct {
+	out        *displayOutput
+	onProgress func(string)
+	inFrame    bool
+	frame      strings.Builder
+}
+
+func sanitizeDisplayText(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r == '\n' || unicode.IsPrint(r) {
 			return r
 		}
 		return -1
-	}, out.String())
-	if out.truncated {
+	}, s)
+}
+
+func (ps *progressStream) Write(b []byte) (int, error) {
+	total := len(b)
+	for len(b) > 0 {
+		idx := strings.IndexByte(string(b), '\x1e')
+		if !ps.inFrame {
+			if idx < 0 {
+				_, _ = ps.out.Write(b)
+				break
+			}
+			if idx > 0 {
+				_, _ = ps.out.Write(b[:idx])
+			}
+			ps.inFrame = true
+			ps.frame.Reset()
+			b = b[idx+1:]
+		} else {
+			if idx < 0 {
+				if ps.frame.Len() < 4096 {
+					_, _ = ps.frame.Write(b[:min(len(b), 4096-ps.frame.Len())])
+				}
+				break
+			}
+			if idx > 0 && ps.frame.Len() < 4096 {
+				_, _ = ps.frame.Write(b[:min(idx, 4096-ps.frame.Len())])
+			}
+			ps.inFrame = false
+			if ps.onProgress != nil {
+				if msg := strings.TrimSpace(sanitizeDisplayText(ps.frame.String())); msg != "" {
+					ps.onProgress(msg)
+				}
+			}
+			ps.frame.Reset()
+			b = b[idx+1:]
+		}
+	}
+	return total, nil
+}
+
+func runAction(ctx context.Context, yip, dir string, args []string, body string) (string, error) {
+	return runActionWithProgress(ctx, yip, dir, args, body, nil)
+}
+
+func runActionWithProgress(ctx context.Context, yip, dir string, args []string, body string, onProgress func(string)) (string, error) {
+	cmd := exec.CommandContext(ctx, yip, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "YIP_SWITCHBOARD_PROGRESS=1")
+	cmd.Stdin = strings.NewReader(body)
+	var out displayOutput
+	cmd.Stdout = &out
+	cmd.Stderr = &progressStream{out: &out, onProgress: onProgress}
+	err := cmd.Run()
+	out.mu.Lock()
+	raw := out.buf.String()
+	truncated := out.truncated
+	out.mu.Unlock()
+	msg := sanitizeDisplayText(raw)
+	if truncated {
 		msg += "\nOutput truncated."
 	}
 	return strings.TrimSpace(msg), err

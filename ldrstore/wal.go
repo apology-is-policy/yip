@@ -1175,3 +1175,86 @@ func decodeCommitBody(m map[string]any) (CommittedFrame, error) {
 	}
 	return fr, nil
 }
+
+func (s *FileStore) pairingsPath(hexID string) string {
+	return filepath.Join(s.lineDir(hexID), "pairings.cbor")
+}
+
+// LoadPairings reads the persisted pairing ceremony mailbox snapshot for lineID,
+// returning (nil, nil) if none has been written yet.
+func (s *FileStore) LoadPairings(lineID []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("ldrstore: store closed")
+	}
+	hexID, err := lineHex(lineID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(s.provisionPath(hexID)); err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrLineNotFound
+		}
+		return nil, err
+	}
+	raw, err := os.ReadFile(s.pairingsPath(hexID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+// SavePairings atomically replaces lineID's pairing ceremony mailbox snapshot
+// without touching wal.log or committed line state.
+func (s *FileStore) SavePairings(lineID []byte, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("ldrstore: store closed")
+	}
+	hexID, err := lineHex(lineID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(s.provisionPath(hexID)); err != nil {
+		if os.IsNotExist(err) {
+			return ErrLineNotFound
+		}
+		return err
+	}
+	dir := s.lineDir(hexID)
+	tmp, err := os.CreateTemp(dir, ".tmp-pairings-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := s.syncFile(tmp); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, s.pairingsPath(hexID)); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return s.syncDir(dir)
+}

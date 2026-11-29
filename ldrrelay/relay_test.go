@@ -69,6 +69,7 @@ func startRelayFixture(t *testing.T) *relayFixture {
 	}
 	rs := NewRelayServer(eng)
 	hs := &http.Server{Handler: rs}
+	rs.TrackConnections(hs)
 	go func() { _ = hs.Serve(tlsLn) }()
 
 	root1, _ := ldrcrypto.GenerateEd25519Key()
@@ -151,6 +152,7 @@ func (fx *relayFixture) restart(t *testing.T) {
 	fx.engine = eng
 	fx.server = NewRelayServer(eng)
 	fx.httpServer = &http.Server{Handler: fx.server}
+	fx.server.TrackConnections(fx.httpServer)
 	go func() { _ = fx.httpServer.Serve(fx.ln) }()
 }
 

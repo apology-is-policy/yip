@@ -59,6 +59,7 @@ func (s *RelayServer) sessionsFullLocked(line []byte) bool {
 }
 
 type connectionKey struct{}
+type connClosedKey struct{}
 
 // Challenges and sessions are bound to one TLS connection. Drop their slots
 // when that connection closes, including clients that disconnect without logout.
@@ -68,19 +69,32 @@ func (s *RelayServer) TrackConnections(server *http.Server) {
 		if previous != nil {
 			ctx = previous(ctx, c)
 		}
-		return context.WithValue(ctx, connectionKey{}, c)
+		closedCh := make(chan struct{})
+		s.mu.Lock()
+		if s.connClosed == nil {
+			s.connClosed = make(map[net.Conn]chan struct{})
+		}
+		s.connClosed[c] = closedCh
+		s.mu.Unlock()
+		ctx = context.WithValue(ctx, connectionKey{}, c)
+		return context.WithValue(ctx, connClosedKey{}, (<-chan struct{})(closedCh))
 	}
 	server.ConnState = func(c net.Conn, state http.ConnState) {
 		if state != http.StateClosed {
 			return
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
+		closedCh, hasCh := s.connClosed[c]
+		delete(s.connClosed, c)
 		ids := s.byConn[c]
 		delete(s.byConn, c)
 		for id := range ids {
 			delete(s.pending, id)
 			delete(s.sessions, id)
+		}
+		s.mu.Unlock()
+		if hasCh {
+			close(closedCh)
 		}
 	}
 }

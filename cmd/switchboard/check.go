@@ -478,6 +478,73 @@ func check() error {
 	if !strings.Contains(draw(idle), strings.Repeat("┄", 12)) {
 		return fmt.Errorf("missing inter-message divider")
 	}
+	// Verify JoinLine (index 16) masks secret ticket input, redacts Review, and exposes Cancel when busy.
+	screen.SetSize(110, 36)
+	C.board_toggle_view(16)
+	draw(idle)
+	joinView := draw(idle)
+	ticketTyped := false
+	for y, row := range strings.Split(joinView, "\n") {
+		if at := strings.Index(row, "Pairing ticket from operator"); at >= 0 {
+			click(len([]rune(row[:at]))+2, y+1)
+			for _, r := range "yip-pair://secret-value" {
+				C.board_key(0, C.uint(r))
+				draw(idle)
+			}
+			ticketTyped = true
+			break
+		}
+	}
+	if !ticketTyped {
+		return fmt.Errorf("missing Pairing ticket from operator field in Join a line\n%s", joinView)
+	}
+	afterMask := draw(idle)
+	if strings.Contains(afterMask, "secret-value") || !strings.Contains(afterMask, "**********") {
+		return fmt.Errorf("secret pairing ticket not rendered as asterisks\n%s", afterMask)
+	}
+	for y, row := range strings.Split(afterMask, "\n") {
+		if at := strings.Index(row, "Review"); at >= 0 {
+			click(len([]rune(row[:at]))+2, y)
+			break
+		}
+	}
+	reviewScreen := draw(idle)
+	if !strings.Contains(reviewScreen, "[redacted]") || strings.Contains(reviewScreen, "secret-value") {
+		return fmt.Errorf("Review screen did not redact secret pairing ticket\n%s", reviewScreen)
+	}
+	for y, row := range strings.Split(reviewScreen, "\n") {
+		if at := strings.Index(row, "Apply"); at >= 0 {
+			click(len([]rune(row[:at]))+2, y)
+			break
+		}
+	}
+	submittedIdx := int(C.board_take_action())
+	if submittedIdx < 0 {
+		return fmt.Errorf("expected Join a line action submission")
+	}
+	if got := C.GoString(C.board_value(1)); got != "yip-pair://secret-value" {
+		return fmt.Errorf("unexpected secret value %q before clear", got)
+	}
+	C.board_clear_secrets(C.int(submittedIdx))
+	if got := C.GoString(C.board_value(1)); got != "" {
+		return fmt.Errorf("board_clear_secrets left %q in memory", got)
+	}
+	actionStatus("Confirm workstation code 123456-abcdef\nWaiting for operator approval…", true, false)
+	busyScreen := draw(idle)
+	if !strings.Contains(busyScreen, "Cancel") || !strings.Contains(busyScreen, "123456-abcdef") {
+		return fmt.Errorf("busy Join a line screen missing live status or Cancel button\n%s", busyScreen)
+	}
+	for y, row := range strings.Split(busyScreen, "\n") {
+		if at := strings.Index(row, "Cancel"); at >= 0 {
+			click(len([]rune(row[:at]))+2, y)
+			break
+		}
+	}
+	if C.board_take_cancel() == 0 {
+		return fmt.Errorf("clicking Cancel did not signal cancellation")
+	}
+	actionStatus("", false, false)
+	C.board_toggle_view(16)
 	fmt.Println("Switchboard views, ImTUI palette, minimizer states, one-row menu, frame spacing, drag, resize, selection and Unicode verified")
 	return nil
 }

@@ -97,6 +97,7 @@ type lineRuntime struct {
 	quota             map[string]int
 	registers         *ldrcore.Registers
 	regData           map[string]storedRegister
+	pairings          map[string]*pairSlot
 	clock             *ClockGuard
 	recoveredTornTail bool
 	quarantined       bool
@@ -313,6 +314,10 @@ func (e *RelayEngine) loadAndVerifyLine(lineID []byte) (*lineRuntime, error) {
 		FreshnessMS:   int64(desc.Profile.FreshnessMS),
 		ValidityMaxMS: int64(desc.Profile.MaxValidityMS),
 	}
+	pairings, err := e.loadLinePairings(lineID)
+	if err != nil {
+		return nil, err
+	}
 	rt := &lineRuntime{
 		lineID:            bytes.Clone(lineID),
 		hexID:             hex.EncodeToString(lineID),
@@ -329,6 +334,7 @@ func (e *RelayEngine) loadAndVerifyLine(lineID []byte) (*lineRuntime, error) {
 		quota:             make(map[string]int),
 		registers:         ldrcore.NewRegisters(hex.EncodeToString(lineID)),
 		regData:           make(map[string]storedRegister),
+		pairings:          pairings,
 		clock:             NewClockGuard(snap.TimeFloor, e.clockCfg, e.nowFn),
 		recoveredTornTail: snap.RecoveredTornTail,
 	}
