@@ -474,6 +474,10 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	var preSubmitFaultOnce atomic.Bool
 	var submitCount atomic.Int64
 
+	operatorPoll, joinerPoll := make(chan struct{}), make(chan struct{})
+	sawOperatorPoll := sync.OnceFunc(func() { close(operatorPoll) })
+	sawJoinerPoll := sync.OnceFunc(func() { close(joinerPoll) })
+
 	startServer := func(ln net.Listener) (*ldrrelay.RelayEngine, *http.Server) {
 		st, err := ldrstore.OpenFileStore(relayDir)
 		if err != nil {
@@ -486,6 +490,12 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		}
 		rs := ldrrelay.NewRelayServer(eng)
 		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/pair/operator-poll") {
+				sawOperatorPoll()
+			}
+			if strings.HasSuffix(r.URL.Path, "/pair/joiner-poll") {
+				sawJoinerPoll()
+			}
 			if strings.HasSuffix(r.URL.Path, "/submit") {
 				submitCount.Add(1)
 			}
@@ -528,9 +538,11 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		if eng == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(ctx)
+		// Cut active polls as well as the listener, so both clients observe
+		// the outage before the replacement server can accept a connection.
+		if err := hs.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if err := eng.Shutdown(); err != nil {
 			t.Fatalf("Shutdown: %v", err)
 		}
@@ -545,23 +557,27 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	inv1Out, _ := wizard(true, "inv-outage", "pair-invite", "", "--setup", path("operator"), "--namespace", "outage-ws")
 	tk1 := extractTicketLine(t, inv1Out)
 
-	// Joiner posts request first so pollJoiner parks waiting for challenge while pollOperator parks waiting for proof (or request).
-	var opWaitErr, joinWaitErr error
-	var joinWaitOut bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	var wg sync.WaitGroup
-	wg.Add(2)
+	defer func() { cancel(); wg.Wait() }()
+	waitPoll := func(seen <-chan struct{}, role string) {
+		t.Helper()
+		select {
+		case <-seen:
+		case <-ctx.Done():
+			t.Fatalf("%s never reached its poll: %v", role, ctx.Err())
+		}
+	}
+	opDone := make(chan error, 1)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		var out bytes.Buffer
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		// Operator waits for request while relay goes offline for 500ms.
-		opWaitErr = wizardCLIWithIO(ctx, []string{"pair-invite", "--workspace", path("inv-outage"), "--wait"}, nil, &out, nil)
+		opDone <- wizardCLIWithIO(ctx, []string{"pair-invite", "--workspace", path("inv-outage"), "--wait"}, nil, &out, nil)
 	}()
-	// Give operator 80ms to park in PairOperatorPoll, then take relay completely offline for 500ms!
-	time.Sleep(80 * time.Millisecond)
+	waitPoll(operatorPoll, "operator")
 	stopServer()
-	time.Sleep(500 * time.Millisecond) // multiple failed redial iterations while sc == nil!
+	time.Sleep(4 * pairRetryBackoff)
 
 	lnAfterOutage, err := net.Listen("tcp", relayAddr)
 	if err != nil {
@@ -569,17 +585,24 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	}
 	eng, hs = startServer(lnAfterOutage)
 
-	// Now start joiner --wait and take relay offline AGAIN while joiner is parked in pollJoiner!
+	var joinWaitOut bytes.Buffer
+	var joinWaitErr error
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		joinWaitErr = wizardCLIWithIO(ctx, []string{"pair-join", "--workspace", path("outage-ws"), "--ticket-stdin", "--wait"}, strings.NewReader(tk1), &joinWaitOut, nil)
 	}()
-	// Wait until operator review finishes after reconnect.
-	time.Sleep(250 * time.Millisecond)
+	waitPoll(joinerPoll, "joiner")
+	select {
+	case err := <-opDone:
+		if err != nil {
+			t.Fatalf("operator review after reconnect: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("operator did not finish review after reconnect")
+	}
 	stopServer()
-	time.Sleep(500 * time.Millisecond) // multiple failed redial iterations in pollJoiner while pc == nil!
+	time.Sleep(4 * pairRetryBackoff)
 
 	lnAfterOutage2, err := net.Listen("tcp", relayAddr)
 	if err != nil {
@@ -587,17 +610,12 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	}
 	eng, hs = startServer(lnAfterOutage2)
 
-	// Wait for operator's first review pass to finish, then approve!
-	time.Sleep(200 * time.Millisecond)
 	_, outageDig, err := ldrclient.LoadJoinRequest(path("inv-outage", "reviewed.cbor"))
 	if err != nil {
-		t.Fatalf("load reviewed.cbor after outage recovery: %v (opWaitErr=%v)", err, opWaitErr)
+		t.Fatal(err)
 	}
 	wizard(true, "inv-outage", "pair-invite", "", "--code", wizardCode(outageDig), "--wait")
 	wg.Wait()
-	if opWaitErr != nil {
-		t.Fatalf("pollOperator failed across outage: %v", opWaitErr)
-	}
 	if joinWaitErr != nil || !strings.Contains(joinWaitOut.String(), "verified checkpoint") {
 		t.Fatalf("pollJoiner failed across outage: %v (%s)", joinWaitErr, joinWaitOut.String())
 	}
