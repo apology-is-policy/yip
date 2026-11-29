@@ -23,7 +23,7 @@ type callSnapshot struct {
 }
 
 type boardSnapshot struct {
-	Lines, RelayLines, RelayLabels                   []string
+	Lines, RelayLines, RelayLabels, Extensions       []string
 	Line, ClientDir, Error, TranscriptID, Transcript string
 	Calls                                            []callSnapshot
 	Overview, Topology, Health, Broadcasts, Roadmaps []string
@@ -144,7 +144,7 @@ func applySnapshot(next boardSnapshot, selected string) string {
 		}
 	}()
 
-	C.board_lines(copyString(strings.Join(next.Lines, "\n")), copyString(strings.Join(next.RelayLines, "\n")), copyString(next.ClientDir), copyString(terminalCells(strings.Join(next.RelayLabels, "\n"))))
+	C.board_lines(copyString(strings.Join(next.Lines, "\n")), copyString(strings.Join(next.RelayLines, "\n")), copyString(next.ClientDir), copyString(terminalCells(strings.Join(next.RelayLabels, "\n"))), copyString(strings.Join(next.Extensions, "\n")))
 	C.board_snapshot(copyString(terminalCells(next.Line)), copyString(terminalCells(next.Error)),
 		copyString(next.TranscriptID), copyString(terminalCells(next.Transcript)),
 		copyString(terminalCells(strings.Join(next.Overview, "\n"))),

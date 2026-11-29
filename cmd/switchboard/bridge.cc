@@ -265,7 +265,7 @@ struct Action {
     std::vector<Field> fields;
 };
 std::vector<Action> actions;
-std::vector<std::string> known_lines, relay_lines, relay_labels;
+std::vector<std::string> known_lines, relay_lines, relay_labels, known_extensions;
 enum View {
     Topology,
     Relays,
@@ -284,6 +284,7 @@ enum View {
     SetupRelay,
     InviteStation,
     JoinLine,
+    WorkspaceSettings,
     ViewCount
 };
 struct WindowSpec {
@@ -326,7 +327,7 @@ const WindowSpec windows[] = {
      "Manage Agents works on the line currently shown as active."},
     {"Manage Agents", 92, 34,
      "Inspect the local registrations and relay actor mappings for the active line. Add Extension installs "
-     "runtime configuration. Remove agent uninstalls the named local identity. Manage remote actors and "
+     "runtime configuration. Remove agent uninstalls the named local identity. Extension settings lets you inspect and change project instructions and Git visibility. Manage remote actors and "
      "credential revocation from Relays."},
     {"Connect to a Relay", 88, 36,
      "1. Obtain the signed descriptor and compare its fingerprint with the operator over a trusted "
@@ -364,7 +365,12 @@ const WindowSpec windows[] = {
      "Paste the secret pairing ticket from the operator into Pair through relay and choose a private folder on "
      "this workstation. Yip creates local keys, sends the signed request, and displays your workstation code "
      "while waiting for operator approval, then replays the relay log from genesis. Attaching an existing local "
-     "line stays an explicit step in Connect local seat."}};
+     "line stays an explicit step in Connect local seat."},
+    {"Extension settings", 84, 32,
+     "Choose a registered extension on the active line. Inspect shows its saved settings and checkout. "
+     "Local instructions preserve tracked guidance. Team instructions can be committed. Copy gives you the text to place yourself. "
+     "Git exclusions are shared by linked worktrees. Review shows every block before you apply it. "
+     "Global Codex profiles have no checkout. Inspect a profile to get its instructions."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0;
@@ -401,6 +407,7 @@ enum class ExtensionPage { Assistant, Workspace, Review, Installed };
 ExtensionPage extension_page = ExtensionPage::Assistant;
 int extension_task = 0;
 bool focus_extension_name = false, advance_extension = false;
+int settings_shortcut = 0;
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -416,6 +423,10 @@ void choose_action(View v, int index) {
                         next.label.find("folder") != std::string::npos)
                         next.value = previous.value;
         }
+    }
+    if (v == WorkspaceSettings) {
+        settings_shortcut = 0;
+        for (auto &f : actions[index].fields) f.value.fill(0);
     }
     if (v == AddAgent) {
         extension_page = ExtensionPage::Assistant;
@@ -489,10 +500,11 @@ void extension_control(Field &f, const char *label, const std::vector<std::strin
     ImGui::PopID();
 }
 
-void extension_submit(int task) {
-    auto &w = desk[AddAgent];
+void extension_submit(int task, View view = AddAgent) {
+    if (busy) return;
+    auto &w = desk[view];
     extension_task = task;
-    result_owner = AddAgent;
+    result_owner = view;
     submitted = last_action = w.action;
 }
 
@@ -583,6 +595,14 @@ void extension_form() {
         ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
         divider();
         if (ImGui::Button("Run Doctor") && !busy) extension_submit(EXT_DOCTOR);
+        if (live_line == f[EXT_LINE].value.data()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Extension settings") && !busy) {
+                launch_form(WorkspaceSettings, "Extension settings");
+                auto &name = actions[desk[WorkspaceSettings].action].fields[1].value;
+                std::snprintf(name.data(), name.size(), "%s", f[EXT_NAME].value.data());
+            }
+        }
         if (ImGui::Button("Add another Extension") && !busy) {
             choose_action(AddAgent, w.action);
             return;
@@ -592,6 +612,56 @@ void extension_form() {
                                "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
                                "A coordination notice alone grants no resource or approval.");
         break;
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+void workspace_settings_form() {
+    auto &w = desk[WorkspaceSettings];
+    auto &f = actions[w.action].fields;
+    const int shortcut = settings_shortcut;
+    settings_shortcut = 0;
+    if (busy && result_owner == WorkspaceSettings) {
+        ImGui::TextWrapped("%s", w.result.c_str());
+        return;
+    }
+    if (w.reviewing) {
+        ImGui::TextColored(fore_yellow, "Review settings for %s", f[1].value.data());
+        divider();
+        if (ImGui::BeginChild("##settings-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 2)), false))
+            ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::EndChild();
+        if (ImGui::Button("Back")) { w.reviewing = false; w.result.clear(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Apply settings (F10)") || shortcut == 10) extension_submit(EXT_APPLY, WorkspaceSettings);
+        return;
+    }
+    if (live_line != f[0].value.data()) {
+        ImGui::TextWrapped("The active line has changed. Open Extension settings from Manage Agents on the desired line.");
+        return;
+    }
+    ImGui::TextColored(fore_yellow, "Local line · %s", f[0].value.data());
+    if (known_extensions.empty()) {
+        ImGui::TextWrapped("No local extensions listed yet.");
+        return;
+    }
+    std::vector<std::string> names = {"Choose an extension"};
+    names.insert(names.end(), known_extensions.begin(), known_extensions.end());
+    if (!f[1].value[0] && known_extensions.size() == 1)
+        std::snprintf(f[1].value.data(), f[1].value.size(), "%s", known_extensions.front().c_str());
+    const std::string before = f[1].value.data();
+    extension_control(f[1], "Registered extension", names);
+    if (before != f[1].value.data()) w.result.clear();
+    extension_control(f[2], "Project instructions", {"Keep current", "Local to this checkout", "Shared with the team", "Copy instructions myself"});
+    extension_control(f[3], "Machine-local files", {"Keep current", "Show in Git", "Exclude eligible files"});
+    if (names.front() != f[1].value.data()) {
+        if (ImGui::Button("Inspect saved settings")) extension_submit(EXT_INSPECT, WorkspaceSettings);
+        ImGui::SameLine();
+        if (ImGui::Button("Review changes (F9)") || shortcut == 9) extension_submit(EXT_REVIEW, WorkspaceSettings);
     }
     if (!w.result.empty()) {
         divider();
@@ -615,6 +685,7 @@ void config_form(View v) {
     if (w.action < 0)
         choose_action(v, options.front());
     if (v == AddAgent) { extension_form(); return; }
+    if (v == WorkspaceSettings) { workspace_settings_form(); return; }
     const int &active_form = w.action;
     bool &reviewing = w.reviewing;
     auto &result = w.result;
@@ -926,6 +997,8 @@ void pane_body(View v) {
         if (ImGui::Button("Add Extension"))
             launch_form(AddAgent, "Add Extension");
         ImGui::SameLine();
+        if (ImGui::Button("Extension settings")) launch_form(WorkspaceSettings, "Extension settings");
+        ImGui::SameLine();
         if (ImGui::Button("Relay actors"))
             launch_form(ClientTools, "List actors");
         status_lines(live_topology, topology_colors, true);
@@ -1001,8 +1074,13 @@ extern "C" void board_field(const char *label, int kind) {
 }
 extern "C" void board_extension_shortcut(int key) {
     const auto &g = *ImGui::GetCurrentContext();
+    if (busy || !g.NavWindow || g.OpenPopupStack.Size) return;
+    if (desk[WorkspaceSettings].open && g.NavWindow->RootWindow == ImGui::FindWindowByName(" Extension settings")) {
+        settings_shortcut = key;
+        return;
+    }
     auto *window = ImGui::FindWindowByName(" Add Extension");
-    if (busy || !desk[AddAgent].open || !g.NavWindow || g.OpenPopupStack.Size || g.NavWindow->RootWindow != window)
+    if (!desk[AddAgent].open || g.NavWindow->RootWindow != window)
         return;
     advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace)) ||
                         (key == 10 && extension_page == ExtensionPage::Review);
@@ -1034,6 +1112,7 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
+    if (result_owner == WorkspaceSettings && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
     if (result_owner == AddAgent && !busy) {
         if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
             extension_page = ExtensionPage::Workspace;
@@ -1048,7 +1127,7 @@ extern "C" void board_result(const char *text, int state) {
         }
     }
 }
-extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels) {
+extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels, const char *extensions) {
     attached_dir = client;
     auto split = [](const char *text, std::vector<std::string> &out) {
         out.clear();
@@ -1060,6 +1139,7 @@ extern "C" void board_lines(const char *lines, const char *relays, const char *c
     split(lines, known_lines);
     split(relays, relay_lines);
     split(labels, relay_labels);
+    split(extensions, known_extensions);
 }
 extern "C" void board_extra(int i, const char *text, const char *inks) {
     extra_text[i] = text;
@@ -1083,8 +1163,8 @@ extern "C" int board_views() {
 }
 extern "C" void board_help() {
     auto *window = ImGui::GetCurrentContext()->NavWindow;
-    for (int i = 0; window && i < Help; ++i)
-        if (desk[i].open &&
+    for (int i = 0; window && i < ViewCount; ++i)
+        if (i != Help && desk[i].open &&
             window->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
             help_topic = static_cast<View>(i);
             present(Help);

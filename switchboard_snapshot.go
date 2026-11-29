@@ -18,7 +18,7 @@ import (
 
 type switchboardSnapshot struct {
 	ClientDir                                  string
-	Lines, RelayLines, RelayLabels             []string
+	Lines, RelayLines, RelayLabels, Extensions []string
 	Line                                       string
 	Error                                      string
 	TranscriptID                               string
@@ -88,6 +88,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			snap.TopologyInks += inks
 		}
 		snap.ClientDir = att.ClientDir
+		snap.Extensions = LineNames()
 		snap.Lines = []string{activeLine}
 		if os.Getenv("YIP_ROOT") == "" {
 			entries, _ := os.ReadDir(filepath.Join(yipHome(), "lines"))

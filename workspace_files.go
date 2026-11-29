@@ -21,7 +21,12 @@ type workspacePatch struct {
 	Path, Before, After string
 	Start, End          int
 	Insert              string
+	Transition          *workspaceTransition `json:",omitempty"`
 }
+
+// Store managed text only. A fresh review can move the planned splice if
+// someone edited surrounding prose while a transaction was interrupted.
+type workspaceTransition struct{ From, To workspaceBlock }
 
 type workspaceFile struct {
 	text   string
@@ -236,10 +241,9 @@ func editWorkspaceBlock(path string, f workspaceFile, old workspaceBlock, body s
 	}
 	result := f.text[:start] + insert + f.text[end:]
 	after := workspaceFile{text: result, exists: block != "" || result != "" || !old.Created}
-	p := &workspacePatch{path, f.digest(), after.digest(), start, end, insert}
 	receipt.Text = block
 	if body == "" {
 		receipt = workspaceBlock{}
 	}
-	return receipt, p, nil
+	return receipt, &workspacePatch{Path: path, Before: f.digest(), After: after.digest(), Start: start, End: end, Insert: insert, Transition: &workspaceTransition{old, receipt}}, nil
 }

@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
             deadline = time.monotonic() + 10
             while not condition():
                 if child.poll() is not None or time.monotonic() >= deadline:
+                    (evidence/(mode+'-failure.txt')).write_text('\n'.join(terminal_rows(output,160,44)))
                     raise AssertionError(f"{mode}: waiting for {description}; last output {output[-1500:]!r}")
                 drain(.05)
         try:
@@ -174,6 +175,38 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                     'serve', '--as', 'pty-extension', '--line', 'isolated-ui-fixture']
                 os.write(master, b'\x1b[19~')
                 wait_for(lambda: not extension_text('Add another Extension'), 'extension wizard to close')
+
+                assert (root/'AGENTS.md').is_file() and (root/'CLAUDE.local.md').is_file()
+                registration = (root/'.mcp.json').read_bytes()
+                click_label('Actions')
+                wait_for(lambda: extension_text('Manage Agents'), 'agent management menu entry')
+                click_label('Manage Agents')
+                wait_for(lambda: extension_text('Extension settings'), 'agent settings launcher')
+                click_label('Extension settings')
+                wait_for(lambda: extension_text('Registered extension'), 'registered extension selector')
+                if not extension_text('Inspect saved settings'):
+                    click_label('Choose an extension')
+                    drain(.2)
+                    click_label('pty-extension')
+                wait_for(lambda: extension_text('Inspect saved settings'), 'registered extension controls')
+                click_label('Inspect saved settings')
+                wait_for(lambda: extension_text('Project instructions: local'), 'saved local mode')
+                click_label('Project instructions', row_offset=1)
+                wait_for(lambda: extension_text('Copy instructions myself'), 'instruction choices')
+                click_label('Copy instructions myself')
+                os.write(master,b'\x1b[20~')  # F9 reviews the focused settings window
+                wait_for(lambda: extension_text('Apply settings'), 'settings preview')
+                assert (root/'AGENTS.md').is_file()
+                os.write(master,b'\x1b[20~')
+                drain(.2)
+                assert extension_text('Apply settings') and (root/'AGENTS.md').exists()
+                os.write(master,b'\x1b[21~')  # F10 applies the reviewed settings
+                wait_for(lambda: extension_text('Saved workspace settings.'), 'saved settings')
+                assert not (root/'AGENTS.md').exists() and not (root/'CLAUDE.local.md').exists()
+                assert (root/'.mcp.json').read_bytes() == registration
+                (evidence/'extension-settings.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                os.write(master,b'\x1b')
+                drain(.3)
 
                 for title, field in [('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),

@@ -135,6 +135,29 @@ Verify the actor and namespace. Choose a distinct, stable name so peers know who
 
 **Local line selection.** In Switchboard choose **Actions → Create a Line** and give the local route a name such as `project-relay`. Then choose **Add Extension** for the assistant and workspace you want. **Manage Lines** and **Manage Agents** show which identities are attached. Under **Actions → Connect to a Relay → Attach local line**, enter your local line, private client directory, local agent name and relay actor. Attaching changes the relay routing of that **whole local line**. Use a project-specific local line when you have existing sessions that should remain local. Colleagues do not need the same local line names.
 
+### Project instructions and Git visibility
+
+Open **Actions → Add Extension** to install an assistant. To inspect or change an existing installation, open **Actions → Manage Agents → Extension settings**, choose the registered name, and select **Inspect saved settings**. The checkout shown is the one recorded for that extension. You can run Switchboard from another directory.
+
+| Project instructions | Files and ownership |
+| --- | --- |
+| Local to this checkout | Yip adds an identity-neutral block to an untracked or newly created `AGENTS.md`. If `AGENTS.md` is tracked, Yip preserves it. For Claude it uses `CLAUDE.local.md` for the required guidance or import, respecting an existing import. |
+| Shared with the team | Yip adds a marked block to `AGENTS.md`. For Claude it can put an `@AGENTS.md` import in `CLAUDE.md`. Review the diff and commit what the team should receive. |
+| Copy instructions myself | The result shows the text to place yourself. Switching to this choice releases the extension’s claim on any previously managed block. A global Codex profile always offers instructions to copy. |
+
+The Git option can hide newly generated machine-local files using exact paths in the repository’s `info/exclude`. Previously installed provider files with unknown ownership stay visible. Linked worktrees share this file. Review lists the worktrees and flags rules it had to omit to keep a colleague’s files visible. Existing Git ignore rules still apply.
+
+Choose **Review changes**, read the blocks and paths, then choose **Apply settings**. Other extensions using the same instructions retain them when you change or remove one registration. A team block staged or committed in Git also survives the last local removal. Keep your own notes outside the marked block. If a file changes between Review and Apply, review it again. An interrupted write can be resumed from the same screen. A fresh review preserves edits outside an intact marked block, including edits made while a write was interrupted. If you edited the marked text itself, move your changes outside the block and restore its original text before trying again.
+
+For scripted administration the same workflow is available from any directory. Replace the line and extension names with your own. Use the same options for Review and Apply, supplying the fingerprint printed on the first line of Review.
+
+```sh
+yip ext settings --line project --as reviewer
+yip ext settings --line project --as reviewer --instructions team --show-local --preview
+yip ext settings --line project --as reviewer --instructions team --show-local --apply-plan REVIEWED_FINGERPRINT
+```
+
+
 **Choose a runtime layout.**
 
 | Layout | When to use it | What the human launches |
