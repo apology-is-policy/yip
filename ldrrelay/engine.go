@@ -119,10 +119,11 @@ func (rt *lineRuntime) handleStoreErrorLocked(err error) {
 // RelayEngine is the production multi-line LDR sequencer backed by ldrstore.Store,
 // ldrcrypto verification, ldrcore.Apply, and ClockGuard.
 type RelayEngine struct {
-	store    ldrstore.Store
-	clockCfg ClockConfig
-	nowFn    ClockSource
-	quotaMax int
+	store        ldrstore.Store
+	clockCfg     ClockConfig
+	nowFn        ClockSource
+	quotaMax     int
+	maxPairSlots int
 
 	mu    sync.RWMutex
 	lines map[string]*lineRuntime // hex(lineID) -> runtime

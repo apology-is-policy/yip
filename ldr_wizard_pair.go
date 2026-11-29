@@ -164,16 +164,121 @@ func loadSavedReqSHA(path string) (*[32]byte, error) {
 	return &out, nil
 }
 
+func (w wizardArgs) loadOrRecoverReviewedReqSHA(pm ldrclient.PairMaterial, wantReqDigest [32]byte, relayReqEnv []byte) (*[32]byte, error) {
+	if saved, err := loadSavedReqSHA(w.path("reviewed.reqsha")); err != nil {
+		return nil, err
+	} else if saved != nil {
+		return saved, nil
+	}
+
+	var candidates [][]byte
+	if exists, err := wizardExists(w.path("reviewed.seal")); err != nil {
+		return nil, err
+	} else if exists {
+		if b, err := wizardRead(w.path("reviewed.seal")); err == nil && len(b) > 0 {
+			candidates = append(candidates, b)
+		}
+	}
+	if len(relayReqEnv) > 0 {
+		candidates = append(candidates, relayReqEnv)
+	}
+
+	for _, env := range candidates {
+		plain, err := pm.Open(ldrclient.PairStepRequest, env)
+		if err != nil {
+			continue
+		}
+		tmpPath := w.path(".tmp-recover-req.cbor")
+		if err := atomicReplace(tmpPath, plain); err != nil {
+			return nil, err
+		}
+		_, gotDigest, loadErr := ldrclient.LoadJoinRequest(tmpPath)
+		_ = os.Remove(tmpPath)
+		if loadErr != nil || gotDigest != wantReqDigest {
+			continue
+		}
+		sum := sha256.Sum256(env)
+		if err := wizardSave(w.path("reviewed.seal"), env); err != nil {
+			return nil, err
+		}
+		if err := wizardSave(w.path("reviewed.reqsha"), []byte(hex.EncodeToString(sum[:])+"\n")); err != nil {
+			return nil, err
+		}
+		return &sum, nil
+	}
+	return nil, errors.New("missing reviewed request binding; wait for the workstation to resend its request")
+}
+
+func (w wizardArgs) deliverCompletionReceipt(
+	auth wizardAuthority,
+	pm ldrclient.PairMaterial,
+	ticket ldrclient.PairTicket,
+	namespace string,
+	reqDigest [32]byte,
+	expectedReqSHA [32]byte,
+) (string, error) {
+	compSealPath := w.path("complete.seal")
+	var compSeal []byte
+	if exists, err := wizardExists(compSealPath); err != nil {
+		return "", err
+	} else if !exists {
+		receipt := []byte(fmt.Sprintf("%x\n", reqDigest))
+		compSeal, err = pm.Seal(ldrclient.PairStepComplete, receipt)
+		if err != nil {
+			return "", err
+		}
+		if err := wizardSave(compSealPath, compSeal); err != nil {
+			return "", err
+		}
+	} else {
+		compSeal, err = wizardRead(compSealPath)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	cl, _, sc, err := dialOperatorPairSession(w.ctx, auth)
+	if err != nil {
+		return "", fmt.Errorf("workstation %q is enrolled on the line, but delivering the wakeup receipt failed (%w); repeat this step to finish notifying the workstation", namespace, err)
+	}
+	cctx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
+	cRep, cErr := sc.PairComplete(cctx, pm.SlotID, expectedReqSHA, compSeal)
+	cancel()
+	sc.Close()
+	cl.Close()
+	if cErr != nil {
+		return "", fmt.Errorf("workstation %q is enrolled on the line, but delivering the wakeup receipt failed (%w); repeat this step to finish notifying the workstation", namespace, cErr)
+	}
+	if cRep.Class == "ok" && cRep.State == ldrrelay.PairStateCompleted {
+		if err := wizardSave(w.path("completed.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate).", namespace), nil
+	}
+	if cRep.Code == "pair_not_found" && currentUnixMS() >= ticket.ExpiresMS {
+		if err := wizardSave(w.path("completed.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Enrolled %q. Pairing ticket expired before wakeup delivery; ask the workstation owner to run Activate workstation.", namespace), nil
+	}
+	return "", fmt.Errorf("workstation %q is enrolled on the line, but relay refused wakeup receipt (%s / %s); repeat this step to retry", namespace, cRep.Class, cRep.Code)
+}
+
 func (w wizardArgs) pairCancel() (string, error) {
+	if completed, err := wizardExists(w.path("completed.txt")); err != nil {
+		return "", err
+	} else if completed {
+		return "", errors.New("workstation membership is already committed; use Revoke credential to withdraw an enrolled workstation")
+	}
+	if enrolled, err := wizardExists(w.path("enrolled.txt")); err != nil {
+		return "", err
+	} else if enrolled {
+		return "", errors.New("workstation membership is already committed; use Revoke credential to withdraw an enrolled workstation")
+	}
 	if cancelled, err := wizardExists(w.path("cancelled.txt")); err != nil {
 		return "", err
 	} else if cancelled {
 		return "Pairing invitation already cancelled.", nil
-	}
-	if completed, err := wizardExists(w.path("completed.txt")); err != nil {
-		return "", err
-	} else if completed {
-		return "", errors.New("pairing already completed; use Revoke credential to withdraw an enrolled workstation")
 	}
 	rawTicket, err := wizardRead(w.path("ticket.yip"))
 	if err != nil {
@@ -191,6 +296,26 @@ func (w wizardArgs) pairCancel() (string, error) {
 	if err := wizardLoad(w.path("authority.json"), &auth); err != nil {
 		return "", err
 	}
+	if hasRev, err := wizardExists(w.path("reviewed.cbor")); err != nil {
+		return "", err
+	} else if hasRev {
+		km, err := ldrclient.LoadSigningKey(auth.Key)
+		if err != nil {
+			return "", err
+		}
+		req, reqDigest, err := ldrclient.LoadJoinRequest(w.path("reviewed.cbor"))
+		if err != nil {
+			return "", err
+		}
+		enrolledOnLine, _, err := wizardMembership(auth, km, req, reqDigest)
+		if err != nil {
+			return "", err
+		}
+		if enrolledOnLine {
+			_ = wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest)))
+			return "", errors.New("workstation membership is already committed; use Revoke credential to withdraw an enrolled workstation")
+		}
+	}
 	cl, _, sc, err := dialOperatorPairSession(w.ctx, auth)
 	if err != nil {
 		return "", err
@@ -204,6 +329,9 @@ func (w wizardArgs) pairCancel() (string, error) {
 	rep, err := sc.PairCancel(cctx, pm.SlotID)
 	if err != nil {
 		return "", err
+	}
+	if rep.Code == "slot_closed" {
+		return "", errors.New("pairing already completed; use Revoke credential to withdraw an enrolled workstation")
 	}
 	if rep.Class != "ok" && rep.Code != "pair_not_found" {
 		return "", fmt.Errorf("relay refused cancel (%s / %s)", rep.Class, rep.Code)
@@ -298,6 +426,23 @@ func (w wizardArgs) pairInvite() (string, error) {
 	pm, err := ticket.DeriveMaterial()
 	if err != nil {
 		return "", err
+	}
+
+	// If enrollment already committed on a prior attempt (before complete.seal
+	// was confirmed by the relay, or after a lost PairComplete acknowledgment),
+	// resume straight into idempotent receipt delivery without calling PairOpen.
+	if hasEnrolled, err := wizardExists(w.path("enrolled.txt")); err != nil {
+		return "", err
+	} else if hasEnrolled {
+		_, reqDigest, err := ldrclient.LoadJoinRequest(w.path("reviewed.cbor"))
+		if err != nil {
+			return "", err
+		}
+		savedReqSHA, err := w.loadOrRecoverReviewedReqSHA(pm, reqDigest, nil)
+		if err != nil {
+			return "", err
+		}
+		return w.deliverCompletionReceipt(auth, pm, ticket, inv.Namespace, reqDigest, *savedReqSHA)
 	}
 
 	invSealPath := w.path("invitation.seal")
@@ -405,6 +550,20 @@ func (w wizardArgs) pairInvite() (string, error) {
 			if rem <= 0 {
 				return rep, nil
 			}
+			if sc == nil {
+				if err := sleepContext(w.ctx, pairRetryBackoff); err != nil {
+					return rep, err
+				}
+				var rErr error
+				cl, sc, rep, rErr = openOrReopen()
+				if rErr != nil {
+					continue
+				}
+				if rep.Class != "ok" {
+					return rep, fmt.Errorf("relay pairing reopen refused (%s / %s)", rep.Class, rep.Code)
+				}
+				continue
+			}
 			waitMS := clampPollWaitMS(rem)
 			pctx, cancel := context.WithTimeout(w.ctx, time.Duration(waitMS)*time.Millisecond+10*time.Second)
 			nextRep, pErr := sc.PairOperatorPoll(pctx, pm.SlotID, rep.Rev, waitMS)
@@ -416,14 +575,7 @@ func (w wizardArgs) pairInvite() (string, error) {
 				sc.Close()
 				cl.Close()
 				sc, cl = nil, nil
-				if err := sleepContext(w.ctx, pairRetryBackoff); err != nil {
-					return rep, err
-				}
-				var rErr error
-				cl, sc, nextRep, rErr = openOrReopen()
-				if rErr != nil {
-					continue
-				}
+				continue
 			}
 			if nextRep.Class != "ok" {
 				return nextRep, fmt.Errorf("relay pairing poll refused (%s / %s)", nextRep.Class, nextRep.Code)
@@ -466,11 +618,16 @@ func (w wizardArgs) pairInvite() (string, error) {
 			req.Grant.Reader != inv.Reader || len(req.Grant.Capabilities) != 0 {
 			return "", errors.New("request differs from this invitation or its offered permissions")
 		}
-		if err := ldrclient.SaveJoinRequest(w.path("reviewed.cbor"), req); err != nil {
+		// Persist the authenticated request envelope and its digest BEFORE reviewed.cbor
+		// commits the review step so an interrupted write never leaves an unbound request.
+		reqSHA := sha256.Sum256(rep.Request)
+		if err := wizardSave(w.path("reviewed.seal"), rep.Request); err != nil {
 			return "", err
 		}
-		reqSHA := sha256.Sum256(rep.Request)
 		if err := wizardSave(w.path("reviewed.reqsha"), []byte(hex.EncodeToString(reqSHA[:])+"\n")); err != nil {
+			return "", err
+		}
+		if err := ldrclient.SaveJoinRequest(w.path("reviewed.cbor"), req); err != nil {
 			return "", err
 		}
 		expectedReqSHA = &reqSHA
@@ -480,9 +637,9 @@ func (w wizardArgs) pairInvite() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	savedReqSHA, err := loadSavedReqSHA(w.path("reviewed.reqsha"))
-	if err != nil || savedReqSHA == nil {
-		return "", errors.New("missing reviewed request binding")
+	savedReqSHA, err := w.loadOrRecoverReviewedReqSHA(pm, reqDigest, rep.Request)
+	if err != nil {
+		return "", err
 	}
 	expectedReqSHA = savedReqSHA
 	if rep.HasRequest && rep.RequestSHA256 != *expectedReqSHA {
@@ -566,16 +723,27 @@ func (w wizardArgs) pairInvite() (string, error) {
 		}
 	}
 	if rep.State == ldrrelay.PairStateRequested {
-		cctx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
-		cRep, err := sc.PairChallenge(cctx, pm.SlotID, *expectedReqSHA, chSeal)
-		cancel()
-		if err != nil {
-			return "", err
+		if sc == nil {
+			cl, sc, rep, err = openOrReopen()
+			if err != nil {
+				return "", err
+			}
+			if rep.Class != "ok" {
+				return "", fmt.Errorf("relay refused pairing reopen (%s / %s)", rep.Class, rep.Code)
+			}
 		}
-		if cRep.Class != "ok" {
-			return "", fmt.Errorf("relay refused challenge (%s / %s)", cRep.Class, cRep.Code)
+		if rep.State == ldrrelay.PairStateRequested {
+			cctx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
+			cRep, err := sc.PairChallenge(cctx, pm.SlotID, *expectedReqSHA, chSeal)
+			cancel()
+			if err != nil {
+				return "", err
+			}
+			if cRep.Class != "ok" {
+				return "", fmt.Errorf("relay refused challenge (%s / %s)", cRep.Class, cRep.Code)
+			}
+			rep = cRep
 		}
-		rep = cRep
 	}
 
 	proofPath := w.path("proof.cbor")
@@ -611,49 +779,25 @@ func (w wizardArgs) pairInvite() (string, error) {
 		}
 	}
 
-	// Close the active operator session before w.enroll opens auth.Admin under its exclusive client lock.
-	sc.Close()
-	cl.Close()
-	sc, cl = nil, nil
+	// Close any active operator session before w.enroll opens auth.Admin under its exclusive client lock.
+	if sc != nil {
+		sc.Close()
+		sc = nil
+	}
+	if cl != nil {
+		cl.Close()
+		cl = nil
+	}
 
 	w.emitProgress(fmt.Sprintf("Proof verified. Enrolling %q and activating reader epoch…", inv.Namespace))
 	if err := w.enroll(auth, w.path("reviewed.cbor"), proofPath); err != nil {
 		return "", err
 	}
-
-	compSealPath := w.path("complete.seal")
-	var compSeal []byte
-	if exists, err := wizardExists(compSealPath); err != nil {
-		return "", err
-	} else if !exists {
-		receipt := []byte(fmt.Sprintf("%x\n", reqDigest))
-		compSeal, err = pm.Seal(ldrclient.PairStepComplete, receipt)
-		if err != nil {
-			return "", err
-		}
-		if err := wizardSave(compSealPath, compSeal); err != nil {
-			return "", err
-		}
-	} else {
-		compSeal, err = wizardRead(compSealPath)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	cl2, _, sc2, err := dialOperatorPairSession(w.ctx, auth)
-	if err == nil {
-		cctx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
-		_, _ = sc2.PairComplete(cctx, pm.SlotID, *expectedReqSHA, compSeal)
-		cancel()
-		sc2.Close()
-		cl2.Close()
-	}
 	_ = req
-	if err := wizardSave(w.path("completed.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
+	if err := wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate).", inv.Namespace), nil
+	return w.deliverCompletionReceipt(auth, pm, ticket, inv.Namespace, reqDigest, *expectedReqSHA)
 }
 
 func validateDesiredActor(name string) (string, error) {
@@ -988,6 +1132,33 @@ func (w wizardArgs) pairJoin() (string, error) {
 			if rem <= 0 {
 				return rep, nil
 			}
+			if pc == nil {
+				if err := sleepContext(w.ctx, pairRetryBackoff); err != nil {
+					return rep, err
+				}
+				var dErr error
+				pc, dErr = dialJoiner(activeOrigin)
+				if dErr != nil {
+					continue
+				}
+				stCode, nextRep, pErr := submitReqOnce()
+				if pErr != nil || stCode == http.StatusTooManyRequests || (nextRep.Class == ldrcore.ClassAdmission && nextRep.Code == "overloaded") {
+					pc.Close()
+					pc = nil
+					continue
+				}
+				if stCode == http.StatusGone || nextRep.Code == "cancelled" {
+					return nextRep, errors.New("this pairing invitation was cancelled by the operator")
+				}
+				if stCode == http.StatusConflict || nextRep.Code == "already_claimed" || (nextRep.HasRequest && nextRep.RequestSHA256 != myReqSHA) {
+					return nextRep, errors.New("this pairing ticket was claimed by another workstation")
+				}
+				if stCode != http.StatusOK || nextRep.Class != "ok" {
+					return nextRep, errors.New("pairing invitation expired or closed on the relay")
+				}
+				rep = nextRep
+				continue
+			}
 			waitMS := clampPollWaitMS(rem)
 			pctx, cancel := context.WithTimeout(w.ctx, time.Duration(waitMS)*time.Millisecond+10*time.Second)
 			stCode, nextRep, pErr := pc.Poll(pctx, rep.Rev, waitMS)
@@ -998,18 +1169,7 @@ func (w wizardArgs) pairJoin() (string, error) {
 				}
 				pc.Close()
 				pc = nil
-				if err := sleepContext(w.ctx, pairRetryBackoff); err != nil {
-					return rep, err
-				}
-				var dErr error
-				pc, dErr = dialJoiner(activeOrigin)
-				if dErr != nil {
-					continue
-				}
-				stCode, nextRep, pErr = submitReqOnce()
-				if pErr != nil {
-					continue
-				}
+				continue
 			}
 			if stCode == http.StatusGone || nextRep.Code == "cancelled" {
 				return nextRep, errors.New("this pairing invitation was cancelled by the operator")
@@ -1079,6 +1239,12 @@ func (w wizardArgs) pairJoin() (string, error) {
 	}
 
 	if rep.State != ldrrelay.PairStateCompleted {
+		if pc == nil {
+			pc, err = dialJoiner(activeOrigin)
+			if err != nil {
+				return "", err
+			}
+		}
 		proofSeal, err := wizardRead(proofSealPath)
 		if err != nil {
 			return "", err
@@ -1121,8 +1287,10 @@ func (w wizardArgs) pairJoin() (string, error) {
 		}
 	}
 
-	pc.Close()
-	pc = nil
+	if pc != nil {
+		pc.Close()
+		pc = nil
+	}
 	w.emitProgress("Enrollment wakeup received. Replaying line log from genesis to verify membership…")
 	return w.finishWorkstationActivation(clientDir, desiredActor)
 }

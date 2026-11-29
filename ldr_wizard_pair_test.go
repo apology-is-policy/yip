@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -411,5 +412,242 @@ func TestWizardPairThroughWebSocketTunnelAndDescriptorMismatchRejection(t *testi
 	wg.Wait()
 	if finalJoinErr != nil || !strings.Contains(finalJoinOut.String(), "verified checkpoint") {
 		t.Fatalf("ws tunnel activation failed: %v (%s)", finalJoinErr, finalJoinOut.String())
+	}
+}
+
+type swallowResponseWriter struct {
+	hdr http.Header
+}
+
+func (s *swallowResponseWriter) Header() http.Header {
+	if s.hdr == nil {
+		s.hdr = make(http.Header)
+	}
+	return s.hdr
+}
+func (s *swallowResponseWriter) WriteHeader(int)             {}
+func (s *swallowResponseWriter) Write(b []byte) (int, error) { return len(b), nil }
+
+func TestWizardPairRecoveryRegressions(t *testing.T) {
+	base := t.TempDir()
+	path := func(parts ...string) string { return filepath.Join(append([]string{base}, parts...)...) }
+
+	wizard := func(ok bool, role, step, stdin string, args ...string) (string, error) {
+		t.Helper()
+		var out, prog bytes.Buffer
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := wizardCLIWithIO(ctx, append([]string{step, "--workspace", path(role)}, args...), strings.NewReader(stdin), &out, &prog)
+		if (err == nil) != ok {
+			t.Fatalf("%s/%s (want ok=%v): err=%v\nout=%s\nprog=%s", role, step, ok, err, out.String(), prog.String())
+		}
+		return out.String(), err
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayAddr := rawLn.Addr().String()
+	wizard(true, "host", "host", "", "--url", "https://"+relayAddr)
+	wizard(true, "operator", "prepare", "", "--in", path("host", "share", "host.yip"))
+	wizard(true, "host", "provision", "", "--in", path("operator", "share", "line.desc.cbor"))
+
+	relayDir := path("host", "relay")
+	tlsCfg, err := ldrrelay.ServerTLSConfig(filepath.Join(relayDir, "tls", "server.crt"), filepath.Join(relayDir, "tls", "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fault injection on /pair/complete:
+	// mode 1: fail BEFORE relay processes request (network drop post-enroll, pre-complete).
+	// mode 2: let relay commit PairStateCompleted, then abort HTTP stream BEFORE client receives ack!
+	var completeFaultMode atomic.Int32
+
+	startServer := func(ln net.Listener) (*ldrrelay.RelayEngine, *http.Server) {
+		st, err := ldrstore.OpenFileStore(relayDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := ldrrelay.NewRelayEngine(st, ldrrelay.DefaultClockConfig(), nil)
+		if err != nil {
+			st.Close()
+			t.Fatal(err)
+		}
+		rs := ldrrelay.NewRelayServer(eng)
+		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/pair/complete") {
+				switch completeFaultMode.Load() {
+				case 1:
+					completeFaultMode.Store(0)
+					http.Error(w, "simulated network failure before complete", http.StatusServiceUnavailable)
+					return
+				case 2:
+					completeFaultMode.Store(0)
+					rs.ServeHTTP(&swallowResponseWriter{}, r)
+					panic(http.ErrAbortHandler)
+				}
+			}
+			rs.ServeHTTP(w, r)
+		})}
+		rs.TrackConnections(hs)
+		go func() { _ = hs.Serve(tls.NewListener(ln, tlsCfg)) }()
+		return eng, hs
+	}
+
+	eng, hs := startServer(rawLn)
+	stopServer := func() {
+		if eng == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(ctx)
+		if err := eng.Shutdown(); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		eng, hs = nil, nil
+	}
+	defer stopServer()
+
+	wizard(true, "operator", "initialize", "")
+
+	// Regression 1: Sustained relay outage (>3x pairRetryBackoff) while BOTH pollOperator
+	// and pollJoiner are disconnected (sc == nil, pc == nil) must retry cleanly without panicking!
+	inv1Out, _ := wizard(true, "inv-outage", "pair-invite", "", "--setup", path("operator"), "--namespace", "outage-ws")
+	tk1 := extractTicketLine(t, inv1Out)
+
+	// Joiner posts request first so pollJoiner parks waiting for challenge while pollOperator parks waiting for proof (or request).
+	var opWaitErr, joinWaitErr error
+	var joinWaitOut bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		var out bytes.Buffer
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		// Operator waits for request while relay goes offline for 500ms.
+		opWaitErr = wizardCLIWithIO(ctx, []string{"pair-invite", "--workspace", path("inv-outage"), "--wait"}, nil, &out, nil)
+	}()
+	// Give operator 80ms to park in PairOperatorPoll, then take relay completely offline for 500ms!
+	time.Sleep(80 * time.Millisecond)
+	stopServer()
+	time.Sleep(500 * time.Millisecond) // multiple failed redial iterations while sc == nil!
+
+	lnAfterOutage, err := net.Listen("tcp", relayAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, hs = startServer(lnAfterOutage)
+
+	// Now start joiner --wait and take relay offline AGAIN while joiner is parked in pollJoiner!
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		joinWaitErr = wizardCLIWithIO(ctx, []string{"pair-join", "--workspace", path("outage-ws"), "--ticket-stdin", "--wait"}, strings.NewReader(tk1), &joinWaitOut, nil)
+	}()
+	// Wait until operator review finishes after reconnect.
+	time.Sleep(250 * time.Millisecond)
+	stopServer()
+	time.Sleep(500 * time.Millisecond) // multiple failed redial iterations in pollJoiner while pc == nil!
+
+	lnAfterOutage2, err := net.Listen("tcp", relayAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, hs = startServer(lnAfterOutage2)
+
+	// Wait for operator's first review pass to finish, then approve!
+	time.Sleep(200 * time.Millisecond)
+	_, outageDig, err := ldrclient.LoadJoinRequest(path("inv-outage", "reviewed.cbor"))
+	if err != nil {
+		t.Fatalf("load reviewed.cbor after outage recovery: %v (opWaitErr=%v)", err, opWaitErr)
+	}
+	wizard(true, "inv-outage", "pair-invite", "", "--code", wizardCode(outageDig), "--wait")
+	wg.Wait()
+	if opWaitErr != nil {
+		t.Fatalf("pollOperator failed across outage: %v", opWaitErr)
+	}
+	if joinWaitErr != nil || !strings.Contains(joinWaitOut.String(), "verified checkpoint") {
+		t.Fatalf("pollJoiner failed across outage: %v (%s)", joinWaitErr, joinWaitOut.String())
+	}
+
+	// Regression 2 & 3:
+	// - Torn review state (reviewed.cbor present while reviewed.reqsha AND reviewed.seal removed) recovers binding from relay envelope!
+	// - Fault 1 on /pair/complete leaves enrolled.txt without completed.txt; pair-cancel accurately reports committed membership!
+	// - Fault 2 on /pair/complete commits PairStateCompleted on relay and drops HTTP ack; retry resends exact complete.seal and succeeds!
+	inv2Out, _ := wizard(true, "inv-faults", "pair-invite", "", "--setup", path("operator"), "--namespace", "fault-ws")
+	tk2 := extractTicketLine(t, inv2Out)
+
+	wizard(true, "fault-ws", "pair-join", tk2, "--ticket-stdin")
+	wizard(true, "inv-faults", "pair-invite", "")
+	_, faultDig, err := ldrclient.LoadJoinRequest(path("inv-faults", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	faultCode := wizardCode(faultDig)
+
+	// Simulate an interrupted write that left reviewed.cbor without reviewed.reqsha (and even without reviewed.seal).
+	_ = os.Remove(path("inv-faults", "reviewed.reqsha"))
+	_ = os.Remove(path("inv-faults", "reviewed.seal"))
+
+	// Operator approval recovers reviewed.reqsha from the authenticated relay request envelope and issues challenge!
+	wizard(true, "inv-faults", "pair-invite", "", "--code", faultCode)
+	if exists, _ := wizardExists(path("inv-faults", "reviewed.reqsha")); !exists {
+		t.Fatal("expected reviewed.reqsha to be recovered before approval")
+	}
+
+	// Workstation answers challenge and submits proof (without waiting yet).
+	wizard(true, "fault-ws", "pair-join", "")
+
+	// Fault 1: fail /pair/complete BEFORE relay receives it (right after enrollment commits on line!).
+	completeFaultMode.Store(1)
+	if _, err := wizard(false, "inv-faults", "pair-invite", ""); err == nil || !strings.Contains(err.Error(), "enrolled on the line") {
+		t.Fatalf("expected wakeup delivery error after enrollment commit, got %v", err)
+	}
+	if exists, _ := wizardExists(path("inv-faults", "enrolled.txt")); !exists {
+		t.Fatal("enrolled.txt must be persisted when enrollment commits")
+	}
+	if exists, _ := wizardExists(path("inv-faults", "completed.txt")); exists {
+		t.Fatal("completed.txt must not be written before relay confirms PairComplete")
+	}
+	savedCompSeal1, err := os.ReadFile(path("inv-faults", "complete.seal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancellation after membership is committed (even if enrolled.txt were missing!) must refuse and report committed membership!
+	_ = os.Remove(path("inv-faults", "enrolled.txt"))
+	if _, cancelErr := wizard(false, "inv-faults", "pair-cancel", ""); cancelErr == nil || !strings.Contains(cancelErr.Error(), "already committed") {
+		t.Fatalf("pair-cancel after committed enrollment should report committed membership, got %v", cancelErr)
+	}
+	// Restore/verify enrolled.txt was re-recorded by pair-cancel's live membership check!
+	if exists, _ := wizardExists(path("inv-faults", "enrolled.txt")); !exists {
+		t.Fatal("pair-cancel should record enrolled.txt upon observing committed membership")
+	}
+
+	// Fault 2: relay commits PairStateCompleted, then drops the HTTP acknowledgment!
+	completeFaultMode.Store(2)
+	wizard(false, "inv-faults", "pair-invite", "")
+	if exists, _ := wizardExists(path("inv-faults", "completed.txt")); exists {
+		t.Fatal("completed.txt must not be written when PairComplete acknowledgment is lost")
+	}
+
+	// Final retry: resends exact saved complete.seal, receives idempotent confirmation from PairStateCompleted slot, and writes completed.txt!
+	wizard(true, "inv-faults", "pair-invite", "")
+	savedCompSeal2, err := os.ReadFile(path("inv-faults", "complete.seal"))
+	if err != nil || !bytes.Equal(savedCompSeal1, savedCompSeal2) {
+		t.Fatal("complete.seal was not reused identically across retries")
+	}
+	if exists, _ := wizardExists(path("inv-faults", "completed.txt")); !exists {
+		t.Fatal("completed.txt missing after confirmed PairComplete retry")
+	}
+
+	// Joiner now receives the confirmed wakeup receipt and completes O25 activation!
+	finOut, _ := wizard(true, "fault-ws", "pair-join", "", "--wait")
+	if !strings.Contains(finOut, "verified checkpoint") {
+		t.Fatalf("fault-ws did not finish activation:\n%s", finOut)
 	}
 }

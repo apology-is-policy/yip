@@ -431,3 +431,168 @@ func TestPairWaiterBoundsGlobalPerSlotAndDisconnectRelease(t *testing.T) {
 		t.Fatalf("slot[0] wait after disconnect failed: st=%d rep=%+v err=%v", st, rep, err)
 	}
 }
+
+func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
+	fx := startRelayFixture(t)
+	fx.server.setTestSessionClock(func() time.Time { return time.UnixMilli(fx.clock.wall) }, 30*time.Minute)
+	opKey1, _ := bootstrapOperatorAndReaderForPairTest(t, fx)
+	fx.engine.SetMaxPairSlotsPerLine(2)
+	ctx := context.Background()
+
+	// Authorize a second operator on the same line to verify per-operator slot ownership vs shared cancel.
+	fx.clock.wall += 1000
+	fx.clock.mono += 1000
+	opKey2, _ := ldrcrypto.GenerateEd25519Key()
+	op2CBOR, _ := opKey2.PublicKey().ToCBOR()
+	root1Prin := ldrcrypto.RootPrincipal(fx.root1.PublicKey())
+	sRoot, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, root1Prin, fx.root1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ar, err := sRoot.AnchorRequest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authOp2 := signWireIntent(t, fx.root1, WireIntentInput{
+		ProfileDigest: fx.profDigest, LineID: fx.lineID, Generation: 1,
+		Origin: ldrcore.OriginRoot, Principal: root1Prin,
+		OpID: "pair-auth-op-2", OpType: "operator_key_authorize",
+		AuthEpoch: 2, SeenSeq: ar.Seq, SeenHead: ar.Head, ValidityMS: 60_000,
+		PayloadCommit: ldrcrypto.EmptyPayloadCommit(),
+		Expect:        ldrcrypto.ExpectMap{"root_rev": 2},
+		Fields:        ldrcrypto.Map{{Key: "operator_key", Value: op2CBOR}},
+	})
+	if rep, err := sRoot.Submit(ctx, authOp2.RawBytes, nil, nil); err != nil || rep.Outcome.Kind != ldrcore.Committed {
+		t.Fatalf("authorize op2: %+v, %v", rep, err)
+	}
+	sRoot.Close()
+
+	sOp1, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, ldrcrypto.OperatorPrincipal(opKey1.PublicKey()), opKey1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sOp1.Close()
+	sOp2, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, ldrcrypto.OperatorPrincipal(opKey2.PublicKey()), opKey2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sOp2.Close()
+
+	pairSignerA, _ := ldrcrypto.GenerateEd25519Key()
+	pairSignerB, _ := ldrcrypto.GenerateEd25519Key()
+	pairSignerC, _ := ldrcrypto.GenerateEd25519Key()
+	slotA := [16]byte{0xa1}
+	slotB := [16]byte{0xb2}
+	slotC := [16]byte{0xc3}
+	expShort := uint64(fx.clock.wall) + 5*60*1000
+	expLong := uint64(fx.clock.wall) + 20*60*1000
+
+	// Slot A opened by op1; op2 cannot poll/reopen/challenge/complete it, but CAN cancel it.
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotA,
+		PairPub:    pairSignerA.PublicKey(),
+		ExpiresMS:  expShort,
+		Invitation: []byte("inv-a"),
+	}); err != nil || rep.Class != "ok" {
+		t.Fatalf("open slotA: %+v, %v", rep, err)
+	}
+	if rep, err := sOp2.PairOperatorPoll(ctx, slotA, 0, 0); err != nil || rep.Code != "unauthorized_principal" {
+		t.Fatalf("op2 poll on op1 slotA must fail unauthorized_principal, got %+v, %v", rep, err)
+	}
+	if rep, err := sOp2.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotA,
+		PairPub:    pairSignerA.PublicKey(),
+		ExpiresMS:  expShort,
+		Invitation: []byte("inv-a"),
+	}); err != nil || rep.Code != "unauthorized_principal" {
+		t.Fatalf("op2 reopen on op1 slotA must fail unauthorized_principal, got %+v, %v", rep, err)
+	}
+	// op2 cancels slotA -> terminal cancelled record #1 (unexpired until expShort).
+	if rep, err := sOp2.PairCancel(ctx, slotA); err != nil || rep.State != PairStateCancelled {
+		t.Fatalf("op2 PairCancel(slotA): %+v, %v", rep, err)
+	}
+
+	// Slot B opened and driven to completed -> terminal completed record #2 (unexpired until expLong).
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotB,
+		PairPub:    pairSignerB.PublicKey(),
+		ExpiresMS:  expLong,
+		Invitation: []byte("inv-b"),
+	}); err != nil || rep.Class != "ok" {
+		t.Fatalf("open slotB: %+v, %v", rep, err)
+	}
+	pcB, err := DialPairClient(ctx, fx.origin, fx.lineID, slotB, pairSignerB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcB.Close()
+	reqB := []byte("req-b")
+	reqBSHA := sha256.Sum256(reqB)
+	if st, _, err := pcB.SubmitRequest(ctx, reqB); err != nil || st != http.StatusOK {
+		t.Fatalf("SubmitRequest(slotB): %d, %v", st, err)
+	}
+	if rep, err := sOp2.PairChallenge(ctx, slotB, reqBSHA, []byte("ch-b")); err != nil || rep.Code != "unauthorized_principal" {
+		t.Fatalf("op2 PairChallenge on op1 slotB must fail unauthorized_principal, got %+v, %v", rep, err)
+	}
+	if rep, err := sOp1.PairChallenge(ctx, slotB, reqBSHA, []byte("ch-b")); err != nil || rep.State != PairStateChallenged {
+		t.Fatalf("op1 PairChallenge(slotB): %+v, %v", rep, err)
+	}
+	if st, _, err := pcB.SubmitProof(ctx, reqBSHA, []byte("pr-b")); err != nil || st != http.StatusOK {
+		t.Fatalf("SubmitProof(slotB): %d, %v", st, err)
+	}
+	if rep, err := sOp2.PairComplete(ctx, slotB, reqBSHA, []byte("comp-b")); err != nil || rep.Code != "unauthorized_principal" {
+		t.Fatalf("op2 PairComplete on op1 slotB must fail unauthorized_principal, got %+v, %v", rep, err)
+	}
+	if rep, err := sOp1.PairComplete(ctx, slotB, reqBSHA, []byte("comp-b")); err != nil || rep.State != PairStateCompleted {
+		t.Fatalf("op1 PairComplete(slotB): %+v, %v", rep, err)
+	}
+
+	// Capacity (2) is now filled by 2 unexpired terminal records (slotA=cancelled, slotB=completed).
+	// Opening slotC MUST return overloaded backpressure WITHOUT evicting slotA or slotB!
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotC,
+		PairPub:    pairSignerC.PublicKey(),
+		ExpiresMS:  expLong,
+		Invitation: []byte("inv-c"),
+	}); err != nil || rep.Class != ldrcore.ClassAdmission || rep.Code != "overloaded" {
+		t.Fatalf("expected overloaded backpressure when terminal records fill capacity, got %+v, %v", rep, err)
+	}
+
+	// Verify neither slotA nor slotB was evicted!
+	pcA, err := DialPairClient(ctx, fx.origin, fx.lineID, slotA, pairSignerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcA.Close()
+	if st, rep, err := pcA.Fetch(ctx); err != nil || st != http.StatusGone || rep.Code != "cancelled" {
+		t.Fatalf("cancelled slotA must remain retained until expiry, got st=%d rep=%+v err=%v", st, rep, err)
+	}
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotB,
+		PairPub:    pairSignerB.PublicKey(),
+		ExpiresMS:  expLong,
+		Invitation: []byte("inv-b"),
+	}); err != nil || rep.Code != "slot_closed" {
+		t.Fatalf("completed slotB must remain closed until expiry, got %+v, %v", rep, err)
+	}
+
+	// Advance clock past slotA's expiry (expShort) while slotB (expLong) remains unexpired:
+	// slotA sweeps naturally, freeing capacity for slotC while keeping slotB closed!
+	fx.clock.wall = int64(expShort) + 1
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotC,
+		PairPub:    pairSignerC.PublicKey(),
+		ExpiresMS:  expLong + 60_000,
+		Invitation: []byte("inv-c"),
+	}); err != nil || rep.Class != "ok" || rep.State != PairStateOpen {
+		t.Fatalf("slotC should succeed once slotA expires naturally, got %+v, %v", rep, err)
+	}
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotB,
+		PairPub:    pairSignerB.PublicKey(),
+		ExpiresMS:  expLong,
+		Invitation: []byte("inv-b"),
+	}); err != nil || rep.Code != "slot_closed" {
+		t.Fatalf("slotB must still be retained and closed, got %+v, %v", rep, err)
+	}
+}
