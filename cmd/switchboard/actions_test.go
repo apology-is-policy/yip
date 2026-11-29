@@ -26,7 +26,7 @@ func TestEnrollmentFormPassesTrustedFingerprintsAsValues(t *testing.T) {
 }
 
 func TestAgentSetupRespectsProviderAndAttachment(t *testing.T) {
-	values := []string{"garden", "codex", "reviewer", "Codex profile", "", "review-desk", "", "", ""}
+	values := []string{"garden", "codex", "reviewer", "Codex profile", "", "review-desk", "", "", "", "", ""}
 	args, _, err := agentArguments(values)
 	if err != nil || !reflect.DeepEqual(args, []string{"install", "--line", "garden", "--as", "reviewer", "--runtime", "codex", "--profile", "review-desk"}) {
 		t.Fatalf("profile install: %q %v", args, err)
@@ -43,12 +43,12 @@ func TestAgentSetupRespectsProviderAndAttachment(t *testing.T) {
 	values[3] = "This folder"
 	values[1] = "claude"
 	args, _, err = agentArguments(values)
-	if err != nil || !reflect.DeepEqual(args, []string{"install", "--line", "garden", "--as", "reviewer", "--runtime", "claude-rewake", "--local"}) {
+	if err != nil || !reflect.DeepEqual(args, []string{"install", "--line", "garden", "--as", "reviewer", "--runtime", "claude-rewake", "--local", "--instructions", "local", "--exclude-local"}) {
 		t.Fatalf("default Claude install: %q %v", args, err)
 	}
 	values[1] = "agy"
 	args, _, err = agentArguments(values)
-	if err != nil || args[len(args)-1] != "agy" {
+	if err != nil || !reflect.DeepEqual(args, []string{"install", "--line", "garden", "--as", "reviewer", "--runtime", "agy", "--instructions", "local", "--exclude-local"}) {
 		t.Fatalf("automatic checkout registration: %q %v", args, err)
 	}
 }

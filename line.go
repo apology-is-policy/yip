@@ -190,6 +190,8 @@ type installResult struct {
 
 // InstallOptions configures membership, delivery and optional review before installation.
 type InstallOptions struct {
+	Instructions string // local, team or copy. Empty preserves legacy installer behavior.
+	ExcludeLocal bool
 	Preview      bool   // inspect registration and configuration without creating files or locks
 	ExpectedPlan string // require the reviewed installation plan before applying
 	Seat         bool   // share this checkout without becoming its path member
@@ -218,6 +220,17 @@ func InstallRuntime(cwd, lineOverride, asOverride string, local bool, runtime st
 func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime string, opts InstallOptions) (*installResult, error) {
 	if runtime != "claude" && runtime != "claude-channels" && runtime != "claude-rewake" && runtime != "codex" && runtime != "agy" {
 		return nil, fmt.Errorf("runtime must be claude, claude-channels, claude-rewake, codex or agy")
+	}
+	switch opts.Instructions {
+	case "", "local", "team", "copy":
+	default:
+		return nil, fmt.Errorf("choose local, team or copy instructions")
+	}
+	if opts.ExcludeLocal && opts.Instructions == "" {
+		opts.Instructions = "copy"
+	}
+	if opts.Profile != "" && (opts.ExcludeLocal || opts.Instructions != "" && opts.Instructions != "copy") {
+		return nil, fmt.Errorf("a global profile has no project instruction or Git exclude file")
 	}
 	if opts.WakeWindow == 0 {
 		opts.WakeWindow = defaultWakeWindow
@@ -380,17 +393,43 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	if bound {
 		res.Notes = append(res.Notes, fmt.Sprintf("%s is bound by a live Claude session (pid %d): a session started here is refused that name until the binding ends.", agent, bd.Session.PID))
 	}
-	if opts.Preview || opts.ExpectedPlan != "" {
+	var workspace workspaceStore
+	var changes workspaceChange
+	manageWorkspace := opts.Instructions != "" && opts.Profile == ""
+	if opts.Preview || opts.ExpectedPlan != "" || manageWorkspace {
 		if opts.LDRDir != "" {
 			return nil, fmt.Errorf("review local installation first, then attach the relay from Connect to a Relay")
 		}
 		if err := describeInstall(res, opts, root, runtime, owner, local, seatMode, movedOwner); err != nil {
 			return nil, err
 		}
+		if manageWorkspace {
+			workspace, err = workspaceLocation(root)
+			if err != nil {
+				return nil, err
+			}
+			if !opts.Preview {
+				unlock, err := fileGuard(workspace.path)
+				if err != nil {
+					return nil, err
+				}
+				defer unlock()
+			}
+			if err = workspace.load(); err != nil {
+				return nil, err
+			}
+			changes, err = workspace.plan(agent, runtime, opts, local, false)
+			if err != nil {
+				return nil, err
+			}
+			if err = workspace.review(changes, res); err != nil {
+				return nil, err
+			}
+		}
 		if opts.Preview {
 			return res, nil
 		}
-		if opts.ExpectedPlan != res.PlanID {
+		if opts.ExpectedPlan != "" && opts.ExpectedPlan != res.PlanID {
 			return nil, fmt.Errorf("the installation plan changed; review the current settings before applying")
 		}
 	}
@@ -403,6 +442,16 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 		}
 	}
 
+	if manageWorkspace {
+		if err = workspace.finish(); err != nil {
+			return nil, err
+		}
+		key := workspaceKey(root, Root(), agent)
+		workspace.state.Prepared[key] = changes.owners[key].Created
+		if err = writeState(workspace.path, workspace.state); err != nil {
+			return nil, err
+		}
+	}
 	if runtime == "agy" {
 		warning, err := ensureAgyEndpoint(agent)
 		if err != nil {
@@ -536,6 +585,15 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	}
 	if err := SaveMembers(m); err != nil {
 		return nil, err
+	}
+	if manageWorkspace {
+		if err := workspace.commit(changes, agent); err != nil {
+			return nil, fmt.Errorf("extension registered; repeat Review and Apply to finish workspace settings: %w", err)
+		}
+		res.Notes = append(res.Notes, "Workspace instructions: "+opts.Instructions+".")
+		if opts.Instructions == "copy" {
+			res.Notes = append(res.Notes, workspaceInstructions)
+		}
 	}
 	if pendingLDR != nil {
 		if _, err := commitLDRAttachLocked(pendingLDR); err != nil {
@@ -695,6 +753,11 @@ func uninstallLocked(root, agent, profile string, m Members, seats Seats) error 
 	here := seats.At(root)
 	if agent != "" && agent != owner && !contains(here, agent) {
 		return fmt.Errorf("%q is not a member or seat of %s", agent, root)
+	}
+	// Finish the shared-file transaction while this registration can still be
+	// found by name. Uninstall can resume if provider cleanup fails afterwards.
+	if err := removeWorkspaceSettings(root, agent); err != nil {
+		return err
 	}
 	if agent == "" || agent == owner {
 		if err := stripMCP(root); err != nil {

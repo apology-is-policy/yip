@@ -200,7 +200,10 @@ func main() {
 	args, runtime = takeFlag(args, "--runtime", "claude")
 	var seat bool
 	var wakeWindow time.Duration
-	var ldrDir, ldrActor string
+	var ldrDir, ldrActor, workspaceInstructionsMode string
+	if cmd == "install" {
+		args, workspaceInstructionsMode = takeFlag(args, "--instructions", "")
+	}
 	if cmd == "install" || cmd == "uninstall" || cmd == "doctor" {
 		args, profile = takeFlag(args, "--profile", "")
 		seat = hasFlag(args, "--seat")
@@ -345,6 +348,7 @@ func main() {
 	case "install":
 		preview := installPreview || hasFlag(args, "--preview")
 		res, err := InstallWith("", line, as, local, runtime, InstallOptions{
+			Instructions: workspaceInstructionsMode, ExcludeLocal: hasFlag(args, "--exclude-local"),
 			Seat:         seat,
 			Preview:      preview,
 			ExpectedPlan: expectedPlan,

@@ -320,7 +320,7 @@ const WindowSpec windows[] = {
      "Choose the assistant and the name other participants will call. This folder is the usual workspace. "
      "Different assistants can share a checkout. A second Claude needs its own worktree. A Codex profile "
      "can launch from any checkout. Review shows the registration, provider files and launch command. "
-     "After Apply, start the assistant and use Run Doctor to check its connection."},
+     "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection."},
     {"Manage Lines", 76, 28,
      "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
      "Manage Agents works on the line currently shown as active."},
@@ -552,6 +552,13 @@ void extension_form() {
                 ImGui::Checkbox("Use shared .claude/settings.json", &f[EXT_SHARED_SETTINGS].checked);
             }
         }
+        if (place != "Codex profile") {
+            extension_control(f[EXT_INSTRUCTIONS], "Project instructions",
+                              {"Local to this checkout", "Shared with the team", "Copy instructions myself"});
+            ImGui::Checkbox("Show new machine-local files in Git", &f[EXT_SHOW_LOCAL].checked);
+        } else {
+            ImGui::TextWrapped("This profile can run in any checkout. Its instructions are available to copy.");
+        }
         if (assistant != "claude" && place != "Codex profile" && ImGui::CollapsingHeader("Advanced registration")) {
             ImGui::Checkbox("Register as a seat", &f[EXT_SEAT].checked);
             ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
@@ -564,7 +571,10 @@ void extension_form() {
     case ExtensionPage::Review:
         ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review installation");
         divider();
-        ImGui::TextWrapped("%s", w.result.c_str());
+        if (ImGui::BeginChild("##extension-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 2)), false)) {
+            ImGui::TextWrapped("%s", w.result.c_str());
+        }
+        ImGui::EndChild();
         if (ImGui::Button("Back")) { extension_page = ExtensionPage::Workspace; w.result.clear(); }
         ImGui::SameLine();
         if ((ImGui::Button(new_tree ? "Create worktree (F10)" : "Apply (F10)") || shortcut) && !busy) extension_submit(EXT_APPLY);

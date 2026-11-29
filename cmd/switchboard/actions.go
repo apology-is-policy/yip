@@ -113,7 +113,7 @@ var actions = []boardAction{
 	form("Enroll workstation", "Activate reader epoch", "ldr epoch activate", adminDir, operatorKey),
 	form("Enroll workstation", "Revoke credential", "ldr join revoke", adminDir, operatorKey, field("Credential ID", "--cred-id")),
 	form("Create a Line", "Create a Line", "switchboard --create-line", field("Line name", "")),
-	form("Add Extension", "Add Extension", "@agent", lineField, field("Assistant", ""), field("Extension name", ""), field("Workspace", ""), optional("Folder", ""), optional("Profile name", ""), field("Claude wakeup", ""), toggle("Use shared Claude settings", ""), toggle("Register a seat explicitly", "")),
+	form("Add Extension", "Add Extension", "@agent", lineField, field("Assistant", ""), field("Extension name", ""), field("Workspace", ""), optional("Folder", ""), optional("Profile name", ""), field("Claude wakeup", ""), toggle("Use shared Claude settings", ""), toggle("Register a seat explicitly", ""), field("Project instructions", ""), toggle("Show local files in Git", "")),
 	form("Manage Lines", "View another line", "@line", lineField),
 	form("Manage Agents", "Remove agent", "uninstall", lineField, field("Agent name", "--as"), profileField),
 	form("Diagnostics", "Run Doctor", "doctor", runtimeField, profileField, optional("Line", "--line")),

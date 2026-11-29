@@ -64,6 +64,23 @@ func agentArguments(v []string) ([]string, string, error) {
 	if v[C.EXT_ASSISTANT] == "claude" && v[C.EXT_SHARED_SETTINGS] == "" {
 		args = append(args, "--local")
 	}
+	if v[C.EXT_WORKSPACE] != "Codex profile" {
+		var mode string
+		switch v[C.EXT_INSTRUCTIONS] {
+		case "", "Local to this checkout":
+			mode = "local"
+		case "Shared with the team":
+			mode = "team"
+		case "Copy instructions myself":
+			mode = "copy"
+		default:
+			return nil, "", fmt.Errorf("choose how to set up project instructions")
+		}
+		args = append(args, "--instructions", mode)
+		if v[C.EXT_SHOW_LOCAL] == "" {
+			args = append(args, "--exclude-local")
+		}
+	}
 	return args, "", nil
 }
 
