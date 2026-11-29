@@ -23,11 +23,14 @@ import (
 )
 
 const (
-	MaxPairSlotsPerLine      = 32
-	MaxPairTombstonesPerLine = 128
-	MaxPairEnvelopeBytes     = 16 * 1024
-	maxPairHTTPBodyBytes     = 32 * 1024
-	maxPairStoreBytes        = 2 * 1024 * 1024
+	// MaxPairSlotsPerLine bounds total retained pairing records per line
+	// (active slots + unexpired completed/cancelled terminal records), so
+	// admission reserves capacity to retain every terminal record until its
+	// absolute ticket expiry without eviction.
+	MaxPairSlotsPerLine  = 64
+	MaxPairEnvelopeBytes = 16 * 1024
+	maxPairHTTPBodyBytes = 32 * 1024
+	maxPairStoreBytes    = 2 * 1024 * 1024
 
 	DefaultPairTTL      = 30 * time.Minute
 	MaxPairTTL          = 2 * time.Hour
@@ -340,67 +343,34 @@ func sweepExpiredPairingsMapLocked(slots map[string]*pairSlot, nowMS uint64) boo
 	return changed
 }
 
-func trimTombstonesMapKeys(slots map[string]*pairSlot, overrideHex string, override *pairSlot) []string {
-	type cand struct {
-		hexID       string
-		createdAtMS uint64
-		expiresMS   uint64
+// SetMaxPairSlotsPerLine overrides the per-line pairing slot capacity
+// (active + unexpired terminal records; <= 0 restores MaxPairSlotsPerLine).
+func (e *RelayEngine) SetMaxPairSlotsPerLine(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.maxPairSlots = n
+}
+
+func (e *RelayEngine) maxPairSlotsCap() int {
+	e.mu.RLock()
+	n := e.maxPairSlots
+	e.mu.RUnlock()
+	if n <= 0 {
+		return MaxPairSlotsPerLine
 	}
-	var tombs []cand
-	for k, sl := range slots {
-		cur := sl
-		if k == overrideHex {
-			cur = override
-		}
-		if cur != nil && cur.isTerminal() {
-			tombs = append(tombs, cand{hexID: k, createdAtMS: cur.createdAtMS, expiresMS: cur.expiresMS})
-		}
-	}
-	if override != nil && override.isTerminal() {
-		if _, exists := slots[overrideHex]; !exists {
-			tombs = append(tombs, cand{hexID: overrideHex, createdAtMS: override.createdAtMS, expiresMS: override.expiresMS})
-		}
-	}
-	if len(tombs) <= MaxPairTombstonesPerLine {
-		return nil
-	}
-	sort.Slice(tombs, func(i, j int) bool {
-		if tombs[i].createdAtMS != tombs[j].createdAtMS {
-			return tombs[i].createdAtMS < tombs[j].createdAtMS
-		}
-		if tombs[i].expiresMS != tombs[j].expiresMS {
-			return tombs[i].expiresMS < tombs[j].expiresMS
-		}
-		return tombs[i].hexID < tombs[j].hexID
-	})
-	dropCount := len(tombs) - MaxPairTombstonesPerLine
-	evict := make([]string, 0, dropCount)
-	for i := 0; i < dropCount; i++ {
-		if tombs[i].hexID == overrideHex {
-			continue
-		}
-		evict = append(evict, tombs[i].hexID)
-	}
-	return evict
+	return n
 }
 
 // commitPairSlotUpdateLocked persists the prospective pairing map (when backed by
-// ldrstore.PairingStore) BEFORE mutating rt.pairings or waking waiters.
+// ldrstore.PairingStore) BEFORE mutating rt.pairings or waking waiters. Unexpired
+// terminal (completed/cancelled) records are never evicted before their expires_ms.
 func (e *RelayEngine) commitPairSlotUpdateLocked(rt *lineRuntime, nowMS uint64, updated *pairSlot) error {
 	sweepExpiredPairingsMapLocked(rt.pairings, nowMS)
-	evict := trimTombstonesMapKeys(rt.pairings, updated.hexID, updated)
-	evictSet := make(map[string]bool, len(evict))
-	for _, k := range evict {
-		evictSet[k] = true
-	}
 
 	if ps, ok := e.store.(ldrstore.PairingStore); ok {
 		keys := make([]string, 0, len(rt.pairings)+1)
 		seenUpdated := false
 		for k := range rt.pairings {
-			if evictSet[k] {
-				continue
-			}
 			if k == updated.hexID {
 				seenUpdated = true
 			}
@@ -434,12 +404,6 @@ func (e *RelayEngine) commitPairSlotUpdateLocked(rt *lineRuntime, nowMS uint64, 
 		}
 	}
 
-	for k := range evictSet {
-		if old := rt.pairings[k]; old != nil && old.waitCh != nil {
-			close(old.waitCh)
-		}
-		delete(rt.pairings, k)
-	}
 	if prev := rt.pairings[updated.hexID]; prev != nil {
 		updated.waiters = prev.waiters
 		if prev.waitCh != nil {
@@ -561,6 +525,9 @@ func (e *RelayEngine) pairOpen(lineID []byte, sessPrincipal ldrcrypto.Principal,
 		if existing.isTerminal() {
 			return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_closed"}
 		}
+		if existing.operatorToken != opTok {
+			return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "unauthorized_principal"}
+		}
 		if !existing.pairPub.Equal(req.PairPub) || existing.expiresMS != req.ExpiresMS || !bytes.Equal(existing.invitation, req.Invitation) {
 			return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_conflict"}
 		}
@@ -587,13 +554,7 @@ func (e *RelayEngine) pairOpen(lineID []byte, sessPrincipal ldrcrypto.Principal,
 	if req.ExpiresMS-nowMS > uint64(MaxPairTTL.Milliseconds()) {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "ttl_too_long"}
 	}
-	activeCount := 0
-	for _, sl := range rt.pairings {
-		if !sl.isTerminal() {
-			activeCount++
-		}
-	}
-	if activeCount >= MaxPairSlotsPerLine {
+	if len(rt.pairings) >= e.maxPairSlotsCap() {
 		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "overloaded"}
 	}
 	fresh := &pairSlot{
@@ -625,7 +586,7 @@ func (e *RelayEngine) pairOperatorSnapshotOrArmWait(lineID []byte, sessPrincipal
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	_, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, false)
+	opTok, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, false)
 	if code != "" {
 		return PairStatusReply{Class: cls, Code: code}, nil, 0, false
 	}
@@ -634,6 +595,9 @@ func (e *RelayEngine) pairOperatorSnapshotOrArmWait(lineID []byte, sessPrincipal
 	sl, found := rt.pairings[slotHex]
 	if !found {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "pair_not_found"}, nil, 0, false
+	}
+	if sl.operatorToken != opTok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "unauthorized_principal"}, nil, 0, false
 	}
 	if !wantWait || sl.isTerminal() || sl.rev > afterRev {
 		return snapshotPairStatus(sl), nil, 0, false
@@ -666,7 +630,7 @@ func (e *RelayEngine) pairChallenge(lineID []byte, sessPrincipal ldrcrypto.Princ
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	_, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, true)
+	opTok, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, true)
 	if code != "" {
 		return PairStatusReply{Class: cls, Code: code}
 	}
@@ -681,6 +645,9 @@ func (e *RelayEngine) pairChallenge(lineID []byte, sessPrincipal ldrcrypto.Princ
 	}
 	if sl.isTerminal() {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_closed"}
+	}
+	if sl.operatorToken != opTok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "unauthorized_principal"}
 	}
 	if !sl.hasRequest || sl.requestSHA256 != reqSHA256 {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "request_mismatch"}
@@ -713,7 +680,7 @@ func (e *RelayEngine) pairComplete(lineID []byte, sessPrincipal ldrcrypto.Princi
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	_, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, true)
+	opTok, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, true)
 	if code != "" {
 		return PairStatusReply{Class: cls, Code: code}
 	}
@@ -728,6 +695,9 @@ func (e *RelayEngine) pairComplete(lineID []byte, sessPrincipal ldrcrypto.Princi
 	}
 	if sl.state == PairStateCancelled {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_closed"}
+	}
+	if sl.operatorToken != opTok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "unauthorized_principal"}
 	}
 	if !sl.hasRequest || sl.requestSHA256 != reqSHA256 {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "request_mismatch"}
