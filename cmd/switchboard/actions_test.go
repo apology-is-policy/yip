@@ -101,3 +101,58 @@ func TestWizardSeatUsesActivatedClient(t *testing.T) {
 	}
 	t.Fatal("missing local attachment step")
 }
+
+func TestPairJoinPassesSecretTicketOverStdinNeverArgv(t *testing.T) {
+	for _, a := range actions {
+		if a.group == "Join a line" && a.label == "Pair through relay" {
+			secret := "yip-pair://relay.example.org/v1/tunnel#SUPERSECRETFRAGMENT"
+			args, body, err := a.arguments([]string{"/tmp/ws-one", secret, "alice-codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArgs := []string{"ldr", "wizard", "pair-join", "--wait", "--workspace", "/tmp/ws-one", "--ticket-stdin", "--actor", "alice-codex"}
+			if !reflect.DeepEqual(args, wantArgs) {
+				t.Fatalf("args = %q, want %q", args, wantArgs)
+			}
+			if body != secret {
+				t.Fatalf("stdin body = %q, want secret ticket", body)
+			}
+			for _, arg := range args {
+				if arg == secret {
+					t.Fatal("secret ticket leaked into process argv")
+				}
+			}
+
+			// Resume mode: blank ticket omits --ticket-stdin and passes empty stdin.
+			resArgs, resBody, err := a.arguments([]string{"/tmp/ws-one", "", ""})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantResume := []string{"ldr", "wizard", "pair-join", "--wait", "--workspace", "/tmp/ws-one"}
+			if !reflect.DeepEqual(resArgs, wantResume) || resBody != "" {
+				t.Fatalf("resume = (%q, %q), want (%q, empty)", resArgs, resBody, wantResume)
+			}
+			return
+		}
+	}
+	t.Fatal("missing Join a line / Pair through relay form")
+}
+
+func TestProgressStreamExtractsFramedUpdatesWithoutPollutingOutput(t *testing.T) {
+	var out displayOutput
+	var updates []string
+	ps := &progressStream{
+		out: &out,
+		onProgress: func(msg string) {
+			updates = append(updates, msg)
+		},
+	}
+	_, _ = ps.Write([]byte("\x1eJoining relay\nCode abc-123"))
+	_, _ = ps.Write([]byte("\x1eyip: actual error line\n\x1eSecond progress\x1e"))
+	if !reflect.DeepEqual(updates, []string{"Joining relay\nCode abc-123", "Second progress"}) {
+		t.Fatalf("updates = %q", updates)
+	}
+	if got := out.buf.String(); got != "yip: actual error line\n" {
+		t.Fatalf("display output = %q", got)
+	}
+}

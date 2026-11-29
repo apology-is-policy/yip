@@ -256,9 +256,9 @@ void divider() {
 
 struct Field {
     std::string label;
-    bool checkbox, checked = false;
+    bool checkbox, secret, checked = false;
     std::array<char, 4096> value{};
-    Field(const char *name, bool box) : label(name), checkbox(box) {}
+    Field(const char *name, int kind) : label(name), checkbox(kind == 1), secret(kind == 2) {}
 };
 struct Action {
     std::string group, label;
@@ -357,16 +357,15 @@ const WindowSpec windows[] = {
      "Blank key locations put new software keys in the private custody folder. Take the signed line back to the host, "
      "provision it, and run the displayed service command. Initialize the line from the operator workstation, then store each root separately."},
     {"Invite a workstation", 92, 36,
-     "Choose a new private folder for each invitation. The operator signs an offer for one workstation name "
-     "and actor limit. Send the invitation through an authenticated channel. Review the signed request and "
-     "compare the workstation code with its owner before approving. Return the challenge, then import the proof. "
-     "Alternatively choose Pair using an exchange folder to move the public files through a shared channel."},
+     "Choose a new private folder for each invitation. Pair through relay opens a temporary relay slot and gives "
+     "you a secret pairing ticket to send over your authenticated channel; then Approve relay workstation waits "
+     "for the signed request, shows the comparison code, and completes enrollment. Manual files and shared "
+     "exchange folders remain available in the Step menu."},
     {"Join a line", 88, 34,
-     "Receive the invitation through a channel where you know the operator. Choose a private folder on this "
-     "workstation. Yip creates its keys there. Return the request and tell the operator the displayed code. "
-     "After the challenge and proof exchange, activate to verify the grant against the relay log. "
-     "Use Join using an exchange folder if your operator shares an authenticated folder with you. "
-     "Only transfer the individual files named by the wizard."}};
+     "Paste the secret pairing ticket from the operator into Pair through relay and choose a private folder on "
+     "this workstation. Yip creates local keys, sends the signed request, and displays your workstation code "
+     "while waiting for operator approval, then replays the relay log from genesis. Attaching an existing local "
+     "line stays an explicit step in Connect local seat."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0;
@@ -376,7 +375,7 @@ struct WindowState {
 WindowState desk[ViewCount];
 int submitted = -1, last_action = -1, roadmap_width = 65;
 View result_owner = Configuration, help_topic = Topology;
-bool busy = false;
+bool busy = false, cancel_requested = false;
 std::string extra_text[4], extra_inks[4];
 void present(View v) {
     desk[v].open = true;
@@ -409,7 +408,8 @@ void choose_action(View v, int index) {
             if (candidate.group != actions[index].group) continue;
             for (auto &next : candidate.fields)
                 for (const auto &previous : actions[w.action].fields)
-                    if (&next != &previous && next.label == previous.label &&
+                    if (&next != &previous && !next.secret && !previous.secret &&
+                        next.label == previous.label &&
                         next.label.find("folder") != std::string::npos)
                         next.value = previous.value;
         }
@@ -512,8 +512,12 @@ void config_form(View v) {
             "Keep the private workstation folder on this device.";
         ImGui::TextWrapped("%s", guide);
     }
-    if (action.label == "Create invitation")
+    if (action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation))
         ImGui::TextWrapped("Use the folder from Initialize line. Leave it empty for ~/.yip-ldr/setup.");
+    if (action.label == "Approve relay workstation")
+        ImGui::TextWrapped("Apply with an empty code to wait for the workstation's signed request. Confirm the displayed code with its owner, then enter it here to approve and enroll.");
+    if (action.label == "Pair through relay" && v == JoinLine)
+        ImGui::TextWrapped("Paste the secret pairing ticket from the operator (leave blank when resuming). Confirm the displayed workstation code with the operator while waiting.");
     if (action.label == "Connect local seat")
         ImGui::TextWrapped("Attaching routes calls on the selected local line through this workstation. Choose the local seat that will use this actor.");
     if (action.label == "Start relay here")
@@ -551,7 +555,8 @@ void config_form(View v) {
         if (!reviewing && result_state != 1) {
             if (action.label == "Prepare keys and sign line" && field.label.find("First root key") == 0)
                 show_extra = ImGui::CollapsingHeader("Choose key storage");
-            if (action.label == "Create invitation" && field.label.find("Existing operator client") == 0)
+            if ((action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation)) &&
+                field.label.find("Existing operator client") == 0)
                 show_extra = ImGui::CollapsingHeader("Use an existing operator installation");
             if (!show_extra) continue;
         }
@@ -565,7 +570,9 @@ void config_form(View v) {
         ImGui::PushID(field.label.c_str());
         if (reviewing || result_state == 1) {
             ImGui::TextWrapped("%s: %s", field.label.c_str(),
-                               field.checkbox ? (field.checked ? "yes" : "no") : field.value.data());
+                               field.checkbox ? (field.checked ? "yes" : "no")
+                               : field.secret ? (field.value[0] ? "[redacted]" : "(none)")
+                                              : field.value.data());
         } else if (field.checkbox) {
             ImGui::Checkbox(field.label.c_str(), &field.checked);
         } else {
@@ -577,7 +584,15 @@ void config_form(View v) {
                 label = "New worktree path";
             ImGui::TextColored(fore_blue, "%s", label);
             ImGui::SetNextItemWidth(std::max(8.0f, ImGui::GetContentRegionAvail().x - 3));
-            if (field.label == "Provider" || field.label == "Runtime")
+            if (field.secret) {
+                auto *draw = ImGui::GetWindowDrawList();
+                const int vtx_start = draw->VtxBuffer.Size;
+                ImGui::InputText("##value", field.value.data(), field.value.size(), ImGuiInputTextFlags_Password);
+                // ImTUI rasterizes VtxBuffer[i].full_char rather than PasswordFont's FallbackGlyph UV.
+                for (int vi = vtx_start; vi < draw->VtxBuffer.Size; ++vi)
+                    if (draw->VtxBuffer[vi].full_char > ' ')
+                        draw->VtxBuffer[vi].full_char = '*';
+            } else if (field.label == "Provider" || field.label == "Runtime")
                 choice(field, {"claude", "claude-channels", "claude-rewake", "codex", "agy"});
             else if (field.label == "Default addressing (true/false)")
                 choice(field, {"true", "false"});
@@ -621,7 +636,10 @@ void config_form(View v) {
     }
     if (busy && result_owner != v)
         ImGui::TextDisabled("Another operation is running");
-    else if (result_state != 1) {
+    else if (result_state == 1 && result_owner == v) {
+        if (ImGui::Button("Cancel"))
+            cancel_requested = true;
+    } else if (result_state != 1) {
         if (reviewing) {
             if (ImGui::Button("Apply") && !busy) {
                 last_action = active_form;
@@ -649,11 +667,35 @@ void config_form(View v) {
         }
         ImGui::PopStyleColor();
         if (result_state == 0 && (v == SetupRelay || v == InviteStation || v == JoinLine)) {
-            const int last = v == InviteStation ? 3 : 4;
-            auto it = std::find(options.begin(), options.end(), active_form);
-            if (it != options.end() && it - options.begin() < last && ImGui::Button("Next step"))
-                choose_action(v, *(it + 1));
-
+            const char *next_label = nullptr;
+            if (v == SetupRelay) {
+                auto it = std::find(options.begin(), options.end(), active_form);
+                if (it != options.end() && it - options.begin() < 4)
+                    next_label = actions[*(it + 1)].label.c_str();
+            } else if (v == InviteStation) {
+                if (action.label == "Pair through relay")
+                    next_label = "Approve relay workstation";
+                else if (action.label == "Create invitation")
+                    next_label = "Review workstation request";
+                else if (action.label == "Review workstation request")
+                    next_label = "Approve workstation";
+                else if (action.label == "Approve workstation")
+                    next_label = "Complete enrollment";
+            } else if (v == JoinLine) {
+                if (action.label == "Pair through relay")
+                    next_label = result.find(" with actor ") != std::string::npos ? "Connect local seat"
+                                                                                  : "Declare workstation actor";
+                else if (action.label == "Open invitation")
+                    next_label = "Answer operator challenge";
+                else if (action.label == "Answer operator challenge")
+                    next_label = "Activate workstation";
+                else if (action.label == "Activate workstation")
+                    next_label = "Declare workstation actor";
+                else if (action.label == "Declare workstation actor")
+                    next_label = "Connect local seat";
+            }
+            if (next_label && ImGui::Button("Next step"))
+                launch_form(v, next_label);
         }
     }
 }
@@ -859,13 +901,25 @@ void draw_views(int width, int height) {
 extern "C" void board_action(const char *group, const char *label) {
     actions.push_back({group, label, {}});
 }
-extern "C" void board_field(const char *label, int box) {
-    actions.back().fields.emplace_back(label, box != 0);
+extern "C" void board_field(const char *label, int kind) {
+    actions.back().fields.emplace_back(label, kind);
 }
 extern "C" int board_take_action() {
     int index = submitted;
     submitted = -1;
     return index;
+}
+extern "C" int board_take_cancel() {
+    int c = cancel_requested ? 1 : 0;
+    cancel_requested = false;
+    return c;
+}
+extern "C" void board_clear_secrets(int index) {
+    if (index < 0 || index >= static_cast<int>(actions.size()))
+        return;
+    for (auto &f : actions[index].fields)
+        if (f.secret)
+            f.value.fill(0);
 }
 extern "C" const char *board_value(int i) {
     const auto &f = actions[last_action].fields.at(i);
@@ -927,6 +981,10 @@ extern "C" int board_dismiss() {
     for (int i = 0; i < ViewCount; ++i)
         if (desk[i].open && g.NavWindow->RootWindow ==
                                 ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
+            if (busy && static_cast<View>(i) == result_owner) {
+                cancel_requested = true;
+                return true;
+            }
             desk[i].open = false;
             return true;
         }
@@ -969,6 +1027,7 @@ extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256])
         w = WindowState{};
     submitted = last_action = -1;
     busy = false;
+    cancel_requested = false;
     ImTui_ImplText_Init();
     auto &style = ImGui::GetStyle();
     style.WindowMinSize = ImVec2(18, 5);

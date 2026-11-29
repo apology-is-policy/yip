@@ -77,12 +77,15 @@ type activeSession struct {
 // RelayServer exposes RelayEngine over TLS 1.3 with RFC 9266 tls-exporter
 // channel-bound authenticated sessions (P7).
 type RelayServer struct {
-	engine    *RelayEngine
-	byConn    map[net.Conn]map[string]struct{}
-	authSlots chan struct{}
-	perLine   int
-	overload  atomic.Uint64
-	tunnels   atomic.Int64
+	engine             *RelayEngine
+	byConn             map[net.Conn]map[string]struct{}
+	connClosed         map[net.Conn]chan struct{}
+	authSlots          chan struct{}
+	pairWaitSlots      chan struct{}
+	pairMaxSlotWaiters int
+	perLine            int
+	overload           atomic.Uint64
+	tunnels            atomic.Int64
 
 	mu              sync.Mutex
 	pending         map[string]pendingChallenge // hex(session_id)
@@ -96,12 +99,15 @@ type RelayServer struct {
 // NewRelayServer creates an HTTP handler serving the LDR v1 relay API.
 func NewRelayServer(engine *RelayEngine) *RelayServer {
 	s := &RelayServer{
-		engine:      engine,
-		byConn:      make(map[net.Conn]map[string]struct{}),
-		pending:     make(map[string]pendingChallenge),
-		sessions:    make(map[string]*activeSession),
-		idleTimeout: sessionIdleTimeout,
-		mux:         http.NewServeMux(),
+		engine:             engine,
+		byConn:             make(map[net.Conn]map[string]struct{}),
+		connClosed:         make(map[net.Conn]chan struct{}),
+		pairWaitSlots:      make(chan struct{}, MaxPairWaitersTotal),
+		pairMaxSlotWaiters: MaxPairWaitersPerSlot,
+		pending:            make(map[string]pendingChallenge),
+		sessions:           make(map[string]*activeSession),
+		idleTimeout:        sessionIdleTimeout,
+		mux:                http.NewServeMux(),
 	}
 	s.ConfigureAdmission(64, 256)
 	s.mux.HandleFunc("/v1/health", s.handleHealth)
@@ -267,7 +273,11 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	conn, _ := r.Context().Value(connectionKey{}).(net.Conn)
-	body, err := readBoundedBody(w, r, maxHTTPBodyBytes)
+	bodyLimit := int64(maxHTTPBodyBytes)
+	if strings.HasPrefix(endpoint, "pair/") {
+		bodyLimit = maxPairHTTPBodyBytes
+	}
+	body, err := readBoundedBody(w, r, bodyLimit)
 	if err != nil {
 		http.Error(w, "request body too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
@@ -293,6 +303,9 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 		s.handleRegisterPut(w, lineID, cb, body, reqDigest)
 	case "register/list":
 		s.handleRegisterList(w, lineID, cb, body, reqDigest)
+	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/complete", "pair/cancel",
+		"pair/fetch", "pair/request", "pair/joiner-poll", "pair/proof":
+		s.handlePairEndpoint(w, r, lineID, cb, endpoint, body, reqDigest)
 	default:
 		http.NotFound(w, r)
 	}

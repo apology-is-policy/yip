@@ -145,6 +145,15 @@ type Store interface {
 	Close() error
 }
 
+// PairingStore is an optional extension implemented by durable relay backends
+// (such as FileStore) to persist bounded, non-log ceremony mailbox state
+// (active slots, claim bindings, absolute expiries, and closed tombstones)
+// across relay restarts without writing to the line WAL.
+type PairingStore interface {
+	LoadPairings(lineID []byte) ([]byte, error)
+	SavePairings(lineID []byte, data []byte) error
+}
+
 // AtomicWriteFile writes data to a temporary sibling file, flushes via SyncFile,
 // atomically renames into place, and flushes the parent directory.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {

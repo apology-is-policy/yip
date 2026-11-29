@@ -126,10 +126,18 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		}
 	}()
 	type completion struct {
-		message string
-		err     error
+		message  string
+		err      error
+		canceled bool
 	}
 	finished := make(chan completion, 1)
+	progressCh := make(chan string, 8)
+	var cancelAction context.CancelFunc
+	defer func() {
+		if cancelAction != nil {
+			cancelAction()
+		}
+	}()
 	screen.EnableMouse()
 	events := make(chan tcell.Event)
 	done := make(chan struct{})
@@ -144,6 +152,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		if frame(screen, in, max(time.Millisecond, now.Sub(last))) {
 			return
 		}
+		if C.board_take_cancel() != 0 && cancelAction != nil {
+			cancelAction()
+		}
 		if index := int(C.board_selected()); index >= 0 && index < len(current.Calls) {
 			selected.Store(current.Calls[index].ID)
 		}
@@ -154,6 +165,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			for i := range values {
 				values[i] = C.GoString(C.board_value(C.int(i)))
 			}
+			C.board_clear_secrets(C.int(index))
 			args, body, err := a.arguments(values)
 			if err != nil {
 				actionStatus(err.Error(), false, true)
@@ -167,26 +179,41 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				stopObserver()
 				old := updates
 				updates = nil
+				actCtx, stopAct := context.WithCancel(ctx)
+				cancelAction = stopAct
 				actionStatus(a.label+"…", true, false)
 				go func() {
 					for range old {
 					} // release the observer's client-directory lock
 					if a.command == "@monitor" {
 						err := os.Setenv("YIP_RELAY_ADMIN_SOCKET", args[2])
-						finished <- completion{"Relay health now reads " + args[2], err}
+						finished <- completion{"Relay health now reads " + args[2], err, false}
 						return
 					}
 					if a.command == "@line" {
 						err := os.Setenv("YIP_LINE", values[0])
-						finished <- completion{"Selected line " + values[0], err}
+						finished <- completion{"Selected line " + values[0], err, false}
 						return
 					}
 					var msg string
 					var err error
 					if a.command == "@agent" {
-						msg, err = installBoardAgent(ctx, yip, dir, args, values)
+						msg, err = installBoardAgent(actCtx, yip, dir, args, values)
 					} else {
-						msg, err = runAction(ctx, yip, dir, args, body)
+						msg, err = runActionWithProgress(actCtx, yip, dir, args, body, func(status string) {
+							select {
+							case progressCh <- status:
+							default:
+								select {
+								case <-progressCh:
+								default:
+								}
+								select {
+								case progressCh <- status:
+								default:
+								}
+							}
+						})
 					}
 					if err == nil && a.command == "switchboard --create-line" {
 						err = os.Setenv("YIP_LINE", strings.TrimSpace(values[0]))
@@ -195,7 +222,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					if msg == "" && err == nil {
 						msg = a.label + " completed"
 					}
-					finished <- completion{msg, err}
+					finished <- completion{msg, err, actCtx.Err() == context.Canceled && ctx.Err() == nil}
 				}()
 			}
 		}
@@ -204,8 +231,27 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		select {
 		case <-ctx.Done():
 			return
+		case prog := <-progressCh:
+			if cancelAction != nil && prog != "" {
+				actionStatus(prog, true, false)
+			}
 		case r := <-finished:
-			if r.err != nil {
+			if cancelAction != nil {
+				cancelAction()
+				cancelAction = nil
+			}
+			for {
+				select {
+				case <-progressCh:
+				default:
+					goto drained
+				}
+			}
+		drained:
+			if r.canceled {
+				r.message = "Operation cancelled. Repeat this step to resume."
+				r.err = nil
+			} else if r.err != nil {
 				r.message = strings.TrimSpace(r.message + "\n" + r.err.Error())
 			}
 			actionStatus(r.message, false, r.err != nil)

@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,6 +24,10 @@ Set up a relay
   provision   --in <line.desc.cbor>                 (on the relay host)
   serve       [--listen <address>]                  (foreground on the relay host)
   initialize                                        (on the operator workstation)
+Pair directly through the relay
+  pair-invite [(--setup <operator setup folder> | --admin-dir <admin client> --operator-key <path>) --namespace <name> [--actor-limit N] [--no-reader] [--ttl 30m]] [--code <confirmed code>] [--wait]
+  pair-cancel
+  pair-join   [--ticket-stdin | --ticket-file <path>] [--actor <name>] [--wait]
 Invite a workstation
   invite      (--setup <operator setup folder> | --admin-dir <admin client> --operator-key <path>) --namespace <name> [--actor-limit N] [--no-reader]
   review      --in <request.cbor>
@@ -37,26 +43,45 @@ Automated exchange through an authenticated, synced folder
 Progress
   status
 Use one private workspace per setup, invitation or workstation. Transfer only the
-named file in share/ over your chosen authenticated channel. Repeat a step to resume.
+pairing ticket or named file in share/ over your chosen authenticated channel. Repeat a step to resume.
 `
 
 type wizardArgs struct {
+	ctx                                     context.Context
+	in                                      io.Reader
+	progress                                io.Writer
 	step, workspace, input                  string
 	url, listen                             string
 	rootA, rootB, operator, admin, setupDir string
 	namespace, code, exchange               string
+	actor, ttlStr, ticketFile               string
 	limit                                   uint64
-	tunnel, noReader, wait                  bool
+	tunnel, noReader, wait, ticketStdin     bool
 }
 
 func (a wizardArgs) path(name string) string   { return filepath.Join(a.workspace, name) }
 func (a wizardArgs) shared(name string) string { return a.path(filepath.Join("share", name)) }
 func wizardCLI(args []string, out io.Writer) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return wizardCLIWithIO(ctx, args, os.Stdin, out, os.Stderr)
+}
+
+func wizardCLIWithIO(ctx context.Context, args []string, in io.Reader, out, progress io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		fmt.Fprint(out, wizardUsage)
 		return nil
 	}
-	a := wizardArgs{step: args[0]}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if in == nil {
+		in = strings.NewReader("")
+	}
+	if progress == nil {
+		progress = io.Discard
+	}
+	a := wizardArgs{ctx: ctx, in: in, progress: progress, step: args[0]}
 	f := flag.NewFlagSet(a.step, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&a.workspace, "workspace", "", "private wizard folder")
@@ -86,6 +111,25 @@ func wizardCLI(args []string, out io.Writer) error {
 		f.StringVar(&a.namespace, "namespace", "", "workstation namespace")
 		f.Uint64Var(&a.limit, "actor-limit", 4, "maximum actors")
 		f.BoolVar(&a.noReader, "no-reader", false, "omit content access")
+	case "pair-invite":
+		role = "operator"
+		f.StringVar(&a.setupDir, "setup", "", "operator setup folder")
+		f.StringVar(&a.admin, "admin-dir", "", "operator client directory")
+		f.StringVar(&a.operator, "operator-key", "", "operator signing key")
+		f.StringVar(&a.namespace, "namespace", "", "workstation namespace")
+		f.Uint64Var(&a.limit, "actor-limit", 4, "maximum actors")
+		f.BoolVar(&a.noReader, "no-reader", false, "omit content access")
+		f.StringVar(&a.ttlStr, "ttl", "", "ticket lifetime (default 30m, max 2h)")
+		f.StringVar(&a.code, "code", "", "confirmed workstation code")
+		f.BoolVar(&a.wait, "wait", false, "wait up to two minutes for the workstation")
+	case "pair-cancel":
+		role = "operator"
+	case "pair-join":
+		role = "workstation"
+		f.BoolVar(&a.ticketStdin, "ticket-stdin", false, "read pairing ticket from standard input")
+		f.StringVar(&a.ticketFile, "ticket-file", "", "private pairing ticket file")
+		f.StringVar(&a.actor, "actor", "", "declare this actor on activation")
+		f.BoolVar(&a.wait, "wait", false, "wait up to two minutes for the operator")
 	case "review", "admit":
 		role = "operator"
 	case "approve":
@@ -124,7 +168,7 @@ func wizardCLI(args []string, out io.Writer) error {
 		return err
 	}
 	switch a.step {
-	case "host", "prepare", "invite", "join", "exchange-join":
+	case "host", "prepare", "invite", "join", "exchange-join", "pair-invite", "pair-join":
 		if err = os.MkdirAll(a.workspace, 0700); err != nil {
 			return err
 		}
@@ -192,6 +236,8 @@ func wizardCLI(args []string, out io.Writer) error {
 	switch a.step {
 	case "host", "prepare", "provision", "initialize":
 		message, err = a.setup()
+	case "pair-invite", "pair-cancel", "pair-join":
+		message, err = a.pairThroughRelay()
 	case "exchange-invite", "exchange-join":
 		message, err = a.exchangeFiles()
 	case "invite", "review", "approve", "admit":
@@ -203,7 +249,7 @@ func wizardCLI(args []string, out io.Writer) error {
 		return err
 	}
 	message += "\n"
-	if err = atomicReplace(a.path("next.txt"), []byte(message)); err != nil {
+	if err = atomicReplace(a.path("next.txt"), []byte(redactPairTickets(message))); err != nil {
 		return err
 	}
 	if err = wizardSyncDir(a.workspace); err != nil {

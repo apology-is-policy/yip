@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
 
                 for title, field in [('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),
-                                     ('Join a line', 'Invitation from operator')]:
+                                     ('Join a line', 'Pairing ticket from operator')]:
                     click_label('Actions')
                     wait_for(lambda: any(title in row for row in terminal_rows(output,160,44)),
                              f'{title} menu entry')
@@ -161,6 +161,17 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                              f'{title} first step')
                     (evidence/(title.replace(' ', '-')+'.txt')).write_text(
                         '\n'.join(terminal_rows(output,160,44)))
+                    if title == 'Join a line':
+                        click_label(field, row_offset=1)
+                        os.write(master, b'yip-pair://secret-check')
+                        drain(.2)
+                        rendered = '\n'.join(terminal_rows(output,160,44))
+                        assert 'secret-check' not in rendered, rendered
+                        click_label('Review')
+                        wait_for(lambda: any('[redacted]' in row for row in terminal_rows(output,160,44)),
+                                 'redacted pairing ticket review')
+                        assert 'secret-check' not in '\n'.join(terminal_rows(output,160,44))
+                        click_label('Back')
                     if title == 'Set up a relay':
                         click_label(field, row_offset=1)
                         os.write(master, b'https://localhost:8443')
