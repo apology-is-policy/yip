@@ -174,6 +174,8 @@ func (m Members) Names() []string {
 const hookMarker = "# yip-line-hook"
 
 type installResult struct {
+	Plan      string
+	PlanID    string
 	Line      string
 	Agent     string
 	LineDir   string
@@ -186,10 +188,12 @@ type installResult struct {
 	Notes     []string // anything the operator should know about the result
 }
 
-// InstallOptions select a seat instead of path membership (codex only).
+// InstallOptions configures membership, delivery and optional review before installation.
 type InstallOptions struct {
-	Seat    bool   // share this checkout without becoming its path member
-	Profile string // write a Codex profile layer instead of this checkout's .codex/
+	Preview      bool   // inspect registration and configuration without creating files or locks
+	ExpectedPlan string // require the reviewed installation plan before applying
+	Seat         bool   // share this checkout without becoming its path member
+	Profile      string // write a Codex profile layer instead of this checkout's .codex/
 	// WakeWindow (claude-rewake): how long after starting or ending a turn an
 	// idle session stays wakeable. It becomes the hook's timeout. 0 = default.
 	WakeWindow time.Duration
@@ -247,15 +251,30 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 		}
 		activeLine = id
 	}
-	if err := EnsureRoot(); err != nil {
-		return nil, err
+	// Different lines have different membership guards but can target the same
+	// provider configuration. Serialize reviewed installs across those lines.
+	if opts.ExpectedPlan != "" {
+		target := root
+		if opts.Profile != "" {
+			target = codexProfilePath(opts.Profile)
+		}
+		lockName := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+		unlock, err := fileGuard(filepath.Join(yipHome(), "install-locks", lockName))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-
-	unlock, err := fileGuard(membersPath())
-	if err != nil {
-		return nil, err
+	if !opts.Preview {
+		if err := EnsureRoot(); err != nil {
+			return nil, err
+		}
+		unlock, err := fileGuard(membersPath())
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-	defer unlock()
 	agent := asOverride
 	m := Members{Line: activeLine, Members: map[string]string{}}
 	if err := readState(membersPath(), &m); err != nil {
@@ -271,6 +290,12 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	root = recordedRoot(root, m, seats)
 	owner := m.AgentAt(root)
 	seatMode := opts.Seat || opts.Profile != ""
+	if (opts.Preview || opts.ExpectedPlan != "") && !seatMode {
+		previous, exists := seats.Seats[agent]
+		if exists && previous.Profile == "" && previous.Runtime == runtime && sameDir(previous.Workdir, root) {
+			seatMode = true
+		}
+	}
 	if agent == "" {
 		switch {
 		case owner != "" && !seatMode:
@@ -354,6 +379,20 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	}
 	if bound {
 		res.Notes = append(res.Notes, fmt.Sprintf("%s is bound by a live Claude session (pid %d): a session started here is refused that name until the binding ends.", agent, bd.Session.PID))
+	}
+	if opts.Preview || opts.ExpectedPlan != "" {
+		if opts.LDRDir != "" {
+			return nil, fmt.Errorf("review local installation first, then attach the relay from Connect to a Relay")
+		}
+		if err := describeInstall(res, opts, root, runtime, owner, local, seatMode, movedOwner); err != nil {
+			return nil, err
+		}
+		if opts.Preview {
+			return res, nil
+		}
+		if opts.ExpectedPlan != res.PlanID {
+			return nil, fmt.Errorf("the installation plan changed; review the current settings before applying")
+		}
 	}
 	var pendingLDR *preparedLDRAttach
 	if strings.TrimSpace(opts.LDRDir) != "" {
@@ -993,13 +1032,8 @@ func stripHooks(root, file string) error {
 	if hooks == nil {
 		return nil
 	}
-	for _, ev := range []string{"PostToolUse", "Stop", "SessionStart"} {
-		rest := dropYipGroups(hooks[ev])
-		if len(rest) == 0 {
-			delete(hooks, ev)
-		} else {
-			hooks[ev] = rest
-		}
+	if !removeClaudeGroups(hooks) {
+		return nil
 	}
 	if len(hooks) == 0 {
 		delete(m, "hooks")
@@ -1010,6 +1044,25 @@ func stripHooks(root, file string) error {
 		return os.Remove(path)
 	}
 	return writeJSON(path, m)
+}
+
+// removeClaudeGroups changes only events that contain a Yip registration.
+func removeClaudeGroups(hooks map[string]any) bool {
+	changed := false
+	for _, event := range []string{"PostToolUse", "Stop", "SessionStart"} {
+		groups, _ := hooks[event].([]any)
+		rest := dropYipGroups(groups)
+		if len(rest) == len(groups) {
+			continue
+		}
+		changed = true
+		if len(rest) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = rest
+		}
+	}
+	return changed
 }
 
 // hookInstalled reports whether a checkout's config actually names us --

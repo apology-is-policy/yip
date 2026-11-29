@@ -129,9 +129,11 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		message  string
 		err      error
 		canceled bool
+		reviewID string
 	}
 	finished := make(chan completion, 1)
 	progressCh := make(chan string, 8)
+	var reviewedExtension string
 	var cancelAction context.CancelFunc
 	defer func() {
 		if cancelAction != nil {
@@ -166,6 +168,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				values[i] = C.GoString(C.board_value(C.int(i)))
 			}
 			C.board_clear_secrets(C.int(index))
+			extTask := int(C.board_extension_task())
+			priorReview := reviewedExtension
 			args, body, err := a.arguments(values)
 			if err != nil {
 				actionStatus(err.Error(), false, true)
@@ -176,29 +180,34 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			} else if a.command == "@line" && os.Getenv("YIP_ROOT") != "" {
 				actionStatus("YIP_ROOT fixes this session to one directory.", false, true)
 			} else {
-				stopObserver()
+				if stopObserver != nil {
+					stopObserver()
+				}
 				old := updates
 				updates = nil
 				actCtx, stopAct := context.WithCancel(ctx)
 				cancelAction = stopAct
 				actionStatus(a.label+"…", true, false)
 				go func() {
-					for range old {
-					} // release the observer's client-directory lock
+					// Drain the observer before an action opens the same client directory.
+					if old != nil {
+						for range old {
+						}
+					}
 					if a.command == "@monitor" {
 						err := os.Setenv("YIP_RELAY_ADMIN_SOCKET", args[2])
-						finished <- completion{"Relay health now reads " + args[2], err, false}
+						finished <- completion{message: "Relay health now reads " + args[2], err: err}
 						return
 					}
 					if a.command == "@line" {
 						err := os.Setenv("YIP_LINE", values[0])
-						finished <- completion{"Selected line " + values[0], err, false}
+						finished <- completion{message: "Selected line " + values[0], err: err}
 						return
 					}
-					var msg string
+					var msg, reviewID string
 					var err error
 					if a.command == "@agent" {
-						msg, err = installBoardAgent(actCtx, yip, dir, args, values)
+						msg, reviewID, err = runExtension(actCtx, yip, dir, args, values, extTask, priorReview)
 					} else {
 						msg, err = runActionWithProgress(actCtx, yip, dir, args, body, func(status string) {
 							select {
@@ -222,7 +231,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					if msg == "" && err == nil {
 						msg = a.label + " completed"
 					}
-					finished <- completion{msg, err, actCtx.Err() == context.Canceled && ctx.Err() == nil}
+					finished <- completion{message: msg, err: err, canceled: actCtx.Err() == context.Canceled && ctx.Err() == nil, reviewID: reviewID}
 				}()
 			}
 		}
@@ -236,6 +245,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				actionStatus(prog, true, false)
 			}
 		case r := <-finished:
+			if r.reviewID != "" {
+				reviewedExtension = r.reviewID
+			}
 			if cancelAction != nil {
 				cancelAction()
 				cancelAction = nil
@@ -254,7 +266,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			} else if r.err != nil {
 				r.message = strings.TrimSpace(r.message + "\n" + r.err.Error())
 			}
-			actionStatus(r.message, false, r.err != nil)
+			actionStatus(r.message, false, r.err != nil || r.canceled)
 			current = boardSnapshot{Line: os.Getenv("YIP_LINE"), Error: "Refreshing line…"}
 			selected.Store(applySnapshot(current, ""))
 			startObserver()
@@ -276,6 +288,10 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			}
 			switch e := e.(type) {
 			case *tcell.EventKey:
+				if e.Key() == tcell.KeyF8 && yip != "" {
+					C.board_toggle_view(6) // Add Extension
+					continue
+				}
 				if e.Key() >= tcell.KeyF3 && e.Key() <= tcell.KeyF7 {
 					C.board_toggle_view(C.int(e.Key() - tcell.KeyF3))
 					continue

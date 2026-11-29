@@ -183,6 +183,19 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := rest[0], rest[1:]
+	installPreview := cmd == "install-preview"
+	var expectedPlan string
+	if cmd == "install-reviewed" {
+		expectedPlan = first(args)
+		if len(expectedPlan) != 64 || strings.Trim(expectedPlan, "0123456789abcdef") != "" {
+			check(fmt.Errorf("install-reviewed requires the fingerprint from install-preview"))
+		}
+		args = args[1:]
+		cmd = "install"
+	}
+	if installPreview {
+		cmd = "install"
+	}
 	var runtime, profile string
 	args, runtime = takeFlag(args, "--runtime", "claude")
 	var seat bool
@@ -330,14 +343,21 @@ func main() {
 		check(Retire(me, first(args) != "--undo"))
 		fmt.Println("retirement updated")
 	case "install":
+		preview := installPreview || hasFlag(args, "--preview")
 		res, err := InstallWith("", line, as, local, runtime, InstallOptions{
-			Seat:       seat,
-			Profile:    profile,
-			WakeWindow: wakeWindow,
-			LDRDir:     ldrDir,
-			LDRActor:   ldrActor,
+			Seat:         seat,
+			Preview:      preview,
+			ExpectedPlan: expectedPlan,
+			Profile:      profile,
+			WakeWindow:   wakeWindow,
+			LDRDir:       ldrDir,
+			LDRActor:     ldrActor,
 		})
 		check(err)
+		if preview {
+			fmt.Printf("Plan %s\n%s\n", res.PlanID, res.Plan)
+			return
+		}
 		verb := "joined"
 		if res.Reinstall {
 			verb = "rejoined"
