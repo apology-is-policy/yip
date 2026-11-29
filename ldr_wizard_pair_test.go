@@ -467,6 +467,11 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	// state 1 -> armed: wait for next /submit to complete, then transition to state 2;
 	// state 2 -> fail the very next /session/challenge with 503 so key_epoch_activate fails before outbox prepare!
 	var epochDialFault atomic.Int32
+	// Fault injection for first-admission decision boundaries:
+	// admitFaultOnce: fail /pair/admit BEFORE relay processes it (leaves approved.json + proof.cbor with enrolledOnLine == false).
+	// preSubmitFaultOnce: fail /submit BEFORE relay processes credential_enroll (after /pair/admit committed PairStateAdmitting!).
+	var admitFaultOnce atomic.Bool
+	var preSubmitFaultOnce atomic.Bool
 
 	startServer := func(ln net.Listener) (*ldrrelay.RelayEngine, *http.Server) {
 		st, err := ldrstore.OpenFileStore(relayDir)
@@ -482,6 +487,14 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/session/challenge") && epochDialFault.CompareAndSwap(2, 0) {
 				http.Error(w, "simulated dial failure before key_epoch_activate", http.StatusServiceUnavailable)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/pair/admit") && admitFaultOnce.CompareAndSwap(true, false) {
+				http.Error(w, "simulated network failure before pair/admit", http.StatusServiceUnavailable)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/submit") && preSubmitFaultOnce.CompareAndSwap(true, false) {
+				http.Error(w, "simulated network failure before credential_enroll submit", http.StatusServiceUnavailable)
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, "/pair/complete") {
@@ -793,5 +806,156 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	}
 	if _, joinErr := wizard(false, "coop-ws", "pair-join", coopTicket, "--ticket-stdin"); joinErr == nil || !strings.Contains(joinErr.Error(), "cancelled") {
 		t.Fatalf("expected cancelled error after co-operator pair-cancel, got: %v", joinErr)
+	}
+
+	// Regression 7 (Turn 8): First admission (!enrolledOnLine) with durable approved.json + proof.cbor
+	// MUST be refused after ticket expiry OR co-operator withdrawal, while PairStateAdmitting
+	// serializes against PairCancel once admission crosses the relay decision point!
+	// 7a. First admission after ticket expiry -> refused, credential NEVER enrolled.
+	wizard(true, "inv-first-exp", "invite", "", "--setup", path("operator"), "--namespace", "first-exp-ws")
+	var feInv wizardInvitation
+	if err := wizardLoad(path("inv-first-exp", "invitation.yip"), &feInv); err != nil {
+		t.Fatal(err)
+	}
+	feDesc, _, err := feInv.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feTicket, err := ldrclient.NewPairTicket(feDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feEncoded, err := feTicket.EncodeTicket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wizardSave(path("inv-first-exp", "ticket.yip"), []byte(feEncoded+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-first-exp", "pair-invite", "")
+	wizard(true, "first-exp-ws", "pair-join", feEncoded, "--ticket-stdin")
+	wizard(true, "inv-first-exp", "pair-invite", "")
+	_, feDig, err := ldrclient.LoadJoinRequest(path("inv-first-exp", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-first-exp", "pair-invite", "", "--code", wizardCode(feDig))
+	wizard(true, "first-exp-ws", "pair-join", "")
+	// Save proof.cbor locally, but fail BEFORE /pair/admit & credential_enroll!
+	admitFaultOnce.Store(true)
+	wizard(false, "inv-first-exp", "pair-invite", "")
+	admitFaultOnce.Store(false)
+	if exists, _ := wizardExists(path("inv-first-exp", "proof.cbor")); !exists {
+		t.Fatal("expected proof.cbor to be saved on disk before expiry")
+	}
+	time.Sleep(1900 * time.Millisecond)
+	if _, expAdmitErr := wizard(false, "inv-first-exp", "pair-invite", ""); expAdmitErr == nil || !strings.Contains(expAdmitErr.Error(), "expired") {
+		t.Fatalf("first admission after ticket expiry must fail closed, got: %v", expAdmitErr)
+	}
+	if exists, _ := wizardExists(path("inv-first-exp", "enrolled.txt")); exists {
+		t.Fatal("enrolled.txt must not be written when first admission is refused after expiry")
+	}
+	wizard(false, "first-exp-ws", "activate", "")
+
+	// 7b. Co-operator pair-cancel BEFORE PairAdmit blocks first admission even with saved approved.json + proof.cbor!
+	withdrawnOut, _ := wizard(true, "inv-withdrawn", "pair-invite", "", "--setup", path("operator"), "--namespace", "withdrawn-ws")
+	withdrawnTicket := extractTicketLine(t, withdrawnOut)
+	wizard(true, "withdrawn-ws", "pair-join", withdrawnTicket, "--ticket-stdin")
+	wizard(true, "inv-withdrawn", "pair-invite", "")
+	_, wdDig, err := ldrclient.LoadJoinRequest(path("inv-withdrawn", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-withdrawn", "pair-invite", "", "--code", wizardCode(wdDig))
+	wizard(true, "withdrawn-ws", "pair-join", "")
+	admitFaultOnce.Store(true)
+	wizard(false, "inv-withdrawn", "pair-invite", "")
+	admitFaultOnce.Store(false)
+	wizard(true, "inv-withdrawn", "pair-cancel", "", "--admin-dir", path("operator", "admin"), "--operator-key", op2Key)
+	// Remove local cancelled.txt to simulate co-operator cancelling from another workstation!
+	_ = os.Remove(path("inv-withdrawn", "cancelled.txt"))
+	if _, wdErr := wizard(false, "inv-withdrawn", "pair-invite", ""); wdErr == nil || !strings.Contains(wdErr.Error(), "closed") {
+		t.Fatalf("first admission after co-operator withdrawal must fail closed, got: %v", wdErr)
+	}
+	wizard(false, "withdrawn-ws", "activate", "")
+
+	// 7c. Once PairAdmit commits PairStateAdmitting on the relay (even if /submit fails before credential_enroll commits),
+	// co-operator pair-cancel refuses with "already in progress or completed" and resuming pair-invite completes enrollment!
+	admittingOut, _ := wizard(true, "inv-admitting", "pair-invite", "", "--setup", path("operator"), "--namespace", "admitting-ws")
+	admittingTicket := extractTicketLine(t, admittingOut)
+	wizard(true, "admitting-ws", "pair-join", admittingTicket, "--ticket-stdin")
+	wizard(true, "inv-admitting", "pair-invite", "")
+	_, admDig, err := ldrclient.LoadJoinRequest(path("inv-admitting", "reviewed.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "inv-admitting", "pair-invite", "", "--code", wizardCode(admDig))
+	wizard(true, "admitting-ws", "pair-join", "")
+	preSubmitFaultOnce.Store(true)
+	wizard(false, "inv-admitting", "pair-invite", "")
+	preSubmitFaultOnce.Store(false)
+	if _, cancelAdmErr := wizard(false, "inv-admitting", "pair-cancel", "", "--admin-dir", path("operator", "admin"), "--operator-key", op2Key); cancelAdmErr == nil || !strings.Contains(cancelAdmErr.Error(), "already in progress or completed") {
+		t.Fatalf("pair-cancel after PairAdmit must refuse, got: %v", cancelAdmErr)
+	}
+	if exists, _ := wizardExists(path("inv-admitting", "cancelled.txt")); exists {
+		t.Fatal("cancelled.txt must not be written when pair-cancel is refused")
+	}
+	wizard(true, "inv-admitting", "pair-invite", "")
+	wizard(true, "admitting-ws", "activate", "")
+
+	// Regression 8 (Turn 8): Wrong-line --admin-dir override and unknown-slot pair-cancel refusal!
+	wizard(true, "operator-other", "prepare", "", "--in", path("host", "share", "host.yip"))
+	otherDescRaw, err := os.ReadFile(path("operator-other", "share", "line.desc.cbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Provision(otherDescRaw); err != nil {
+		t.Fatal(err)
+	}
+	wizard(true, "operator-other", "initialize", "")
+	var otherCustody wizardCustody
+	if err := wizardLoad(path("operator-other", "custody.json"), &otherCustody); err != nil {
+		t.Fatal(err)
+	}
+
+	liveOut, _ := wizard(true, "inv-live", "pair-invite", "", "--setup", path("operator"), "--namespace", "live-ws")
+	liveTicket := extractTicketLine(t, liveOut)
+	if _, wrongLineErr := wizard(false, "inv-live", "pair-cancel", "", "--admin-dir", path("operator-other", "admin"), "--operator-key", otherCustody.Operator); wrongLineErr == nil || !strings.Contains(wrongLineErr.Error(), "different line or descriptor") {
+		t.Fatalf("pair-cancel with another line's --admin-dir must fail closed, got: %v", wrongLineErr)
+	}
+	if exists, _ := wizardExists(path("inv-live", "cancelled.txt")); exists {
+		t.Fatal("wrong-line pair-cancel must NOT write cancelled.txt")
+	}
+	// Verify inv-live remains genuinely live on line 1!
+	wizard(true, "live-ws", "pair-join", liveTicket, "--ticket-stdin")
+
+	// Unknown slot (never opened on relay) must NOT claim confirmed withdrawal or write cancelled.txt!
+	wizard(true, "inv-unopened", "invite", "", "--setup", path("operator"), "--namespace", "unopened-ws")
+	unopenedTicket, err := ldrclient.NewPairTicket(feDesc, uint64(time.Now().Add(10*time.Minute).UnixMilli()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unopenedEncoded, err := unopenedTicket.EncodeTicket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wizardSave(path("inv-unopened", "ticket.yip"), []byte(unopenedEncoded+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, unopenErr := wizard(false, "inv-unopened", "pair-cancel", ""); unopenErr == nil || !strings.Contains(unopenErr.Error(), "withdrawal could not be confirmed") {
+		t.Fatalf("unknown-slot pair-cancel must fail unconfirmed, got: %v", unopenErr)
+	}
+	if exists, _ := wizardExists(path("inv-unopened", "cancelled.txt")); exists {
+		t.Fatal("unknown-slot pair-cancel must NOT write cancelled.txt")
+	}
+
+	// Regression 9 (Turn 8): Legacy bare-hex completed.txt (from dd83215) formats readable guidance instead of printing raw hex!
+	legacyHex := hex.EncodeToString(epochDig[:])
+	if err := os.WriteFile(path("inv-epoch", "completed.txt"), []byte(legacyHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyRepeatOut, _ := wizard(true, "inv-epoch", "pair-invite", "")
+	if strings.Contains(legacyRepeatOut, legacyHex) || !strings.Contains(legacyRepeatOut, "Activate workstation") {
+		t.Fatalf("legacy bare-hex completed.txt printed raw hex or omitted readable guidance:\n%s", legacyRepeatOut)
 	}
 }

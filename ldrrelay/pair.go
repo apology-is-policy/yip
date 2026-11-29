@@ -45,6 +45,7 @@ const (
 	PairStateRequested  = "requested"
 	PairStateChallenged = "challenged"
 	PairStateProved     = "proved"
+	PairStateAdmitting  = "admitting"
 	PairStateCompleted  = "completed"
 	PairStateCancelled  = "cancelled"
 )
@@ -207,7 +208,7 @@ func decodePairSlotCBOR(raw any) (*pairSlot, error) {
 		return nil, err
 	}
 	switch st {
-	case PairStateOpen, PairStateRequested, PairStateChallenged, PairStateProved, PairStateCompleted, PairStateCancelled:
+	case PairStateOpen, PairStateRequested, PairStateChallenged, PairStateProved, PairStateAdmitting, PairStateCompleted, PairStateCancelled:
 	default:
 		return nil, fmt.Errorf("unknown pair slot state %q", st)
 	}
@@ -653,7 +654,7 @@ func (e *RelayEngine) pairChallenge(lineID []byte, sessPrincipal ldrcrypto.Princ
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "request_mismatch"}
 	}
 	switch sl.state {
-	case PairStateChallenged, PairStateProved:
+	case PairStateChallenged, PairStateProved, PairStateAdmitting:
 		if bytes.Equal(sl.challenge, challengeEnv) {
 			return snapshotPairStatus(sl)
 		}
@@ -670,6 +671,52 @@ func (e *RelayEngine) pairChallenge(lineID []byte, sessPrincipal ldrcrypto.Princ
 	default:
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "invalid_state"}
 	}
+}
+
+// pairAdmit establishes the relay-side admission decision point before first
+// credential_enroll submission, verifying under rt.mu that the slot is current
+// (unexpired) and has not been cancelled, and transitioning proved -> admitting
+// so subsequent PairCancel calls serialize cleanly against ongoing admission.
+func (e *RelayEngine) pairAdmit(lineID []byte, sessPrincipal ldrcrypto.Principal, nowMS uint64, slotID [16]byte, reqSHA256 [32]byte) PairStatusReply {
+	rt, ok := e.getLine(lineID)
+	if !ok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "wrong_line"}
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	opTok, _, cls, code := rt.checkOperatorForPairLocked(sessPrincipal, true)
+	if code != "" {
+		return PairStatusReply{Class: cls, Code: code}
+	}
+	sweepExpiredPairingsMapLocked(rt.pairings, nowMS)
+	slotHex := hex.EncodeToString(slotID[:])
+	sl, found := rt.pairings[slotHex]
+	if !found {
+		return PairStatusReply{Class: ldrcore.Rejected, Code: "pair_not_found"}
+	}
+	if sl.isTerminal() {
+		return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_closed"}
+	}
+	if sl.operatorToken != opTok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "unauthorized_principal"}
+	}
+	if !sl.hasRequest || sl.requestSHA256 != reqSHA256 {
+		return PairStatusReply{Class: ldrcore.Rejected, Code: "request_mismatch"}
+	}
+	if sl.state == PairStateAdmitting {
+		return snapshotPairStatus(sl)
+	}
+	if sl.state != PairStateProved {
+		return PairStatusReply{Class: ldrcore.Rejected, Code: "invalid_state"}
+	}
+	cp := sl.cloneValue()
+	cp.state = PairStateAdmitting
+	cp.rev++
+	if err := e.commitPairSlotUpdateLocked(rt, nowMS, &cp); err != nil {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "storage_error"}
+	}
+	return snapshotPairStatus(rt.pairings[slotHex])
 }
 
 func (e *RelayEngine) pairComplete(lineID []byte, sessPrincipal ldrcrypto.Principal, nowMS uint64, slotID [16]byte, reqSHA256 [32]byte, completeEnv []byte) PairStatusReply {
@@ -708,7 +755,7 @@ func (e *RelayEngine) pairComplete(lineID []byte, sessPrincipal ldrcrypto.Princi
 		}
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "complete_conflict"}
 	}
-	if sl.state != PairStateProved {
+	if sl.state != PairStateProved && sl.state != PairStateAdmitting {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "invalid_state"}
 	}
 	cp := sl.cloneValue()
@@ -746,7 +793,7 @@ func (e *RelayEngine) pairCancel(lineID []byte, sessPrincipal ldrcrypto.Principa
 	if sl.state == PairStateCancelled {
 		return snapshotPairStatus(sl)
 	}
-	if sl.state == PairStateCompleted {
+	if sl.state == PairStateAdmitting || sl.state == PairStateCompleted {
 		return PairStatusReply{Class: ldrcore.Rejected, Code: "slot_closed"}
 	}
 	cp := sl.cloneValue()
@@ -912,7 +959,7 @@ func (e *RelayEngine) verifyAndExecuteJoinerTurn(
 			return http.StatusConflict, PairStatusReply{Class: ldrcore.Rejected, Code: "request_mismatch"}, nil, 0, false
 		}
 		proofSHA := sha256.Sum256(payload)
-		if sl.state == PairStateProved || sl.state == PairStateCompleted {
+		if sl.state == PairStateProved || sl.state == PairStateAdmitting || sl.state == PairStateCompleted {
 			if sl.hasProof && sl.proofSHA256 == proofSHA {
 				return http.StatusOK, PairStatusReply{
 					Class:         "ok",
@@ -955,7 +1002,7 @@ func (e *RelayEngine) verifyAndExecuteJoinerTurn(
 
 func (s *RelayServer) handlePairEndpoint(w http.ResponseWriter, r *http.Request, lineID []byte, cb [32]byte, endpoint string, body []byte, reqDigest [32]byte) {
 	switch endpoint {
-	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/complete", "pair/cancel":
+	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel":
 		s.handlePairOperator(w, r, lineID, cb, endpoint, body, reqDigest)
 	default:
 		s.handlePairJoiner(w, r, lineID, cb, endpoint, body)
@@ -1127,6 +1174,21 @@ func (s *RelayServer) handlePairOperator(w http.ResponseWriter, r *http.Request,
 		var reqSHA [32]byte
 		copy(reqSHA[:], reqB)
 		rep := s.engine.pairChallenge(lineID, prin, nowMS, slotID, reqSHA, chB)
+		writeCBOR(w, http.StatusOK, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, rep))
+
+	case "pair/admit":
+		if err := ldrcrypto.RequireExactKeys(m, []string{"req_id", "request_sha256", "session_id", "slot_id", "v"}); err != nil {
+			writeCBOR(w, http.StatusBadRequest, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, PairStatusReply{Class: ldrcore.ClassAdmission, Code: "malformed"}))
+			return
+		}
+		reqB, err1 := ldrcrypto.MapBytesLen(m, "request_sha256", 32)
+		if err1 != nil {
+			writeCBOR(w, http.StatusBadRequest, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, PairStatusReply{Class: ldrcore.ClassAdmission, Code: "malformed"}))
+			return
+		}
+		var reqSHA [32]byte
+		copy(reqSHA[:], reqB)
+		rep := s.engine.pairAdmit(lineID, prin, nowMS, slotID, reqSHA)
 		writeCBOR(w, http.StatusOK, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, rep))
 
 	case "pair/complete":
@@ -1417,6 +1479,13 @@ func (c *SessionClient) PairOperatorPoll(ctx context.Context, slotID [16]byte, a
 func (c *SessionClient) PairChallenge(ctx context.Context, slotID [16]byte, reqSHA256 [32]byte, challengeEnv []byte) (PairStatusReply, error) {
 	return c.doPairOperatorCall(ctx, "pair/challenge", ldrcrypto.Map{
 		{Key: "challenge", Value: challengeEnv},
+		{Key: "request_sha256", Value: reqSHA256[:]},
+		{Key: "slot_id", Value: slotID[:]},
+	})
+}
+
+func (c *SessionClient) PairAdmit(ctx context.Context, slotID [16]byte, reqSHA256 [32]byte) (PairStatusReply, error) {
+	return c.doPairOperatorCall(ctx, "pair/admit", ldrcrypto.Map{
 		{Key: "request_sha256", Value: reqSHA256[:]},
 		{Key: "slot_id", Value: slotID[:]},
 	})

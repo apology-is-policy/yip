@@ -250,7 +250,7 @@ func (w wizardArgs) deliverCompletionReceipt(
 		return "", fmt.Errorf("workstation %q is enrolled on the line, but delivering the wakeup receipt failed (%w); repeat this step to finish notifying the workstation", namespace, cErr)
 	}
 	if cRep.Class == "ok" && cRep.State == ldrrelay.PairStateCompleted {
-		msg := fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate).", namespace)
+		msg := fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate workstation).", namespace)
 		if err := wizardSave(w.path("completed.txt"), []byte(msg+"\n")); err != nil {
 			return "", err
 		}
@@ -264,6 +264,14 @@ func (w wizardArgs) deliverCompletionReceipt(
 		return msg, nil
 	}
 	return "", fmt.Errorf("workstation %q is enrolled on the line, but relay refused wakeup receipt (%s / %s); repeat this step to retry", namespace, cRep.Class, cRep.Code)
+}
+
+func isBareHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func (w wizardArgs) resolveCancelAuthority() (wizardAuthority, error) {
@@ -317,10 +325,13 @@ func (w wizardArgs) pairCancel() (string, error) {
 	} else if enrolled {
 		return "", errors.New("workstation membership is already committed; use Revoke credential to withdraw an enrolled workstation")
 	}
-	if cancelled, err := wizardExists(w.path("cancelled.txt")); err != nil {
+	var inv wizardInvitation
+	if err := wizardLoad(w.path("invitation.yip"), &inv); err != nil {
+		return "", fmt.Errorf("no relay pairing invitation in this workspace: %w", err)
+	}
+	invDesc, invDescDigest, err := inv.validate()
+	if err != nil {
 		return "", err
-	} else if cancelled {
-		return "Pairing invitation already cancelled.", nil
 	}
 	rawTicket, err := wizardRead(w.path("ticket.yip"))
 	if err != nil {
@@ -328,6 +339,9 @@ func (w wizardArgs) pairCancel() (string, error) {
 	}
 	ticket, err := ldrclient.ParsePairTicket(string(rawTicket))
 	if err != nil {
+		return "", err
+	}
+	if err := ticket.VerifyDescriptorMatchesTicket(invDesc, nil); err != nil {
 		return "", err
 	}
 	pm, err := ticket.DeriveMaterial()
@@ -338,13 +352,27 @@ func (w wizardArgs) pairCancel() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	km, err := ldrclient.LoadSigningKey(auth.Key)
+	if err != nil {
+		return "", err
+	}
+	adminCl, err := ldrclient.OpenClient(auth.Admin)
+	if err != nil {
+		return "", err
+	}
+	adminDesc, adminDescDigest, _, _ := adminCl.Descriptor()
+	adminCl.Close()
+	if adminDescDigest != invDescDigest || !bytes.Equal(adminDesc.LineID, invDesc.LineID) {
+		return "", errors.New("operator client directory belongs to a different line or descriptor than this invitation")
+	}
+	if cancelled, err := wizardExists(w.path("cancelled.txt")); err != nil {
+		return "", err
+	} else if cancelled {
+		return "Pairing invitation already cancelled.", nil
+	}
 	if hasRev, err := wizardExists(w.path("reviewed.cbor")); err != nil {
 		return "", err
 	} else if hasRev {
-		km, err := ldrclient.LoadSigningKey(auth.Key)
-		if err != nil {
-			return "", err
-		}
 		req, reqDigest, err := ldrclient.LoadJoinRequest(w.path("reviewed.cbor"))
 		if err != nil {
 			return "", err
@@ -375,16 +403,22 @@ func (w wizardArgs) pairCancel() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rep.Code == "slot_closed" {
-		return "", errors.New("pairing already completed; use Revoke credential to withdraw an enrolled workstation")
-	}
-	if rep.Class != "ok" && rep.Code != "pair_not_found" {
+	switch {
+	case rep.Class == "ok" && rep.State == ldrrelay.PairStateCancelled:
+		if err := wizardSave(w.path("cancelled.txt"), []byte("cancelled\n")); err != nil {
+			return "", err
+		}
+		return "Cancelled relay pairing invitation.", nil
+	case rep.Code == "slot_closed":
+		return "", errors.New("pairing admission is already in progress or completed; use Revoke credential to withdraw an enrolled workstation")
+	case rep.Code == "pair_not_found":
+		if currentUnixMS() >= ticket.ExpiresMS {
+			return "", errors.New("pairing ticket has already expired; no active relay slot to cancel")
+		}
+		return "", errors.New("pairing slot was not found on the relay; withdrawal could not be confirmed")
+	default:
 		return "", fmt.Errorf("relay refused cancel (%s / %s)", rep.Class, rep.Code)
 	}
-	if err := wizardSave(w.path("cancelled.txt"), []byte("cancelled\n")); err != nil {
-		return "", err
-	}
-	return "Cancelled relay pairing invitation.", nil
 }
 
 func (w wizardArgs) pairInvite() (string, error) {
@@ -435,10 +469,10 @@ func (w wizardArgs) pairInvite() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if msg := strings.TrimSpace(string(b)); msg != "" {
+		if msg := strings.TrimSpace(string(b)); msg != "" && !isBareHexSHA256(msg) {
 			return msg, nil
 		}
-		return fmt.Sprintf("Enrolled %q. Pairing complete.", inv.Namespace), nil
+		return fmt.Sprintf("Enrolled %q. The workstation will finish activation automatically (or when its owner runs Activate workstation).", inv.Namespace), nil
 	}
 
 	ticketPath := w.path("ticket.yip")
@@ -480,10 +514,10 @@ func (w wizardArgs) pairInvite() (string, error) {
 		return "", err
 	}
 
-	// Once both approval and the verified proof (or enrolled.txt) are durable on
-	// disk, resume straight into idempotent enrollment/epoch completion and wakeup
-	// receipt delivery without calling PairOpen (so even an expired ticket still
-	// finishes any pending key_epoch_activate and reports manual Activate guidance).
+	// Reserve the post-expiry / no-PairOpen recovery path strictly for an ALREADY
+	// committed membership on the line log (finishing any pending key_epoch_activate
+	// and delivering/recording the wakeup receipt). First admission (!enrolledOnLine)
+	// MUST fall through to verify an active, non-withdrawn relay slot via PairAdmit.
 	hasEnrolled, err := wizardExists(w.path("enrolled.txt"))
 	if err != nil {
 		return "", err
@@ -522,16 +556,21 @@ func (w wizardArgs) pairInvite() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !enrolledOnLine || !readyOnLine {
-			w.emitProgress(fmt.Sprintf("Proof verified. Enrolling %q and activating reader epoch…", inv.Namespace))
-			if err := w.enroll(auth, w.path("reviewed.cbor"), w.path("proof.cbor")); err != nil {
+		if enrolledOnLine {
+			if !readyOnLine {
+				w.emitProgress(fmt.Sprintf("Completing reader epoch activation for %q…", inv.Namespace))
+				if err := w.enroll(auth, w.path("reviewed.cbor"), w.path("proof.cbor")); err != nil {
+					return "", err
+				}
+			}
+			if err := wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
 				return "", err
 			}
+			return w.deliverCompletionReceipt(auth, pm, ticket, inv.Namespace, reqDigest, *savedReqSHA)
 		}
-		if err := wizardSave(w.path("enrolled.txt"), []byte(fmt.Sprintf("%x\n", reqDigest))); err != nil {
-			return "", err
+		if hasEnrolled {
+			_ = os.Remove(w.path("enrolled.txt"))
 		}
-		return w.deliverCompletionReceipt(auth, pm, ticket, inv.Namespace, reqDigest, *savedReqSHA)
 	}
 
 	invSealPath := w.path("invitation.seal")
@@ -866,6 +905,52 @@ func (w wizardArgs) pairInvite() (string, error) {
 		if err := ldrclient.SaveJoinProof(proofPath, pr); err != nil {
 			return "", err
 		}
+	}
+
+	// Establish the relay-side admission decision point BEFORE first enrollment:
+	// requires the approved pairing slot to be current (unexpired), proven, and
+	// not cancelled, and transitions it to PairStateAdmitting so concurrent
+	// PairCancel calls cannot claim withdrawal once admission begins.
+	if rep.State != ldrrelay.PairStateProved && rep.State != ldrrelay.PairStateAdmitting && rep.State != ldrrelay.PairStateCompleted {
+		rep, err = pollOperator(func(s ldrrelay.PairStatusReply) bool {
+			return s.State == ldrrelay.PairStateProved || s.State == ldrrelay.PairStateAdmitting || s.State == ldrrelay.PairStateCompleted
+		}, fmt.Sprintf("Waiting for %q to reconnect its proof on the relay…", inv.Namespace))
+		if err != nil {
+			return "", err
+		}
+		if rep.State != ldrrelay.PairStateProved && rep.State != ldrrelay.PairStateAdmitting && rep.State != ldrrelay.PairStateCompleted {
+			return "Challenge delivered. Waiting for the workstation to reconnect its proof on the relay.", nil
+		}
+	}
+	if rep.State != ldrrelay.PairStateAdmitting && rep.State != ldrrelay.PairStateCompleted {
+		if sc == nil {
+			cl, sc, rep, err = openOrReopen()
+			if err != nil {
+				return "", err
+			}
+			if rep.Class != "ok" {
+				return "", fmt.Errorf("relay refused pairing reopen (%s / %s)", rep.Class, rep.Code)
+			}
+		}
+		actx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
+		aRep, aErr := sc.PairAdmit(actx, pm.SlotID, *expectedReqSHA)
+		cancel()
+		if aErr != nil {
+			return "", aErr
+		}
+		if aRep.Class != "ok" {
+			switch aRep.Code {
+			case "pair_not_found", "expired":
+				return "", errors.New("this pairing ticket has expired; create a new invitation in a fresh workspace")
+			case "slot_closed":
+				return "", errors.New("this pairing invitation was cancelled or closed; use a fresh workspace for a new invitation")
+			case "request_mismatch":
+				return "", errors.New("relay pairing slot request disagrees with the reviewed workstation request")
+			default:
+				return "", fmt.Errorf("relay refused pairing admission (%s / %s)", aRep.Class, aRep.Code)
+			}
+		}
+		rep = aRep
 	}
 
 	// Close any active operator session before w.enroll opens auth.Admin under its exclusive client lock.
