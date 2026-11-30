@@ -495,6 +495,19 @@ func (v *view) selectedConversation() *sbCall {
 }
 
 func (v *view) submit() {
+	release, err := trunkWriterGuard()
+	if err != nil {
+		v.flash = err.Error()
+		return
+	}
+	defer release()
+	if _, connected, err := loadLDRAttachment(); err != nil {
+		v.flash = err.Error()
+		return
+	} else if connected {
+		v.flash = "Line uses relay routing. Open Relays for operator actions."
+		return
+	}
 	v.wantLoad = true
 	text := strings.TrimSpace(string(v.input))
 	if v.broadcastComposing {

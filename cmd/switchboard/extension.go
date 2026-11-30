@@ -252,3 +252,72 @@ func runWorkspaceSettings(ctx context.Context, yip, dir string, args []string, t
 		return "", "", fmt.Errorf("unknown workspace settings action")
 	}
 }
+
+func runTrunkAction(ctx context.Context, yip, dir string, values []string, task int, reviewed string) (string, string, error) {
+	base := []string{"--line", values[0]}
+	switch task {
+	case int(C.EXT_INSPECT):
+		msg, err := runAction(ctx, yip, dir, append(base, "trunk", "status"), "")
+		if err == nil {
+			for _, line := range strings.Split(msg, "\n") {
+				if id, ok := strings.CutPrefix(line, "Pending plan "); ok {
+					_, plan, e := parseReviewedPlan("Plan "+id+"\n", "")
+					if e != nil {
+						return "", "", e
+					}
+					return msg, plan, nil
+				}
+			}
+		}
+		return msg, "", err
+	case int(C.TRUNK_RESUME), int(C.TRUNK_CANCEL):
+		if reviewed == "" {
+			return "", "", fmt.Errorf("inspect the pending plan first")
+		}
+		command := "resume"
+		if task == int(C.TRUNK_CANCEL) {
+			command = "cancel"
+		}
+		msg, err := runAction(ctx, yip, dir, append(base, "trunk", command, "--expect", reviewed), "")
+		return msg, "", err
+	case int(C.TRUNK_ARCHIVE):
+		args := append(base, "trunk", "archive")
+		if id := strings.TrimSpace(values[3]); id != "" {
+			args = append(args, "--call", id)
+		}
+		msg, err := runAction(ctx, yip, dir, args, "")
+		return msg, "", err
+	case extReview, extApply:
+		path, err := expandHomePath(strings.TrimSpace(values[1]))
+		if err != nil {
+			return "", "", err
+		}
+		if path == "" {
+			return "", "", fmt.Errorf("enter the enrolled workstation’s client directory")
+		}
+		command := "review"
+		if task == extApply {
+			command = "apply"
+			if reviewed == "" {
+				return "", "", fmt.Errorf("review this Trunk first")
+			}
+		}
+		args := append(base, "trunk", command, "--dir", path)
+		for _, mapping := range strings.Fields(values[2]) {
+			args = append(args, "--map", mapping)
+		}
+		if task == extApply {
+			args = append(args, "--expect", reviewed)
+		}
+		msg, err := runAction(ctx, yip, dir, args, "")
+		if err == nil && task == extReview {
+			if strings.HasSuffix(msg, "\nOutput truncated.") {
+				return "", "", fmt.Errorf("this plan exceeds the Switchboard display limit; use yip trunk review to read the complete plan")
+			}
+			return parseReviewedPlan(msg, "")
+		}
+		return msg, "", err
+	default:
+		return "", "", fmt.Errorf("unknown Trunk action")
+	}
+}

@@ -26,10 +26,15 @@ import (
 // in the local line directory; calls, broadcasts, disputes, presence, and
 // roadmaps route through the verified encrypted LDR client.
 type LDRAttachment struct {
-	Version   int               `json:"version"`
-	ClientDir string            `json:"client_dir"`
-	CredID    string            `json:"cred_id,omitempty"`
-	Actors    map[string]string `json:"actors,omitempty"` // local agent name -> LDR actor_id
+	LineID            string            `json:"line_id,omitempty"`
+	Descriptor        string            `json:"descriptor_digest,omitempty"`
+	RoutingGeneration uint64            `json:"routing_generation,omitempty"`
+	Review            string            `json:"review,omitempty"`
+	ArchiveDigest     string            `json:"archive_digest,omitempty"`
+	Version           int               `json:"version"`
+	ClientDir         string            `json:"client_dir"`
+	CredID            string            `json:"cred_id,omitempty"`
+	Actors            map[string]string `json:"actors,omitempty"` // local agent name -> LDR actor_id
 }
 
 func bdMatchesLDRRoute(bd Binding, att LDRAttachment) bool {
@@ -73,6 +78,13 @@ func (a LDRAttachment) actorFor(localName string) string {
 func ldrAttachmentPath() string { return filepath.Join(Root(), "ldr.json") }
 func ldrCursorsPath() string    { return filepath.Join(Root(), "ldr-cursors.json") }
 
+func (att LDRAttachment) cursorPath() string {
+	if att.Version == 2 {
+		return filepath.Join(Root(), "trunk-cursors", att.LineID+"-"+att.Descriptor+".json")
+	}
+	return ldrCursorsPath()
+}
+
 var ldrAckTimeout = 5 * time.Second
 
 // loadLDRAttachment distinguishes three states:
@@ -97,8 +109,13 @@ func readLDRAttachment(p, envDir string) (LDRAttachment, bool, error) {
 		if derr := dec.Decode(new(any)); derr != io.EOF {
 			return LDRAttachment{}, true, fmt.Errorf("invalid LDR attachment %s: trailing data", p)
 		}
-		if att.Version != 1 {
-			return LDRAttachment{}, true, fmt.Errorf("unsupported LDR attachment %s version %d (want 1)", p, att.Version)
+		if att.Version == 2 {
+			id, e := hex.DecodeString(att.LineID)
+			if e != nil || len(id) < 1 || len(id) > 64 || hex.EncodeToString(id) != att.LineID || !digestHex(att.Descriptor) || !digestHex(att.CredID) || !digestHex(att.Review) || !digestHex(att.ArchiveDigest) || att.RoutingGeneration == 0 {
+				return LDRAttachment{}, true, fmt.Errorf("invalid whole-Line attachment in %s", p)
+			}
+		} else if att.Version != 1 {
+			return LDRAttachment{}, true, fmt.Errorf("unsupported LDR attachment %s version %d", p, att.Version)
 		}
 		if strings.TrimSpace(att.ClientDir) == "" {
 			return LDRAttachment{}, true, fmt.Errorf("invalid LDR attachment %s: empty client_dir", p)
@@ -186,6 +203,15 @@ func openAndValidateLDRAttach(clientDir, localAs, actorID string) (string, strin
 	if err != nil {
 		return "", "", "", "", nil, fmt.Errorf("cannot open LDR client dir %s: %w", absDir, err)
 	}
+	if a, active, err := readLDRAttachment(ldrAttachmentPath(), ""); err != nil {
+		cl.Close()
+		return "", "", "", "", nil, err
+	} else if active && a.Version == 2 && sameDir(a.ClientDir, absDir) {
+		if err := verifyOpenedLDRClient(cl, a); err != nil {
+			cl.Close()
+			return "", "", "", "", nil, err
+		}
+	}
 	st, liveCredActors, verr := validateLDRClientAndActor(cl, absDir, localAs, effActor)
 	_ = cl.Close()
 	if verr != nil {
@@ -213,6 +239,20 @@ func buildLDRAttachLocked(absDir, credID, localAs, actorID string, liveCredActor
 	prev, prevOk, err := readLDRAttachment(ldrAttachmentPath(), "")
 	if err != nil {
 		return nil, fmt.Errorf("existing LDR attachment is invalid (fix or run `yip ldr detach` first): %w", err)
+	}
+	if prevOk && prev.Version == 2 {
+		if !sameDir(prev.ClientDir, absDir) || prev.CredID != credID {
+			return nil, errors.New("detach the whole-Line Trunk before replacing its target")
+		}
+		if localAs != "" {
+			for seat, mapped := range prev.Actors {
+				if seat != localAs && mapped == effActor {
+					return nil, fmt.Errorf("relay actor %s already maps to %s", effActor, seat)
+				}
+			}
+			prev.Actors[localAs] = effActor
+		}
+		return &preparedLDRAttach{att: prev}, nil
 	}
 	actors := map[string]string{}
 	if prevOk && sameDir(prev.ClientDir, absDir) && (strings.TrimSpace(prev.CredID) == "" || strings.TrimSpace(prev.CredID) == credID) {
@@ -284,11 +324,27 @@ func DetachLDRLine() error {
 		return err
 	}
 	defer unlock()
+	if a, ok, _ := readLDRAttachment(ldrAttachmentPath(), ""); ok && a.Version == 2 {
+		j, err := readTrunkJournal()
+		if err != nil {
+			return err
+		}
+		if j.Review != a.Review {
+			return errors.New("Trunk journal differs from active route; inspect both before detaching")
+		}
+		if err := saveTrunkArchiveReceipt(a); err != nil {
+			return err
+		}
+		j.State = "detached"
+		if err = writeState(trunkJournalPath(), j); err != nil {
+			return err
+		}
+	}
 	err = os.Remove(ldrAttachmentPath())
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return nil
+	return wizardSyncDir(Root())
 }
 
 func ldrAttachCLI(rest []string, out io.Writer) error {
@@ -367,6 +423,10 @@ func prepareLDRBind(launch, name, as string, session procID, convID string, b Bi
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("cannot open LDR client dir %s for bind: %w", absDir, err)
 	}
+	if err := verifyOpenedLDRClient(cl, att); err != nil {
+		cl.Close()
+		return "", "", "", "", err
+	}
 	st, liveCredActors, verr := validateLDRClientAndActor(cl, absDir, "", "")
 	_ = cl.Close()
 	if verr != nil {
@@ -432,6 +492,9 @@ func resolveSessionLDRRoute(att LDRAttachment, me string) (LDRAttachment, string
 	bd, bound, err := liveBinding(me)
 	if err != nil {
 		return att, "", err
+	}
+	if att.Version == 2 && att.Actors[me] == "" && !(bound && bdMatchesLDRRoute(bd, att)) {
+		return att, "", fmt.Errorf("Extension %s has no mapping on this Trunk; declare and attach its actor first", me)
 	}
 	var actor string
 	switch {
@@ -529,16 +592,16 @@ type ldrLocalCursors struct {
 	Agents  map[string]map[string]ldrCallCursor `json:"agents"` // agent -> callID -> cursor
 }
 
-func loadLDRCursor(agent, callID string) ldrCallCursor {
+func loadLDRCursor(att LDRAttachment, agent, callID string) ldrCallCursor {
 	var st ldrLocalCursors
-	if err := readState(ldrCursorsPath(), &st); err != nil || st.Agents == nil {
+	if err := readState(att.cursorPath(), &st); err != nil || st.Agents == nil {
 		return ldrCallCursor{}
 	}
 	return st.Agents[agent][callID]
 }
 
-func updateLDRCursor(agent, callID string, fn func(*ldrCallCursor)) error {
-	return updateJSON(ldrCursorsPath(), func(st *ldrLocalCursors) error {
+func updateLDRCursor(att LDRAttachment, agent, callID string, fn func(*ldrCallCursor)) error {
+	return updateJSON(att.cursorPath(), func(st *ldrLocalCursors) error {
 		st.Version = 1
 		if st.Agents == nil {
 			st.Agents = map[string]map[string]ldrCallCursor{}
@@ -556,6 +619,12 @@ func updateLDRCursor(agent, callID string, fn func(*ldrCallCursor)) error {
 // --- LDR Client Session Helpers ---
 
 func verifyOpenedLDRClient(cl *ldrclient.Client, att LDRAttachment) error {
+	if att.Version == 2 {
+		_, d, _, _ := cl.Descriptor()
+		if cl.Status().LineID != att.LineID || fmt.Sprintf("%x", d) != att.Descriptor {
+			return fmt.Errorf("client directory no longer matches the reviewed relay Line and descriptor")
+		}
+	}
 	want := strings.TrimSpace(att.CredID)
 	if want == "" {
 		return nil
@@ -684,7 +753,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 		if err != nil {
 			return "", true, err
 		}
-		_ = updateLDRCursor(me, callID, func(c *ldrCallCursor) { c.SeenTurns = max(c.SeenTurns, 1) })
+		_ = updateLDRCursor(att, me, callID, func(c *ldrCallCursor) { c.SeenTurns = max(c.SeenTurns, 1) })
 		return fmt.Sprintf("call %s opened on LDR relay (seq %d), turn 1 sent (%d bytes).\nFloor is now %s's; use wait to block for the reply.",
 			callID, res.Seq, len(text), peerActor), true, nil
 
@@ -730,7 +799,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 		if err != nil {
 			return "", true, err
 		}
-		_ = updateLDRCursor(me, callID, func(c *ldrCallCursor) { c.SeenTurns = max(c.SeenTurns, turnNo) })
+		_ = updateLDRCursor(att, me, callID, func(c *ldrCallCursor) { c.SeenTurns = max(c.SeenTurns, turnNo) })
 		mark := ""
 		if barge {
 			mark = " (BARGE -- recorded in the transcript)"
@@ -758,7 +827,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 		if err != nil {
 			return "", true, err
 		}
-		_ = updateLDRCursor(me, tr.ID, func(c *ldrCallCursor) {
+		_ = updateLDRCursor(att, me, tr.ID, func(c *ldrCallCursor) {
 			c.SeenTurns = max(c.SeenTurns, len(tr.Turns))
 			c.SeenNotes = max(c.SeenNotes, len(tr.Notes))
 		})
@@ -1087,7 +1156,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 			if err != nil {
 				return err
 			}
-			out = formatLDRRing(sums, me, actor)
+			out = formatLDRRing(att, sums, me, actor)
 			return nil
 		})
 		return out, true, err
@@ -1107,7 +1176,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 			if err != nil {
 				return err
 			}
-			out = formatLDRInbox(sums, bvs, me, actor)
+			out = formatLDRInbox(att, sums, bvs, me, actor)
 			return nil
 		})
 		return out, true, err
@@ -1625,7 +1694,7 @@ func ldrHookPostToolUse(att LDRAttachment, me string, in hookInput) any {
 	sums, bvs := ldrHookRings(att, me)
 	var lines []string
 	for _, s := range sums {
-		cur := loadLDRCursor(me, s.ID)
+		cur := loadLDRCursor(att, me, s.ID)
 		rev := s.TurnCount + s.NoteCount
 		unseen := max(0, s.TurnCount-cur.SeenTurns)
 		haveFloor := s.Floor == actor
@@ -1635,7 +1704,7 @@ func ldrHookPostToolUse(att LDRAttachment, me string, in hookInput) any {
 		if rev <= cur.NotifiedRev {
 			continue
 		}
-		_ = updateLDRCursor(me, s.ID, func(c *ldrCallCursor) { c.NotifiedRev = rev })
+		_ = updateLDRCursor(att, me, s.ID, func(c *ldrCallCursor) { c.NotifiedRev = rev })
 		lines = append(lines, fmt.Sprintf("%s on %s (turn %d, floor:%s).", s.Peer, s.ID, s.TurnCount, s.Floor))
 	}
 	for _, b := range bvs {
@@ -1657,7 +1726,7 @@ func ldrHookStop(att LDRAttachment, me string) any {
 	sums, _ := ldrHookRings(att, me)
 	var lines []string
 	for _, s := range sums {
-		cur := loadLDRCursor(me, s.ID)
+		cur := loadLDRCursor(att, me, s.ID)
 		rev := s.TurnCount
 		unseen := max(0, s.TurnCount-cur.SeenTurns)
 		haveFloor := s.Floor == actor
@@ -1667,7 +1736,7 @@ func ldrHookStop(att LDRAttachment, me string) any {
 		if rev <= cur.BlockedRev {
 			continue
 		}
-		_ = updateLDRCursor(me, s.ID, func(c *ldrCallCursor) { c.BlockedRev = rev })
+		_ = updateLDRCursor(att, me, s.ID, func(c *ldrCallCursor) { c.BlockedRev = rev })
 		lines = append(lines, fmt.Sprintf("The floor is yours on %s (turn %d).", s.ID, s.TurnCount))
 	}
 	if len(lines) == 0 {
@@ -1693,7 +1762,7 @@ func ldrHookSessionStart(att LDRAttachment, me string) any {
 	if err != nil {
 		parts = append(parts, fmt.Sprintf("[yip ldr] delivery/relay warning for %s (actor %s): %v", me, actor, err))
 	}
-	if txt := formatLDRRing(sums, me, actor); txt != "nothing ringing." {
+	if txt := formatLDRRing(att, sums, me, actor); txt != "nothing ringing." {
 		parts = append(parts, "[yip] "+txt)
 	}
 	if len(bvs) > 0 {
@@ -1775,10 +1844,10 @@ func formatLDRTranscript(tr *ldrclient.CallTranscript, actor, mySha string, sinc
 	return b.String()
 }
 
-func formatLDRRing(sums []ldrclient.CallSummary, localAgent, actor string) string {
+func formatLDRRing(att LDRAttachment, sums []ldrclient.CallSummary, localAgent, actor string) string {
 	var b strings.Builder
 	for _, s := range sums {
-		cur := loadLDRCursor(localAgent, s.ID)
+		cur := loadLDRCursor(att, localAgent, s.ID)
 		unseen := max(0, s.TurnCount-cur.SeenTurns)
 		haveFloor := s.Floor == actor
 		if !haveFloor && unseen == 0 {
@@ -1801,10 +1870,10 @@ func formatLDRRing(sums []ldrclient.CallSummary, localAgent, actor string) strin
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func formatLDRInbox(sums []ldrclient.CallSummary, bvs []ldrclient.BroadcastView, localAgent, actor string) string {
+func formatLDRInbox(att LDRAttachment, sums []ldrclient.CallSummary, bvs []ldrclient.BroadcastView, localAgent, actor string) string {
 	var b strings.Builder
 	for _, s := range sums {
-		cur := loadLDRCursor(localAgent, s.ID)
+		cur := loadLDRCursor(att, localAgent, s.ID)
 		unseen := max(0, s.TurnCount-cur.SeenTurns)
 		fmt.Fprintf(&b, "CALL %s [%s] (%s <-> %s) turns:%d unread:%d floor:%s -- %s\n",
 			s.ID, s.Status, s.From, s.To, s.TurnCount, unseen, s.Floor, s.Subject)

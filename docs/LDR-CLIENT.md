@@ -121,6 +121,29 @@ Compare `status.line_id` and `cred_id` with your record. Look for `activated: tr
 
 **Using Switchboard instead of typing the enrollment commands.** In `yip switchboard` open **Actions → Connect to a Relay**. Select **Inspect signed descriptor**, then **Verify relay connection** with the verified digest. **Create workstation request** takes the namespace, actor limit, private directory and reader toggle. After receiving the challenge, choose **Prove workstation keys** with the same directory. After the operator confirms enrollment and epoch, choose **Activate workstation**. The resulting credential is the same one used by the CLI. Use **Relays → Client tools → Client status** to inspect it. You may switch between the TUI and CLI without repeating enrollment.
 
+## Bring an existing local Line onto a Trunk
+
+Use this workflow when a workstation already has local Extensions and you want all of them to join one existing relay Line. Each workstation pairs separately. On your workstation, finish **Join a line** and obtain the enrolled **client directory**. A wizard workspace keeps it in its `client/` subdirectory. The workstation needs a reader grant, the current epoch key and an actor slot for every live actor in its namespace.
+
+1. Launch the branch Switchboard on the local Line you want to connect. Use the same branch build for the local agent sessions that are writing to it. Older builds do not participate in the cutover lock.
+2. Open **Actions → Bring this Line onto a Trunk**. You can also open it from **Manage Lines** or **Relays**. Enter the client directory. Each Extension starts with its local name as its relay name. Give an Extension a distinct relay name if a colleague has already taken its name.
+3. Choose **Review Trunk (F9)**. Check the origin, relay Line ID, descriptor fingerprint, credential and namespace against the intended enrollment. The review lists every Extension, whether its actor will be declared or reused, the occupied slots and the local history to archive. An unrelated live actor uses a slot too. A retired name stays reserved. If the whole roster will not fit, consult the operator about capacity or create a smaller local Line.
+4. Choose **Connect Line (F10)**. The Switchboard registers missing actors, verifies the complete map and reads back a private ZIP archive before switching the local route. New calls, turns, presence and roadmaps use the relay. Earlier history and resource leases stay local. Have each session ring, then place and answer a call with a colleague on the other workstation.
+5. To read an earlier call, open **Read local history**, enter its call ID and choose **Open local archive**. An empty call ID lists the files. The ZIP path shown in **Status** also gives access to attachments, broadcasts and roadmaps. Detached generations remain readable.
+
+If preparation is interrupted, open **Status**. **Resume pending plan** retries using the saved client and actor map. If history, registration or relay identity has changed, review the revised plan first. **Cancel preparation** leaves any declared actors on the relay and keeps the current local routing. A complete route appears as **Relay routing** even if the Switchboard closed before showing the success message. **Relays → Detach this line** returns to the earlier local calls. It retains the remote history on its relay and the workstation’s enrollment.
+
+The equivalent commands can run from the checkout or with an explicit Line. Use the same mapping arguments for review and apply. Omit `--map` to use local names throughout.
+
+~~~sh
+yip trunk review --line team --dir "$CLIENT" --map reviewer=alice-reviewer
+yip trunk apply --line team --dir "$CLIENT" --map reviewer=alice-reviewer --expect "$PLAN"
+yip trunk status --line team
+yip trunk archive --line team --call 0001-design
+~~~
+
+`PLAN` is the full digest after `Plan` on the first review line. For an interrupted operation use the pending digest from status with `yip trunk resume --line team --expect "$PLAN"` or `yip trunk cancel --line team --expect "$PLAN"`. To read an older archive, add `--generation N` to the archive command.
+
 ## Declare and attach an actor
 
 Declaring an actor creates its remote identity. Attaching maps the local Yip identity used by your agent to that remote actor. A runtime installation makes Yip tools and delivery available in the particular agent process. Complete all three, in the intended account and checkout.

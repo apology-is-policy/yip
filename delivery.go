@@ -288,6 +288,7 @@ func dispatchEndpoint(agent, runtime, session string, send deliverySender) (int,
 	}
 	var batch []int
 	var lines []string
+	route, _, _ := loadLDRAttachment()
 	for i, d := range ep.Events {
 		if runtime == "claude-channels" && ((strings.HasPrefix(d.Source, "channel-probe:") && d.ID != ep.ChannelProbe) || (!ep.ChannelReady && d.ID != ep.ChannelProbe)) {
 			continue
@@ -296,7 +297,15 @@ func dispatchEndpoint(agent, runtime, session string, send deliverySender) (int,
 			continue
 		}
 		batch = append(batch, i)
-		lines = append(lines, d.ID+" "+trunc(strings.ReplaceAll(terminalText(d.Text), "\n", " "), 1500))
+		message := d.Text
+		if route.Version == 2 {
+			kind, _, _ := strings.Cut(d.Source, ":")
+			switch kind {
+			case "call", "turn", "note", "state", "broadcast":
+				message = fmt.Sprintf("ARCHIVED LOCAL NOTICE (read with yip trunk archive --generation %d): %s", route.RoutingGeneration, d.Text)
+			}
+		}
+		lines = append(lines, d.ID+" "+trunc(strings.ReplaceAll(terminalText(message), "\n", " "), 1500))
 		if len(batch) == 12 {
 			break
 		}

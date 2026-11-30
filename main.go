@@ -240,6 +240,16 @@ func main() {
 			}
 		}
 	}
+	if cmd == "trunk" {
+		check(trunkCLI(args, os.Stdout))
+		return
+	}
+	switch cmd {
+	case "bye", "note", "ratify", "dispute", "measure", "settled", "roadmap", "broadcast":
+		release, err := trunkWriterGuard()
+		check(err)
+		defer release()
+	}
 	if cmd == "ext" {
 		check(extensionSettings(args, as, os.Stdout))
 		return

@@ -190,6 +190,12 @@ func withContext(result any, event, line string) any {
 // changed. NotifiedAt is what keeps it from repeating itself: one notice per
 // new turn, not one per tool call until the agent reads.
 func hookPostToolUse(me string, in hookInput) any {
+	// The local branch can persist a broadcast notification receipt.
+	release, err := trunkWriterGuard()
+	if err != nil {
+		return nil
+	}
+	defer release()
 	if att, ok, err := loadLDRAttachment(); err != nil {
 		return nil
 	} else if ok {
