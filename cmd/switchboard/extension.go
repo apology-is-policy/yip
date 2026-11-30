@@ -104,7 +104,11 @@ func agentArguments(v []string) ([]string, string, error) {
 		if v[C.EXT_WORKSPACE] != "This folder" && strings.TrimSpace(v[C.EXT_FOLDER]) == "" {
 			return nil, "", fmt.Errorf("enter the workspace path")
 		}
-		return []string{"pbx", "ext", "setup", name, agent, "--provider", provider}, "", nil
+		args := []string{"pbx", "ext", "setup", name, agent, "--provider", provider}
+		if v[C.EXT_INSTRUCTIONS] == "Use launcher only" {
+			args = append(args, "--launch-only")
+		}
+		return args, "", nil
 	}
 	runtime := v[C.EXT_ASSISTANT]
 	switch runtime {
@@ -290,8 +294,13 @@ func runExtension(ctx context.Context, yip, dir string, args, values []string, t
 func parseReviewedPlan(msg, command string) (string, string, error) {
 	header, body, ok := strings.Cut(msg, "\n")
 	id, prefix := strings.CutPrefix(header, "Plan ")
-	decoded, err := hex.DecodeString(id)
-	if !ok || !prefix || err != nil || len(decoded) != 32 {
+	parts := strings.Split(id, ".")
+	valid := len(parts) == 1 || len(parts) == 2
+	for _, part := range parts {
+		decoded, err := hex.DecodeString(part)
+		valid = valid && err == nil && len(decoded) == 32
+	}
+	if !ok || !prefix || !valid {
 		return "", "", fmt.Errorf("this Yip binary did not return a reviewable plan")
 	}
 	if command != "" {

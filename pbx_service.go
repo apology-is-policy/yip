@@ -300,6 +300,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Op == "check" {
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
+			resp.Workspace, resp.Provider = b.Workspace, b.Provider
 		} else {
 			resp.Message, err = pbxOperation(ctx, dir, line, req, &resp)
 		}

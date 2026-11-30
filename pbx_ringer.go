@@ -53,6 +53,7 @@ func (s pbxSession) pending() (map[string]string, error) {
 
 func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Reader, out io.Writer) error {
 	args, path := takeFlag(args, "--session", os.Getenv("YIP_PBX_SESSION"))
+	args, workspace := takeFlag(args, "--workspace", "")
 	s, err := readPBXSession(path)
 	if err != nil {
 		return err
@@ -70,8 +71,14 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	if _, err = pbxStart(ctx, home, "extension-calls", "extension-delivery"); err != nil {
 		return err
 	}
-	if _, err = s.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
+	checked, err := s.rpc(ctx, pbxRequest{Op: "check"})
+	if err != nil {
 		return err
+	}
+	if workspace != "" {
+		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
+			return err
+		}
 	}
 
 	// This command is a dedicated provider subprocess. Keep the existing
