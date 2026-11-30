@@ -16,6 +16,8 @@ import (
 )
 
 type switchboardSnapshot struct {
+	Bays                                                                       []string         `json:",omitempty"`
+	BayInks                                                                    string           `json:",omitempty"`
 	PBXMembers                                                                 []pbxBoardMember `json:",omitempty"`
 	ClientDir                                                                  string
 	Lines, PBXLines, RelayLines, RelayLabels, Extensions, LaunchableExtensions []string
@@ -52,7 +54,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		var req struct {
 			Selected string
 			ldrclient.ObservationViews
-			Health       bool
+			Health, Bays bool
 			RoadmapWidth int
 		}
 		if err := requests.Decode(&raw); err != nil {
@@ -72,6 +74,9 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		if pbxName != "" {
 			snap := pbxReader.read(ctx, pbxName, selected, req.ObservationViews, req.RoadmapWidth)
 			boardLineChoices(&snap)
+			if req.Bays {
+				fillBoardBays(ctx, &snap)
+			}
 			if err := responses.Encode(snap); err != nil {
 				return err
 			}
@@ -101,6 +106,9 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		}
 		snap.ClientDir = att.ClientDir
 		snap.Extensions = LineNames()
+		if req.Bays {
+			fillBoardBays(ctx, &snap)
+		}
 		boardLineChoices(&snap)
 
 		if req.Health {

@@ -293,6 +293,7 @@ enum View {
     WorkspaceSettings,
     Trunk,
     WorkstationPBX,
+    WorkstationBays,
     ViewCount
 };
 struct WindowSpec {
@@ -387,7 +388,11 @@ const WindowSpec windows[] = {
      "Create an offline Line to host calls here. To use a team relay, pair this workstation first, then choose Connect enrolled workstation. Enter a new PBX Line name and the private member directory. "
      "Add each Extension to that Line. Its Ringer shares the workstation subscription. Disconnect Trunk pauses relay access. Reconnect with the same name and member directory to resume. "
      "Launch an assistant with that file from a checkout without existing Yip hooks. The board hands this terminal to the assistant; use a second terminal for the other Extension. "
-     "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."}};
+     "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."},
+    {"Workstation Bays", 100, 38,
+     "A Bay is an exclusive resource on this workstation. All local PBX Extensions share its queue across Lines. "
+     "Ask your Extension to hold the Bay before a build. A queue offer reserves a place; hold confirms the lease. "
+     "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0, footer_rows = 1;
@@ -398,7 +403,7 @@ WindowState desk[ViewCount];
 int submitted = -1, last_action = -1, roadmap_width = 65;
 View result_owner = Configuration, help_topic = Topology;
 bool busy = false, cancel_requested = false;
-std::string extra_text[4], extra_inks[4];
+std::string extra_text[5], extra_inks[5];
 void present(View v) {
     desk[v].open = true;
     desk[v].focus = true;
@@ -1044,7 +1049,7 @@ void config_form(View v, DialogFooter &footer) {
             int kind = NAME_NONE;
             if (v == CreateLine && field.label == "Line name")
                 kind = action.label == "Project Line" ? NAME_PROJECT_LINE : NAME_PBX;
-            if (v == WorkstationPBX && (field.label == "PBX Line" || field.label == "Extension name"))
+            if ((v == WorkstationBays && field.label == "Bay name") || (v == WorkstationPBX && (field.label == "PBX Line" || field.label == "Extension name")))
                 kind = NAME_PBX;
             field_warning(field, kind, gap);
             if (kind != NAME_NONE && !field.warning.empty() && !invalid_name) invalid_name = &field;
@@ -1149,6 +1154,13 @@ void guide_section(const char *title, const char *body) {
     ImGui::TextWrapped("%s", body);
 }
 void pane_body(View v, DialogFooter &footer) {
+    if (v == WorkstationBays) {
+        if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
+        else status_lines(extra_text[4], extra_inks[4], true);
+        divider();
+        if (ImGui::CollapsingHeader("Manage Bays")) config_form(v, footer);
+        return;
+    }
     if (v == Help) {
         ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
         divider();
@@ -1430,7 +1442,7 @@ extern "C" void board_toggle_view(int i) {
 }
 extern "C" int board_views() {
     return (desk[Broadcasts].open ? 1 : 0) | (desk[Roadmaps].open ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
-           (std::min(256, roadmap_width) << 8);
+           (desk[WorkstationBays].open ? 8 : 0) | (std::min(256, roadmap_width) << 8);
 }
 extern "C" void board_help() {
     auto *window = ImGui::GetCurrentContext()->NavWindow;
@@ -1626,6 +1638,8 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
                                         (std::string("F") + std::to_string(i + 3)).c_str(), desk[i].open))
                         board_toggle_view(i);
             }
+            if (live && ImGui::MenuItem("Workstation Bays", nullptr, desk[WorkstationBays].open))
+                board_toggle_view(WorkstationBays);
             reset_layout |= ImGui::MenuItem("Reset layout");
             ImGui::EndMenu();
         }

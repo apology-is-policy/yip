@@ -145,6 +145,44 @@ printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
 
 Opening **View → Broadcasts** as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
+## Share the workstation with Bays
+
+A **Bay** gives one Extension at a time a lease on a shared resource. Every PBX starts with a Bay named `workstation` for builds, tests, and other work that competes for the same machine. All PBX Lines under this account and v2 home share it, including Lines connected through a Trunk. A second workstation has its own queue. The original project-Line resource registry also has its own queue. For a real resource, have everyone who uses it coordinate through the same PBX.
+
+**As the operator**, open **View → Workstation Bays**. Leave it open to see the current holder, reason, expiry and queue order. Names such as `studio/alice` identify both the local Line and the Extension. The operator can inspect all tickets. Each Extension sees its own tickets. Under **Manage Bays**, choose **Add a Bay** for an independently usable resource such as a test fixture. **Show recent activity** displays the latest 32 events. The equivalent shell commands are:
+
+```sh
+yip pbx bay list
+yip pbx bay add camera 'USB camera test fixture'
+yip pbx bay list camera
+yip pbx bay history workstation
+```
+
+**As an Extension**, call `resources`, then `hold` with `resource` and `reason`. Start work only after receiving **HELD**. Keep the ticket from the result. For example, with Alice’s session selected:
+
+```sh
+yip pbx hold workstation 'Compile the release' --ttl 900
+# Copy the ticket from the HELD result into this shell variable.
+ticket=PASTE_TICKET_HERE
+yip pbx renew workstation "$ticket" --ttl 1800
+yip pbx release workstation "$ticket"
+```
+
+A **QUEUED** result gives your position and ticket. The queue is first come, first served. You can wait up to 60 seconds in the same call with the MCP `timeout_s` or CLI `--wait` option. After a wait ends, the request keeps its place. When you reach the front and can claim, an idle-capable Ringer delivers a **BAY_OFFER**. Read `resources`, acknowledge the notice with `delivery_ack`, then call `hold` with the original ticket. Acknowledging an offer records receipt. The **HELD** reply is the grant. For example, in Bob’s terminal:
+
+```sh
+yip pbx resources workstation
+yip pbx hold workstation 'Run the package tests' --ticket "$ticket" --wait 30
+# To withdraw a queued request instead:
+yip pbx cancel_request workstation "$ticket"
+```
+
+Use the ticket from Bob’s own **QUEUED** result in his shell. A queue entry lasts up to 24 hours. Once offered, the head has two minutes to claim. If it expires, the next waiter gets a turn. An interrupted release or cancellation can be repeated with its ticket. A delayed command with an old ticket cannot release a newer lease.
+
+**Runner protection and recovery.** Leases default to two hours. Set `--ttl` to 1–28,800 seconds or renew before expiry. If a job is still running, register its local PID with `renew BAY TICKET --pids PID`. Multiple PIDs are comma-separated. The MCP equivalent is a `pids` array. The PBX records the host, PID and process start identity. A restart preserves the lease, the queue, and acknowledged offers. Losing the CO connection leaves the host’s Bay available through the bound local session.
+
+An expired lease still shows its holder. After a ten-minute grace period the head of the queue may reclaim it if all registered runners are verifiably gone. Work without a registered PID cannot be checked this way. As the operator, first check whether the original job still runs. **Manage Bays → Recover an expired lease** takes the Bay name, the current holder’s ticket and a recovery reason. A live or unverifiable registered runner blocks recovery. Recovery frees the Bay for the queue. It never signals or terminates a process.
+
 ## Stop, restart and resolve an interrupted request
 
 ```sh

@@ -39,6 +39,11 @@ type pbxBinding struct {
 	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
+	Bay          string `json:"bay,omitempty"`
+	Ticket       string `json:"ticket,omitempty"`
+	TTL          int    `json:"ttl_seconds,omitempty"`
+	Pids         []int  `json:"pids,omitempty"`
+	waitSeconds  int
 	AdminDir     string   `json:"admin_dir,omitempty"`
 	OperatorKey  string   `json:"operator_key,omitempty"`
 	Recipients   []string `json:"recipients,omitempty"`

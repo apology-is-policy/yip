@@ -40,6 +40,10 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
+	Bays          bool   `json:"bays,omitempty"`
+	BayQueued     bool   `json:"bay_queued,omitempty"`
+	BayTicket     string `json:"bay_ticket,omitempty"`
+	bayChanged    bool
 	Collaboration bool                 `json:"collaboration,omitempty"`
 	Trunk         bool                 `json:"trunk,omitempty"`
 	Message       string               `json:"message,omitempty"`
@@ -55,6 +59,7 @@ type pbxReply struct {
 	Notices       []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
+	bayMu       sync.Mutex
 	ctx         context.Context
 	publishMu   sync.Mutex
 	trunkMu     sync.Mutex
@@ -169,6 +174,9 @@ func pbxServe(parent context.Context, home string) (result error) {
 	}
 	defer api.Close()
 	p := &pbxService{ctx: ctx, trunks: make(map[string]*pbxTrunk), home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32), watchSlots: make(chan struct{}, 96)}
+	if err = p.initBays(); err != nil {
+		return err
+	}
 	p.lines = make(map[string]*pbxLineLock)
 	if err = p.restoreTrunks(); err != nil {
 		cancel()
@@ -198,7 +206,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -250,6 +258,15 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(pbxReply{Message: strings.Join(names, "\n")})
+		return
+	}
+	if bayExtensionOp(req.Op) || bayAdminOp(req.Op) || req.Op == "bay_offers" || req.Op == "bay_offer_ack" {
+		resp, err := p.bayRequest(req, token, admin)
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(resp)
 		return
 	}
 	if !validComponent(req.Line) || strings.ToLower(req.Line) != req.Line {
@@ -344,6 +361,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if req.Op == "check" {
 			resp.Trunk = line.ClientDir != ""
 			resp.Collaboration = true
+			resp.Bays = true
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
 			resp.Workspace, resp.Provider = b.Workspace, b.Provider
 		} else if req.Op == "deliveries" && line.ClientDir != "" {

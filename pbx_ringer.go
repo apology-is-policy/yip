@@ -29,14 +29,26 @@ type pbxNotice struct {
 }
 
 func (n pbxNotice) text() string {
+	if n.Kind == "bay_offer" {
+		return "PBX BAY_OFFER " + n.Call + " · inspect resources and claim with hold"
+	}
 	return fmt.Sprintf("PBX %s %s (seq %d)", strings.ToUpper(n.Kind), n.Call, n.Seq)
 }
 
 func (s pbxSession) rpc(ctx context.Context, r pbxRequest) (pbxReply, error) {
 	r.Line, r.LineID, r.Ext, r.Revision = s.Line, s.LineID, s.Ext, s.Revision
+	if s.bays && r.Op == "deliveries" {
+		return s.deliveries(ctx, r)
+	}
+	if s.bays && r.Op == "delivery_ack" && strings.HasPrefix(r.NoticeID, "pbx:bay:") {
+		r.Op = "bay_offer_ack"
+	}
 	path := "/v2/extension"
 	if r.Op == "watch-deliveries" {
 		path += "/wait"
+	}
+	if path == "/v2/extension" {
+		return pbxExtensionRPC(ctx, s.Token, r)
 	}
 	return pbxRPC(ctx, path, s.Token, &r)
 }
@@ -81,6 +93,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	}
 	s.trunk = checked.Trunk
 	s.collaboration = checked.Collaboration
+	s.bays = checked.Bays
 	if workspace != "" {
 		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
 			return err
@@ -232,7 +245,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	return syscall.Exec(executable, argv, os.Environ())
 }
 
-func pbxTools(channels, collaboration bool) []toolDef {
+func pbxTools(channels, collaboration, bays bool) []toolDef {
 	request := str("Optional stable 32-character lowercase hexadecimal request ID. Reuse for an interrupted write.")
 	defs := []toolDef{
 		{Name: "ring", Description: "Show calls awaiting this Extension.", InputSchema: obj(map[string]any{})},
@@ -242,7 +255,10 @@ func pbxTools(channels, collaboration bool) []toolDef {
 		{Name: "bye", Description: "Close your side of a call.", InputSchema: obj(map[string]any{"call": str("Call ID"), "request_id": request}, "call")},
 		{Name: "result", Description: "Look up this Extension's durable write receipt.", InputSchema: obj(map[string]any{"request_id": request}, "request_id")},
 		{Name: "deliveries", Description: "List up to 64 unacknowledged notices addressed to this Extension, oldest first.", InputSchema: obj(map[string]any{})},
-		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading its source call or broadcast.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading its source call, broadcast, or Bay status.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+	}
+	if bays {
+		defs = append(defs, pbxBayTools()...)
 	}
 	if collaboration {
 		defs = append(defs, pbxCollaborationTools(request)...)
@@ -291,6 +307,13 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		if err := pbxCollaborationArgs(&r, a); err != nil {
 			return "", err
 		}
+	case "resources", "hold", "release", "cancel_request", "queue_history", "renew":
+		if !s.pbx.bays {
+			return "", errors.New("restart the workstation PBX with a host-bays capable build")
+		}
+		if err := pbxBayToolArgs(&r, a); err != nil {
+			return "", err
+		}
 	case "ring", "deliveries", "delivery_ack", "result":
 	case "channel_ack":
 		if !s.channelMode || !s.initialized {
@@ -305,6 +328,10 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	}
 	rep, err := s.pbx.rpc(ctx, r)
 	if pbxOffline(err) {
+		if r.Op == "hold" && rep.BayTicket != "" {
+			r.Ticket = rep.BayTicket
+			r.waitSeconds = 0
+		}
 		home, e := pbxipc.Home()
 		if e != nil {
 			return "", e
@@ -325,9 +352,15 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		return "Channel probe acknowledged", acknowledgeChannel(s.me, s.channel, r.NoticeID)
 	case "deliveries":
 		if len(rep.Notices) == 0 {
+			if rep.Message != "" {
+				return terminalText(rep.Message), nil
+			}
 			return "No pending deliveries.", nil
 		}
 		var b strings.Builder
+		if rep.Message != "" {
+			fmt.Fprintln(&b, terminalText(rep.Message))
+		}
 		for _, n := range rep.Notices {
 			fmt.Fprintf(&b, "%s %s\n", n.ID, n.text())
 		}

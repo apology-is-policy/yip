@@ -52,7 +52,10 @@ func writeState(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	if err = atomicReplace(path, append(b, '\n')); err != nil {
+	return writeStateBytes(path, append(b, '\n'))
+}
+func writeStateBytes(path string, data []byte) error {
+	if err := atomicReplace(path, data); err != nil {
 		return err
 	}
 	// Persist the renamed directory entry as well as stage()'s file contents.

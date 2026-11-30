@@ -39,7 +39,7 @@ else:
     assert args[2] == '--allowedTools'
     tools = args[3].split(',')
     expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack', 'note', 'busy', 'presence',
-                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply'}
+                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history'}
     if '--dangerously-load-development-channels' in args:
         expected.add('channel_ack')
     assert set(tools) == {'mcp__yip__' + name for name in expected}
@@ -71,7 +71,7 @@ class Peer:
         assert name in reply['instructions']
         self.send('notifications/initialized', {})
         names = {t['name'] for t in self.request('tools/list', {})['tools']}
-        assert 'ring' in names and 'bind' not in names and 'hold' not in names
+        assert 'ring' in names and 'bind' not in names and 'hold' in names and 'bay_recover' not in names
         if mode == 'claude-channels':
             probe = self.notice('channel_ack')
             self.tool('channel_ack', id=probe)
@@ -278,10 +278,45 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     assert 'Received the briefing' in ' '.join(panel['Broadcasts'])
     assert not observe(cid)['Broadcasts']
 
+    assert 'FREE' in alice.tool('resources',resource='workstation')
+    bay = dict(resource='workstation',reason='Check the package')
+    held = alice.tool('hold',**bay)
+    ticket = held.split('ticket ')[1]
+    queued = bob.tool('hold',resource='workstation',reason='Second package')
+    bob_ticket = queued.split('ticket ')[1].split('.')[0]
+    assert held.startswith('HELD') and queued.startswith('QUEUED')
+    assert ticket not in bob.tool('resources',resource='workstation')
+    assert 'matching' in bob.tool('release',resource='workstation',ticket=ticket,fail=True)
+    assert 'studio/alice' in ' '.join(observe(cid,Bays=True)['Bays'])
+    assert 'Bays' not in observe(cid)
     daemon.kill()
     daemon.wait(timeout=15)
     time.sleep(2.5)  # Both attached dispatchers encounter an unavailable PBX.
     assert run('status') == 'PBX stopped'
+    assert alice.tool('hold',ticket=ticket,**bay)==held
+    alice.tool('renew',resource='workstation',ticket=ticket,ttl_s=300)
+    run('release','workstation',ticket,'--session',str(root/'alice'))
+    offer=bob.notice('PBX BAY_OFFER workstation')
+    assert offer.startswith('pbx:bay:') and offer in bob.tool('deliveries')
+    assert 'Awaiting claim' in bob.tool('resources',resource='workstation')
+    assert 'outside' in alice.tool('delivery_ack',id=offer,fail=True)
+    bob.tool('delivery_ack',id=offer)
+    assert offer not in bob.tool('deliveries')
+    grant=bob.tool('hold',resource='workstation',reason='Second package',ticket=bob_ticket)
+    bob.tool('delivery_ack',id=offer)  # safe after the offer has been claimed
+    assert grant.startswith('HELD') and grant.endswith(bob_ticket),grant
+    assert alice.tool('release',resource='workstation',ticket=ticket)=='Bay released'
+    assert 'studio/bob' in alice.tool('resources',resource='workstation')
+    bob.tool('release',resource='workstation',ticket=bob_ticket)
+    assert 'released by studio/bob' in alice.tool('queue_history',resource='workstation')
+    run('bay','add','fixture','Independent fixture')
+    other=alice.tool('hold',resource='fixture',reason='Run first').split('ticket ')[1]
+    # The pending MCP call yields the PBX so another local process can release.
+    threading.Timer(.5,lambda:run('release','fixture',other,'--session',str(root/'alice'))).start()
+    waited=bob.tool('hold',resource='fixture',reason='Run second',timeout_s=8)
+    assert waited.startswith('HELD'),waited
+    bob.tool('release',resource='fixture',ticket=waited.split('ticket ')[1])
+
     assert noted == alice.tool('note', **note)
     assert run(*send, body='Choose the blue sample') == created
     assert opened == alice.tool('call', **args)
@@ -314,4 +349,4 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     plain = Peer(stack, 'alice', 'claude', root, env)
     assert 'Amber glass received' in plain.tool('read', call=cid)
     assert not (root/'legacy').exists() and not (root/'old-line').exists()
-    print('PASS: Codex queue and Claude Channels, notes, presence, roadmaps, addressed broadcasts, idle wake, restart, retry and state isolation.')
+    print('PASS: Codex queue and Claude Channels, notes, presence, roadmaps, addressed broadcasts, host Bay queue and handoff, idle wake, restart, retry and state isolation.')
