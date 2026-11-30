@@ -384,7 +384,8 @@ const WindowSpec windows[] = {
      "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
      "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."},
     {"Workstation PBX", 88, 32,
-     "An offline Line lives on this workstation. Create the Line, add each Extension, and bind each one to its own private session file outside the checkout. "
+     "Create an offline Line to host calls here. To use a team relay, pair this workstation first, then choose Connect enrolled workstation. Enter a new PBX Line name and the private member directory. "
+     "Add each Extension to that Line. Its Ringer shares the workstation subscription. Disconnect Trunk pauses relay access. Reconnect with the same name and member directory to resume. "
      "Launch an assistant with that file from a checkout without existing Yip hooks. The board hands this terminal to the assistant; use a second terminal for the other Extension. "
      "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."}};
 struct WindowState {
@@ -933,6 +934,10 @@ void config_form(View v, DialogFooter &footer) {
             ImGui::TextWrapped("Apply hands this terminal to the assistant. Choose a checkout without existing Yip hooks. Open another board for the second Extension.");
             if (action.label == "Launch Claude with Channels")
                 ImGui::TextWrapped("Enables the Yip development channel for idle wakeups.");
+        } else if (action.label == "Connect enrolled workstation") {
+            ImGui::TextWrapped("Choose the client directory created by Join a line and a local name for this Trunk. After connecting, F8 sets up an Extension.");
+        } else if (action.label == "Disconnect Trunk") {
+            ImGui::TextWrapped("Pause this workstation's connection. Reconnect with the same name and member directory to resume.");
         } else if (action.label == "Bind Extension") {
             ImGui::TextWrapped("Choose a private file outside the checkout. A new file replaces the previous session for this Extension.");
         } else ImGui::TextWrapped("Create a Line, add an Extension, then bind it before launching.");

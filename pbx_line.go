@@ -23,6 +23,8 @@ import (
 // The registry is published only after verified enrollment and epoch activation.
 // The signed log is authoritative for actors and conversations.
 type pbxLine struct {
+	ClientDir  string                `json:"client_dir,omitempty"`
+	Paused     bool                  `json:"paused,omitempty"`
 	Name       string                `json:"name"`
 	ID         string                `json:"line_id"`
 	Descriptor string                `json:"descriptor_digest"`
@@ -37,6 +39,7 @@ type pbxBinding struct {
 	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
+	ClientDir string `json:"client_dir,omitempty"`
 	Op        string `json:"op"`
 	Line      string `json:"line,omitempty"`
 	LineID    string `json:"line_id,omitempty"`
@@ -144,16 +147,39 @@ func (p *pbxService) createLine(ctx context.Context, name, dir string) (string, 
 	return fmt.Sprintf("Local Line %s ready · %s", name, line.ID), nil
 }
 
-func openPBXClient(ctx context.Context, dir string, line pbxLine) (*ldrclient.Client, *ldrrelay.SessionClient, error) {
-	cl, err := ldrclient.OpenClient(pbxMember(dir))
+// A persisted Trunk always names one specific signed descriptor and credential.
+func openPBXReplica(ctx context.Context, dir string, line pbxLine, open func(context.Context, string) (*ldrclient.Client, error)) (*ldrclient.Client, error) {
+	if line.Paused {
+		return nil, errors.New("Trunk disconnected")
+	}
+	path := pbxMember(dir)
+	if line.ClientDir != "" {
+		path = line.ClientDir
+		if err := checkTrunkPath(path); err != nil {
+			return nil, err
+		}
+	}
+	cl, err := open(ctx, path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	desc, digest, _, _ := cl.Descriptor()
 	st := cl.Status()
-	if desc.RelayOrigin.SessionBinding != ldrcrypto.SessionBindingLocalPBX || hex.EncodeToString(digest[:]) != line.Descriptor || st.LineID != line.ID || st.CredID != line.Credential {
+	carrier := desc.RelayOrigin.SessionBinding
+	validCarrier := carrier == ldrcrypto.SessionBindingLocalPBX
+	if line.ClientDir != "" {
+		validCarrier = pbxRemoteCarrier(carrier) && st.DirKind == ldrclient.DirKindMember
+	}
+	if !validCarrier || hex.EncodeToString(digest[:]) != line.Descriptor || st.LineID != line.ID || st.CredID != line.Credential {
 		cl.Close()
-		return nil, nil, errors.New("PBX client and Line registry disagree")
+		return nil, errors.New("PBX client and Line registry disagree")
+	}
+	return cl, nil
+}
+func openPBXClient(ctx context.Context, dir string, line pbxLine) (*ldrclient.Client, *ldrrelay.SessionClient, error) {
+	cl, err := openPBXReplica(ctx, dir, line, ldrclient.OpenClientWait)
+	if err != nil {
+		return nil, nil, err
 	}
 	s, err := cl.Dial(ctx, ldrcrypto.PrincipalCredential)
 	if err != nil {
@@ -242,14 +268,7 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 			}
 			return "Read receipt recorded", cl.AckActorNotice(r.Ext, id)
 		}
-		for _, n := range cl.DeliverableNotices() {
-			if n.Actor == r.Ext {
-				reply.Notices = append(reply.Notices, pbxNotice{ID: prefix + n.ID, Kind: n.Kind, Call: n.Target, Seq: n.Seq})
-				if len(reply.Notices) == pbxNoticeBatch {
-					break
-				}
-			}
-		}
+		reply.Notices = pbxActorNotices(cl, line.ID, r.Ext)
 		return "", nil
 	case "ring":
 		calls, err := cl.ListCallSummaries(ctx, s, r.Ext, false)
@@ -319,6 +338,19 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 	}
 }
 
+func pbxActorNotices(cl *ldrclient.Client, lineID, ext string) []pbxNotice {
+	var notices []pbxNotice
+	for _, n := range cl.DeliverableNotices() {
+		if n.Actor == ext {
+			notices = append(notices, pbxNotice{ID: "pbx:" + lineID + ":" + n.ID, Kind: n.Kind, Call: n.Target, Seq: n.Seq})
+			if len(notices) == pbxNoticeBatch {
+				break
+			}
+		}
+	}
+	return notices
+}
+
 func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client) (pbxWriteReceipt, ldrclient.OutboxEntry, error) {
 	var receipt pbxWriteReceipt
 	var entry ldrclient.OutboxEntry
@@ -357,7 +389,9 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 		if !exists {
 			receipt.Digest = digest
 			if r.Op == "call" {
-				if _, ok := line.Extensions[r.Peer]; !ok {
+				peer := cl.State().Line.Actors[r.Peer]
+				_, local := line.Extensions[r.Peer]
+				if peer == nil || !peer.Live || (line.ClientDir == "" && !local) {
 					return receipt, entry, errors.New("unknown peer Extension")
 				}
 				receipt.Call = cl.NextCallID(r.Subject)

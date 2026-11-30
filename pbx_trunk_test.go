@@ -1,0 +1,330 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/apology-is-policy/yip/ldrclient"
+	"github.com/apology-is-policy/yip/ldrcrypto"
+)
+
+type withoutWaitCapability struct{ http.ResponseWriter }
+
+func (w withoutWaitCapability) WriteHeader(code int) {
+	w.Header().Del("Yip-Wait-Line")
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Exercise the same two PBX bindings and private socket used by provider MCPs.
+// Count at the CO so accidentally dialing a session per poll is observable.
+func TestPBXSharedTrunk(t *testing.T) {
+	var offline, legacy atomic.Bool
+	var waits, parked, maxParked, traffic atomic.Int64
+	fx := newLDRBridgeFixtureWithHandler(t, 32, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			traffic.Add(1)
+			if offline.Load() {
+				http.Error(w, "relay stopped", http.StatusServiceUnavailable)
+				return
+			}
+			if legacy.Load() {
+				w = withoutWaitCapability{w}
+			}
+			if strings.HasSuffix(r.URL.Path, "/wait") {
+				waits.Add(1)
+				n := parked.Add(1)
+				for v := maxParked.Load(); v < n && !maxParked.CompareAndSwap(v, n); v = maxParked.Load() {
+				}
+				defer parked.Add(-1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	root, err := os.MkdirTemp("/tmp", "yip-trunk-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	t.Setenv("YIP_V2_HOME", filepath.Join(root, "v2"))
+	member := filepath.Join(root, "member")
+	remote := filepath.Join(root, "remote")
+	ck, _ := ldrclient.GenerateCredentialKeys(ldrcrypto.AlgEd25519)
+	rk, _ := ldrclient.GenerateCredentialKeys(ldrcrypto.AlgEd25519)
+	g, id, dig := fx.enroll(t, "desk", ck, 4, 65)
+	rg, rid, rdig := fx.enroll(t, "other", rk, 2, 66)
+	fx.activateEpoch(t, "readers")
+	fx.setupWorkstation(t, member, ck, g, id, dig)
+	fx.setupWorkstation(t, remote, rk, rg, rid, rdig, "colleague")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	var proc *exec.Cmd
+	start := func() {
+		proc = exec.Command(os.Args[0], "-test.run=^TestPBXDaemonProcess$")
+		proc.Env = append(os.Environ(), "YIP_TEST_PBX_DAEMON=1")
+		proc.Stderr = os.Stderr
+		if err := proc.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "PBX socket", func() bool { h, err := pbxProbe(ctx); return err == nil && h.PID == proc.Process.Pid })
+	}
+	stop := func() {
+		if proc != nil {
+			proc.Process.Kill()
+			proc.Wait()
+			proc = nil
+		}
+	}
+	defer stop()
+	start()
+	cli := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := pbxCLI(args, strings.NewReader("hello from the PBX"), &out, io.Discard)
+		return out.String(), err
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := cli(args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	connect := []string{"line", "connect", "team", "--client-dir", member}
+	run(connect...)
+	run(connect...)
+	if _, err := cli("line", "connect", "alias", "--client-dir", member); err == nil {
+		t.Fatal("duplicate route accepted")
+	}
+	if _, err := cli("line", "create", "team"); err == nil {
+		t.Fatal("connected Line reported as offline-authority Line")
+	}
+	bind := func(ext string) pbxSession {
+		t.Helper()
+		run("ext", "add", "team", ext)
+		f := filepath.Join(root, ext+".json")
+		run("ext", "bind", "team", ext, "--out", f)
+		s, err := readPBXSession(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	alice, bob := bind("alice"), bind("bob")
+	notices := func(s pbxSession) []pbxNotice {
+		t.Helper()
+		rep, err := s.rpc(ctx, pbxRequest{Op: "deliveries"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.Notices
+	}
+	waitFor(t, "one parked upstream wait", func() bool { return parked.Load() == 1 })
+	token, err := pbxAdminKey(os.Getenv("YIP_V2_HOME"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardReq := pbxRequest{Op: "observe", Line: "team"}
+	board, err := pbxRPC(ctx, "/v2/admin", token, &boardReq)
+	if err != nil || board.Board == nil || !strings.Contains(strings.Join(board.Board.Topology, " "), "colleague") {
+		t.Fatalf("Trunk topology: %v", err)
+	}
+	boardReq.Expect = board.Tag
+	before := traffic.Load()
+	for i := 0; i < 6; i++ {
+		if len(notices(alice))+len(notices(bob)) != 0 {
+			t.Fatal("unexpected call notices")
+		}
+	}
+	board, err = pbxRPC(ctx, "/v2/admin", token, &boardReq)
+	if err != nil || board.Board != nil || board.Tag != boardReq.Expect {
+		t.Fatal("unchanged board did not reuse its snapshot", err)
+	}
+	if got := traffic.Load() - before; got != 0 {
+		t.Fatalf("idle extensions produced %d CO requests", got)
+	}
+
+	rc, err := ldrclient.OpenClient(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	rs, err := rc.Dial(ctx, ldrcrypto.PrincipalCredential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	if err = rc.PrepareForMutation(ctx, rs, ldrcrypto.PrincipalCredential); err != nil {
+		t.Fatal(err)
+	}
+	localWait, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	aliceWake, bobWake := make(chan struct{}, 1), make(chan struct{}, 1)
+	listen := func(s pbxSession, ch chan struct{}) {
+		go s.watchDeliveries(localWait, ch)
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Ringer subscription failed")
+		}
+	}
+	listen(alice, aliceWake)
+	listen(bob, bobWake)
+	call := rc.NextCallID("shared subscription")
+	op, err := rc.ComposeCallOpen("dial", "colleague", "alice", call, "shared subscription", "hello alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rc.Send(ctx, rs, op); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-aliceWake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("addressed Ringer failed to wake")
+	}
+	select {
+	case <-bobWake:
+		t.Fatal("another Extension woke on Alice's call")
+	default:
+	}
+	cancelWait()
+	var first []pbxNotice
+	waitFor(t, "addressed notice", func() bool { first = notices(alice); return len(first) > 0 })
+	if first[0].Call != call || len(notices(bob)) != 0 {
+		t.Fatal("misrouted notice")
+	}
+	if _, err = bob.rpc(ctx, pbxRequest{Op: "delivery_ack", NoticeID: first[0].ID}); err == nil {
+		t.Fatal("wrong Extension acknowledged")
+	}
+	if msg := run("say", call, "--session", filepath.Join(root, "alice.json")); !strings.Contains(msg, "Committed") {
+		t.Fatal(msg)
+	}
+	if msg := run("call", "colleague", "return call", "--session", filepath.Join(root, "bob.json")); !strings.Contains(msg, "Committed") {
+		t.Fatal(msg)
+	}
+	stop()
+	offline.Store(true)
+	start()
+	waitFor(t, "reported relay outage", func() bool { return strings.Contains(run("line", "info", "team"), "reconnecting") })
+	if _, err := alice.rpc(ctx, pbxRequest{Op: "deliveries"}); err == nil {
+		t.Fatal("released cached notices during outage")
+	}
+	run("line", "create", "solo")
+	offline.Store(false)
+	waitFor(t, "restored Trunk", func() bool { return strings.Contains(run("line", "info", "team"), "connected · shared wait") })
+	if got := notices(alice); len(got) == 0 || got[0].ID != first[0].ID {
+		t.Fatal("unacknowledged notice lost on restart")
+	}
+	if _, err = alice.rpc(ctx, pbxRequest{Op: "delivery_ack", NoticeID: first[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range notices(alice) {
+		if n.ID == first[0].ID {
+			t.Fatal("acknowledgement not visible")
+		}
+	}
+	run("line", "disconnect", "team")
+	waitFor(t, "CO wait released", func() bool { return parked.Load() == 0 })
+	stop()
+	start()
+	if !strings.Contains(run("line", "info", "team"), "disconnected") {
+		t.Fatal("disconnect lost on restart")
+	}
+	if _, err = alice.rpc(ctx, pbxRequest{Op: "deliveries"}); err == nil {
+		t.Fatal("served disconnected notices")
+	}
+	run(connect...)
+	waitFor(t, "one restored wait", func() bool { return parked.Load() == 1 })
+	if maxParked.Load() != 1 || waits.Load() < 2 {
+		t.Fatalf("CO wait concurrency %d, requests %d", maxParked.Load(), waits.Load())
+	}
+	run("line", "disconnect", "team")
+	legacy.Store(true)
+	run(connect...)
+	waitFor(t, "older CO fallback", func() bool { return strings.Contains(run("line", "info", "team"), "connected · polling") })
+	prev := waits.Load()
+	if err := rc.PrepareForMutation(ctx, rs, ldrcrypto.PrincipalCredential); err != nil {
+		t.Fatal(err)
+	}
+	legacyCall := rc.NextCallID("older relay")
+	op, err = rc.ComposeCallOpen("legacy", "colleague", "bob", legacyCall, "older relay", "hello bob", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rc.Send(ctx, rs, op); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "shared fallback delivery", func() bool {
+		for _, n := range notices(bob) {
+			if n.Call == legacyCall {
+				return true
+			}
+		}
+		return false
+	})
+	if waits.Load() != prev {
+		t.Fatal("sent unsupported wait to legacy CO")
+	}
+
+	// A watcher or a Ringer poll must not reset an unrelated sender's resolution pass.
+	cl, err := ldrclient.OpenClientWait(ctx, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := cl.NextCallID("pending send")
+	_, err = cl.ComposeCallOpen("held-for-send", "alice", "colleague", pending, "pending send", "staged only", "", "")
+	cl.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = notices(alice)
+	run(connect...)
+	obs, err := ldrclient.OpenObserver(ctx, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer obs.Close()
+	if obs.Status().MustResolve {
+		t.Fatal("observation restarted pending outbox recovery")
+	}
+
+}
+
+// Continue from the real pairing wizard's activated WebSocket member directory.
+func checkPairedPBXTrunk(t *testing.T, member string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	p := &pbxService{ctx: ctx, home: t.TempDir(), trunks: map[string]*pbxTrunk{}}
+	defer func() { cancel(); p.waitTrunks() }()
+	dir := filepath.Join(p.home, "lines", "tunneled")
+	_, err := p.connectTrunk(ctx, dir, pbxLine{}, pbxRequest{Line: "tunneled", ClientDir: member})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line pbxLine
+	if err = wizardLoad(pbxRegistry(dir), &line); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{"ws-peer", "desk"} {
+		if _, err = pbxAdd(ctx, dir, &line, ext); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := pbxRequest{Op: "call", Ext: "ws-peer", Peer: "desk", Body: "test over the tunnel", Subject: "Shared WS Trunk", RequestID: strings.Repeat("c", 32)}
+	if _, err = pbxOperation(ctx, dir, line, req, &pbxReply{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "addressed WebSocket Trunk delivery", func() bool {
+		notices, err := p.trunkDeliveries(ctx, line, "desk")
+		return err == nil && len(notices) > 0 && strings.Contains(notices[0].Call, "shared-ws-trunk")
+	})
+}

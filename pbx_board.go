@@ -13,6 +13,8 @@ import (
 
 	"github.com/apology-is-policy/yip/internal/pbxipc"
 	"github.com/apology-is-policy/yip/ldrclient"
+	"github.com/apology-is-policy/yip/ldrcrypto"
+	"github.com/apology-is-policy/yip/ldrrelay"
 )
 
 const pbxBoardPrefix = "PBX · "
@@ -24,21 +26,49 @@ type pbxBoardMember struct {
 
 // Operator observation runs inside the Line's existing critical section. It
 // syncs the verified client without scanning deliveries or resolving writes.
-func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pbxReply, error) {
-	cl, s, err := openPBXClient(ctx, dir, line)
+func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pbxReply, error) {
+	cl, err := openPBXReplica(ctx, dir, line, ldrclient.OpenObserver)
 	if err != nil {
 		return pbxReply{}, err
 	}
 	defer cl.Close()
-	defer s.Close()
-	if _, err = cl.Sync(ctx, s); err != nil {
-		return pbxReply{}, err
+	var s *ldrrelay.SessionClient
+	detail := ""
+	if line.ClientDir != "" {
+		t := p.trunk(line.Name)
+		if t == nil {
+			return pbxReply{}, errors.New("Trunk disconnected")
+		}
+		ready, state := t.status()
+		if !ready {
+			return pbxReply{}, fmt.Errorf("Trunk %s", state)
+		}
+		if err = pbxCheckMembership(cl, line.ClientDir); err != nil {
+			return pbxReply{}, err
+		}
+		detail = state
+	} else {
+		s, err = cl.Dial(ctx, ldrcrypto.PrincipalCredential)
+		if err != nil {
+			return pbxReply{}, err
+		}
+		defer s.Close()
+		if _, err = cl.Sync(ctx, s); err != nil {
+			return pbxReply{}, err
+		}
 	}
 	status := cl.Status()
-	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call})
+	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail})
 	tag := pbxTokenHash(string(key))
 	if tag == r.Expect {
 		return pbxReply{Tag: tag}, nil
+	}
+	if s == nil {
+		s, err = cl.Dial(ctx, ldrcrypto.PrincipalCredential)
+		if err != nil {
+			return pbxReply{}, err
+		}
+		defer s.Close()
 	}
 	obs, err := cl.ObserveCheckpoint(ctx, s, r.Call, nil, ldrclient.ObservationViews{})
 	if err != nil {
@@ -46,7 +76,11 @@ func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pb
 	}
 	snap := switchboardSnapshot{Line: pbxBoardPrefix + line.Name}
 	state := observedCallState(&sbRelay{CallObservation: obs})
-	fillBoardConversations(&snap, &view{st: state}, r.Call, "Workstation PBX", switchboardPalette())
+	source := "Workstation PBX"
+	if line.ClientDir != "" {
+		source = "Workstation PBX · Trunk"
+	}
+	fillBoardConversations(&snap, &view{st: state}, r.Call, source, switchboardPalette())
 	for ext := range line.Extensions {
 		snap.Extensions = append(snap.Extensions, ext)
 	}
@@ -57,6 +91,13 @@ func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pb
 	snap.HealthInks = "b g"
 	snap.Topology = []string{"Workstation PBX · " + line.Name}
 	snap.TopologyInks = "b"
+	if line.ClientDir != "" {
+		desc, _, _, _ := cl.Descriptor()
+		snap.Health = append(snap.Health, "Trunk · "+terminalText(desc.RelayOrigin.URL))
+		snap.HealthInks += "b"
+		snap.Overview = append(snap.Overview, "Trunk · "+detail)
+		snap.OverviewInks += "b"
+	}
 	for index, name := range snap.Extensions {
 		b := line.Extensions[name]
 		member := pbxBoardMember{Name: name, State: "registered"}
@@ -75,6 +116,14 @@ func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pb
 		}
 		snap.Topology = append(snap.Topology, branch+name+" · "+detail)
 		snap.TopologyInks += "g"
+	}
+	if line.ClientDir != "" {
+		for _, actor := range obs.Actors {
+			if actor.Live && actor.Cred != line.Credential {
+				snap.Topology = append(snap.Topology, "☏ "+terminalText(actor.ID)+" · remote · "+terminalText(actor.Namespace))
+				snap.TopologyInks += "b"
+			}
+		}
 	}
 	return pbxReply{Board: &snap, Tag: tag}, nil
 }

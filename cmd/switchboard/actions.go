@@ -81,6 +81,8 @@ var pbxCheckout = pathField("Working directory", "--workspace")
 
 var actions = []boardAction{
 	form("Workstation PBX", "Create offline Line", "pbx line create", pbxLineField),
+	form("Workstation PBX", "Connect enrolled workstation", "pbx line connect", pbxLineField, pathField("Enrolled member directory", "--client-dir")),
+	form("Workstation PBX", "Disconnect Trunk", "pbx line disconnect", pbxLineField),
 	form("Workstation PBX", "Add Extension", "pbx ext add", pbxLineField, pbxExtension),
 	form("Workstation PBX", "Bind Extension", "pbx ext bind", pbxLineField, pbxExtension, pathField("Private session file", "--out")),
 	form("Workstation PBX", "Launch Codex", "pbx launch codex", pbxSessionFile, pbxCheckout),
@@ -88,7 +90,7 @@ var actions = []boardAction{
 	form("Workstation PBX", "Launch Claude with Channels", "pbx launch claude-channels", pbxSessionFile, pbxCheckout),
 	form("Workstation PBX", "Show MCP configuration", "pbx mcp-config", pbxSessionFile),
 	form("Workstation PBX", "Show Line and Extensions", "pbx line info", pbxLineField),
-	form("Workstation PBX", "List offline Lines", "pbx line list"),
+	form("Workstation PBX", "List PBX Lines", "pbx line list"),
 	form("Workstation PBX", "Start workstation PBX", "pbx start"),
 	form("Workstation PBX", "PBX status", "pbx status"),
 	form("Set up a relay", "Create host identity", "ldr wizard host", hostFolder, field("Public HTTPS URL", "--url"), toggle("Use a WebSocket tunnel", "--tunnel")),
