@@ -80,6 +80,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 		return err
 	}
 	s.trunk = checked.Trunk
+	s.collaboration = checked.Collaboration
 	if workspace != "" {
 		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
 			return err
@@ -231,7 +232,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	return syscall.Exec(executable, argv, os.Environ())
 }
 
-func pbxTools(channels bool) []toolDef {
+func pbxTools(channels, collaboration bool) []toolDef {
 	request := str("Optional stable 32-character lowercase hexadecimal request ID. Reuse for an interrupted write.")
 	defs := []toolDef{
 		{Name: "ring", Description: "Show calls awaiting this Extension.", InputSchema: obj(map[string]any{})},
@@ -241,7 +242,15 @@ func pbxTools(channels bool) []toolDef {
 		{Name: "bye", Description: "Close your side of a call.", InputSchema: obj(map[string]any{"call": str("Call ID"), "request_id": request}, "call")},
 		{Name: "result", Description: "Look up this Extension's durable write receipt.", InputSchema: obj(map[string]any{"request_id": request}, "request_id")},
 		{Name: "deliveries", Description: "List up to 64 unacknowledged notices addressed to this Extension, oldest first.", InputSchema: obj(map[string]any{})},
-		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading the call.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading its source call or broadcast.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+	}
+	if collaboration {
+		defs = append(defs, pbxCollaborationTools(request)...)
+		for i := range defs {
+			if defs[i].Name == "read" {
+				defs[i].InputSchema = obj(map[string]any{"call": str("Call ID"), "since": num("Number of turns to skip"), "since_note": num("Number of notes to skip")}, "call")
+			}
+		}
 	}
 	if channels {
 		defs = append(defs, toolDef{Name: "channel_ack", Description: "Confirm a probe received on this Channels connection.", InputSchema: obj(map[string]any{"id": str("Received probe ID")}, "id")})
@@ -254,7 +263,10 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	defer cancel()
 	r := pbxRequest{Op: name, Call: argStr(a, "call"), Peer: argStr(a, "peer"), Subject: argStr(a, "subject"), Body: argStr(a, "body"), RequestID: argStr(a, "request_id"), NoticeID: argStr(a, "id")}
 	switch name {
-	case "call", "say", "bye":
+	case "call", "say", "bye", "note", "broadcast_reply":
+		if name == "broadcast_reply" {
+			r.Call = argStr(a, "id")
+		}
 		if _, ok := a["request_id"]; !ok {
 			id, err := pbxSecret(16)
 			if err != nil {
@@ -266,12 +278,18 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 			return "", errors.New("request_id must be 32 lowercase hexadecimal digits")
 		}
 	case "read":
-		if n, ok := a["since"]; ok {
-			v, ok := n.(float64)
-			if !ok || v < 0 || v != float64(int(v)) || int(v) < 0 {
-				return "", errors.New("since must be a nonnegative integer")
+		for key, dest := range map[string]*int{"since": &r.After, "since_note": &r.AfterNote} {
+			if n, ok := a[key]; ok {
+				v, ok := n.(float64)
+				if !ok || v < 0 || v != float64(int(v)) || int(v) < 0 {
+					return "", fmt.Errorf("%s must be a nonnegative integer", key)
+				}
+				*dest = int(v)
 			}
-			r.After = int(v)
+		}
+	case "presence", "busy", "roadmap_post", "roadmap_at", "roadmap_clear", "roadmaps", "broadcasts", "broadcast_read":
+		if err := pbxCollaborationArgs(&r, a); err != nil {
+			return "", err
 		}
 	case "ring", "deliveries", "delivery_ack", "result":
 	case "channel_ack":
@@ -281,6 +299,9 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		r.Op = "check"
 	default:
 		return "", fmt.Errorf("unknown PBX tool %q", name)
+	}
+	if isPBXCollaborationOp(name) && !s.pbx.collaboration {
+		return "", errors.New("restart the PBX with an extension-collaboration capable build")
 	}
 	rep, err := s.pbx.rpc(ctx, r)
 	if pbxOffline(err) {

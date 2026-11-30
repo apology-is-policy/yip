@@ -134,13 +134,14 @@ func (p *pbxService) connectTrunk(ctx context.Context, dir string, line pbxLine,
 }
 
 type pbxTrunk struct {
-	tags    map[string]string
-	changed chan struct{}
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.RWMutex
-	ready   bool
-	detail  string
+	registers ldrrelay.RegisterCursor
+	tags      map[string]string
+	changed   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	mu        sync.RWMutex
+	ready     bool
+	detail    string
 }
 
 func (t *pbxTrunk) status() (bool, string) {
@@ -151,7 +152,7 @@ func (t *pbxTrunk) status() (bool, string) {
 
 // Tags are addressed invalidation hints. Payloads and read receipts always
 // come from the durable replica, including after a process or session restart.
-func (t *pbxTrunk) publish(tags map[string]string, detail string) {
+func (t *pbxTrunk) publish(tags map[string]string, detail string, registers ldrrelay.RegisterCursor) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ready := tags != nil
@@ -159,7 +160,7 @@ func (t *pbxTrunk) publish(tags map[string]string, detail string) {
 		close(t.changed)
 		t.changed = make(chan struct{})
 	}
-	t.ready, t.detail, t.tags = ready, detail, tags
+	t.ready, t.detail, t.tags, t.registers = ready, detail, tags, registers
 }
 
 func (t *pbxTrunk) wait(ctx context.Context, ext, expect string) (string, error) {
@@ -210,7 +211,7 @@ func (p *pbxService) startTrunk(line pbxLine) {
 			if time.Since(started) >= ldrrelay.MaxLineWait {
 				delay = 250 * time.Millisecond
 			}
-			t.publish(nil, "reconnecting · "+err.Error())
+			t.publish(nil, "reconnecting · "+err.Error(), ldrrelay.RegisterCursor{})
 			if sleepContext(ctx, delay/2+time.Duration(rand.Int64N(int64(delay/2)))) != nil {
 				return
 			}
@@ -309,7 +310,7 @@ func (t *pbxTrunk) subscribe(ctx context.Context, line pbxLine) error {
 			if !sess.SupportsLineWait() {
 				detail = "connected · polling"
 			}
-			t.publish(tags, detail)
+			t.publish(tags, detail, cursor)
 			return cl.Status().CheckpointSeq, nil
 		}()
 		if err != nil {

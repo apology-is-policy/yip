@@ -318,12 +318,24 @@ func (c *Client) ComposeCallBye(action string, actor, callID string) (string, er
 
 // SubmitCallNote adds a one-way note to callID (does not change floor or clear byes).
 func (c *Client) SubmitCallNote(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, body string) (OpCommitResult, error) {
+	opID, err := c.ComposeCallNote("", actor, callID, body)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_note")
+}
+
+// ComposeCallNote stages the operation under the caller's stable action identifier.
+func (c *Client) ComposeCallNote(action, actor, callID, body string) (string, error) {
 	if c.State().Calls[callID] == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown call %q", callID)
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
+	}
+	if action == "" {
+		action = "call_note:" + callID
 	}
 	pt, _ := json.Marshal(map[string]string{"body": body})
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "call_note:" + callID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "call_note",
 		ActorID:   actor,
@@ -497,6 +509,15 @@ func (c *Client) SubmitDisputeArbitrate(ctx context.Context, sess *ldrrelay.Sess
 // SubmitBroadcastCreate creates an operator-signed broadcast addressed to recipients.
 // If defaultAudience is true and recipients is empty, snapshots all live default-addressed actors.
 func (c *Client) SubmitBroadcastCreate(ctx context.Context, sess *ldrrelay.SessionClient, broadcastID, kind, by, body string, recipients []string, defaultAudience bool) (OpCommitResult, error) {
+	opID, err := c.ComposeBroadcastCreate("broadcast_create:"+broadcastID, broadcastID, kind, by, body, recipients, defaultAudience)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "broadcast_create")
+}
+
+// ComposeBroadcastCreate stages an operator's broadcast for durable submission.
+func (c *Client) ComposeBroadcastCreate(action, broadcastID, kind, by, body string, recipients []string, defaultAudience bool) (string, error) {
 	st := c.State()
 	recips := append([]string(nil), recipients...)
 	if defaultAudience && len(recips) == 0 {
@@ -508,7 +529,7 @@ func (c *Client) SubmitBroadcastCreate(ctx context.Context, sess *ldrrelay.Sessi
 	}
 	sort.Strings(recips)
 	if len(recips) == 0 {
-		return OpCommitResult{}, errors.New("ldrclient: broadcast requires at least one recipient")
+		return "", errors.New("ldrclient: broadcast requires at least one recipient")
 	}
 	recArr := make([]any, len(recips))
 	for i, r := range recips {
@@ -519,8 +540,8 @@ func (c *Client) SubmitBroadcastCreate(ctx context.Context, sess *ldrrelay.Sessi
 		expect = ldrcrypto.ExpectMap{"audience_rev": uint64(st.Line.AudienceRev)}
 	}
 	pt, _ := json.Marshal(map[string]string{"by": by, "body": body})
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action: "broadcast_create:" + broadcastID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action: action,
 		Origin: ldrcore.OriginOperator,
 		OpType: "broadcast_create",
 		Expect: expect,
@@ -555,12 +576,24 @@ func (c *Client) SubmitBroadcastRead(ctx context.Context, sess *ldrrelay.Session
 
 // SubmitBroadcastReply posts an encrypted reply from actor to broadcastID.
 func (c *Client) SubmitBroadcastReply(ctx context.Context, sess *ldrrelay.SessionClient, actor, broadcastID, body string) (OpCommitResult, error) {
+	opID, err := c.ComposeBroadcastReply("", actor, broadcastID, body)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "broadcast_reply")
+}
+
+// ComposeBroadcastReply stages the operation under the caller's stable action identifier.
+func (c *Client) ComposeBroadcastReply(action, actor, broadcastID, body string) (string, error) {
 	if c.State().Broadcasts[broadcastID] == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown broadcast %q", broadcastID)
+		return "", fmt.Errorf("ldrclient: unknown broadcast %q", broadcastID)
+	}
+	if action == "" {
+		action = "broadcast_reply:" + broadcastID + ":" + actor
 	}
 	pt, _ := json.Marshal(map[string]string{"body": body})
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "broadcast_reply:" + broadcastID + ":" + actor,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "broadcast_reply",
 		ActorID:   actor,
@@ -816,7 +849,7 @@ func (c *Client) checkReadReadyLocked() error {
 // ReadCallTranscript builds a verified, decrypted transcript for callID directly
 // from local verified.wal entries and epoch-verified payload reads.
 func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string) (*CallTranscript, error) {
-	return c.readCallTranscript(ctx, sess, callID, 0, 0)
+	return c.readCallTranscript(ctx, sess, callID, 0, 0, 0, 0)
 }
 
 // ReadCallTurnPage reads the opening metadata and at most limit numbered turns
@@ -825,10 +858,17 @@ func (c *Client) ReadCallTurnPage(ctx context.Context, sess *ldrrelay.SessionCli
 	if after < 0 || limit < 1 {
 		return nil, errors.New("invalid transcript page")
 	}
-	return c.readCallTranscript(ctx, sess, callID, after, limit)
+	return c.readCallTranscript(ctx, sess, callID, after, limit, 0, 0)
 }
 
-func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit int) (*CallTranscript, error) {
+// ReadCallPage includes independent bounded pages of turns and notes.
+func (c *Client) ReadCallPage(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, afterNote, limit int) (*CallTranscript, error) {
+	if after < 0 || afterNote < 0 || limit < 1 {
+		return nil, errors.New("invalid transcript page")
+	}
+	return c.readCallTranscript(ctx, sess, callID, after, limit, afterNote, limit)
+}
+func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit, afterNote, noteLimit int) (*CallTranscript, error) {
 	c.mu.Lock()
 	if err := c.checkReadReadyLocked(); err != nil {
 		c.mu.Unlock()
@@ -867,8 +907,16 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 		if r.Type == "call_open" || r.Type == "call_turn" {
 			turnNo++
 		}
-		if limit > 0 && r.Type != "call_open" && (r.Type != "call_turn" || turnNo <= after || turnNo-after > limit) {
-			continue
+		isNote := r.Type == "call_note" || r.Type == "call_ratify"
+		if isNote {
+			noteNo++
+		}
+		if limit > 0 && r.Type != "call_open" {
+			turnInPage := r.Type == "call_turn" && turnNo > after && turnNo-after <= limit
+			noteInPage := isNote && noteNo > afterNote && noteNo-afterNote <= noteLimit
+			if !turnInPage && !noteInPage {
+				continue
+			}
 		}
 		pt, rs, err := c.readDecryptedEntry(ctx, sess, e)
 		if err != nil {
@@ -917,7 +965,6 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 			})
 
 		case "call_note":
-			noteNo++
 			bodyText := string(pt)
 			if rs != ldrcore.ReadOK {
 				bodyText = readStatusFallback(rs, epoch)
@@ -930,7 +977,6 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 			})
 
 		case "call_ratify":
-			noteNo++
 			bodyText := string(pt)
 			if rs != ldrcore.ReadOK {
 				bodyText = readStatusFallback(rs, epoch)

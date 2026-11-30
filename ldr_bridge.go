@@ -2043,6 +2043,7 @@ func formatLDRRoadmaps(regs []ldrclient.VerifiedRegister, agentFilter string) st
 		if rp.Cleared || rp.Roadmap == nil {
 			continue
 		}
+		rp.Roadmap.Agent = vr.Actor
 		line := RoadmapSummary(*rp.Roadmap)
 		if vr.Historical {
 			line += " [HISTORICAL]"

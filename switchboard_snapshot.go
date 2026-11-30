@@ -70,7 +70,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		}
 		selected := req.Selected
 		if pbxName != "" {
-			snap := pbxReader.read(ctx, pbxName, selected)
+			snap := pbxReader.read(ctx, pbxName, selected, req.ObservationViews, req.RoadmapWidth)
 			boardLineChoices(&snap)
 			if err := responses.Encode(snap); err != nil {
 				return err
@@ -199,57 +199,65 @@ func makeSwitchboardSnapshot(state sbState, selected string, views ldrclient.Obs
 				fmt.Sprintf("Projection %d · delivery scan %d", r.Status.ProjectedSeq, r.Status.ScannedSeq),
 				fmt.Sprintf("Outbox entries %d", r.Status.OutboxCount))
 		}
-		for _, b := range r.Broadcasts {
-			snapshot.Broadcasts = append(snapshot.Broadcasts, b.Kind+" · "+b.By+" · "+b.ID, b.Body, "Recipients: "+strings.Join(b.Recipients, ", "))
-			for _, rep := range b.Replies {
-				snapshot.Broadcasts = append(snapshot.Broadcasts, rep.From+" · "+rep.Body)
-			}
-		}
-
-		if r.BroadcastError != "" {
-			snapshot.Broadcasts = append(snapshot.Broadcasts, r.BroadcastError)
-		}
+		fillRelayBroadcasts(&snapshot, r)
 	}
 
 	if views.Roadmaps {
-		if roadmapWidth <= 0 {
-			roadmapWidth = 65
-		}
-		width := min(256, max(20, roadmapWidth))
-		var notices []string
-		if r := state.relay; r != nil {
-			for _, reg := range r.Roadmaps {
-				var payload ldrRoadmapPayload
-				switch {
-				case reg.ReadStatus != ldrcore.ReadOK:
-					notices = append(notices, fmt.Sprintf("%s · %s · epoch %d", reg.Actor, reg.ReadStatus, reg.KeyEpoch))
-				case json.Unmarshal(reg.Plaintext, &payload) != nil:
-					notices = append(notices, reg.Actor+" · unreadable roadmap")
-				case payload.Cleared:
-					continue
-				case payload.Roadmap == nil || normalizeRoadmap(payload.Roadmap) != nil:
-					notices = append(notices, reg.Actor+" · invalid roadmap")
-				default:
-					rm := *payload.Roadmap
-					rm.Agent = reg.Actor
-					if reg.Historical {
-						rm.Arc += " [historical]"
-					}
-					view.st.roadmaps = append(view.st.roadmaps, rm)
-				}
-			}
-			if r.RoadmapError != "" {
-				notices = append(notices, r.RoadmapError)
-			}
-		}
-		snapshot.Roadmaps, snapshot.RoadmapInks = snapshotLines(view.mapLines(width, p), p)
-		for _, notice := range notices {
-			snapshot.Roadmaps = append(snapshot.Roadmaps, terminalText(notice))
-			snapshot.RoadmapInks += "y"
-		}
+		fillBoardRoadmaps(&snapshot, view, roadmapWidth, p)
 	}
 
 	return snapshot
+}
+
+func fillRelayBroadcasts(snapshot *switchboardSnapshot, r *sbRelay) {
+	for _, b := range r.Broadcasts {
+		snapshot.Broadcasts = append(snapshot.Broadcasts, terminalText(b.Kind+" · "+b.By+" · "+b.ID), terminalText(b.Body), terminalText("Recipients: "+strings.Join(b.Recipients, ", ")))
+		for _, rep := range b.Replies {
+			snapshot.Broadcasts = append(snapshot.Broadcasts, terminalText(rep.From+" · "+rep.Body))
+		}
+	}
+
+	if r.BroadcastError != "" {
+		snapshot.Broadcasts = append(snapshot.Broadcasts, terminalText(r.BroadcastError))
+	}
+}
+
+func fillBoardRoadmaps(snapshot *switchboardSnapshot, view *view, roadmapWidth int, p palette) {
+	if roadmapWidth <= 0 {
+		roadmapWidth = 65
+	}
+	width := min(256, max(20, roadmapWidth))
+	var notices []string
+	if r := view.st.relay; r != nil {
+		for _, reg := range r.Roadmaps {
+			var payload ldrRoadmapPayload
+			switch {
+			case reg.ReadStatus != ldrcore.ReadOK:
+				notices = append(notices, fmt.Sprintf("%s · %s · epoch %d", reg.Actor, reg.ReadStatus, reg.KeyEpoch))
+			case json.Unmarshal(reg.Plaintext, &payload) != nil:
+				notices = append(notices, reg.Actor+" · unreadable roadmap")
+			case payload.Cleared:
+				continue
+			case payload.Roadmap == nil || normalizeRoadmap(payload.Roadmap) != nil:
+				notices = append(notices, reg.Actor+" · invalid roadmap")
+			default:
+				rm := *payload.Roadmap
+				rm.Agent = reg.Actor
+				if reg.Historical {
+					rm.Arc += " [historical]"
+				}
+				view.st.roadmaps = append(view.st.roadmaps, rm)
+			}
+		}
+		if r.RoadmapError != "" {
+			notices = append(notices, r.RoadmapError)
+		}
+	}
+	snapshot.Roadmaps, snapshot.RoadmapInks = snapshotLines(view.mapLines(width, p), p)
+	for _, notice := range notices {
+		snapshot.Roadmaps = append(snapshot.Roadmaps, terminalText(notice))
+		snapshot.RoadmapInks += "y"
+	}
 }
 
 func fillBoardConversations(snapshot *switchboardSnapshot, view *view, selected, route string, p palette) {

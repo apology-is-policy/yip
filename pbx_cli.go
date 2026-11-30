@@ -29,8 +29,13 @@ yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace D
 yip pbx ext launch LINE EXT
 yip pbx mcp | mcp-config [--codex | --channels] --session FILE
 yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
-yip pbx ring | read CALL [--since TURN] | result REQUEST_ID
+yip pbx ring | read CALL [--since TURN] [--since-note NOTE] | result REQUEST_ID
 yip pbx call PEER SUBJECT [--request-id ID] < message.txt
+yip pbx note CALL [--request-id ID] < note.txt
+yip pbx presence [EXT] | busy "what I am doing" | roadmaps [EXT]
+yip pbx roadmap post < roadmap.json | at [STATION] [--note TEXT] [--done] | clear
+yip pbx line broadcast NAME --kind briefing|announcement|regroup --id ID --to EXT,EXT [--admin-dir DIR --operator-key FILE] < message.txt
+yip pbx broadcasts [--all] | broadcast read ID | broadcast reply ID [--request-id ID] < reply.txt
 yip pbx say CALL [--request-id ID] < reply.txt
 yip pbx bye CALL [--request-id ID]
 
@@ -40,13 +45,14 @@ A new binding replaces the previous session for that Extension.
 `
 
 type pbxSession struct {
-	trunk    bool
-	Version  int    `json:"version"`
-	Line     string `json:"line"`
-	LineID   string `json:"line_id"`
-	Ext      string `json:"extension"`
-	Revision uint64 `json:"revision"`
-	Token    string `json:"token"`
+	collaboration bool
+	trunk         bool
+	Version       int    `json:"version"`
+	Line          string `json:"line"`
+	LineID        string `json:"line_id"`
+	Ext           string `json:"extension"`
+	Revision      uint64 `json:"revision"`
+	Token         string `json:"token"`
 }
 
 func readPBXSession(path string) (pbxSession, error) {
@@ -269,6 +275,12 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	op := args[0]
 	rest := args[1:]
+	if op == "roadmap" || op == "broadcast" {
+		if len(rest) == 0 {
+			return errors.New(pbxHelp)
+		}
+		op, rest = op+"_"+rest[0], rest[1:]
+	}
 	if op == "ext" && (first(rest) == "setup" || first(rest) == "launch") {
 		return pbxSetupCLI(ctx, home, rest, out)
 	}
@@ -317,6 +329,33 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	if admin {
 		rest, path = takeFlag(rest, "--out", "")
 		switch {
+		case op == "line" && first(rest) == "broadcast" && path == "":
+			r.Op = "create-broadcast"
+			rest, r.Kind = takeFlag(rest, "--kind", "")
+			rest, r.Call = takeFlag(rest, "--id", "")
+			rest, r.AdminDir = takeFlag(rest, "--admin-dir", "")
+			rest, r.OperatorKey = takeFlag(rest, "--operator-key", "")
+			for _, path := range []*string{&r.AdminDir, &r.OperatorKey} {
+				if *path != "" {
+					*path, err = filepath.Abs(*path)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			var recipients string
+			rest, recipients = takeFlag(rest, "--to", "")
+			if len(rest) != 2 || recipients == "" {
+				return errors.New(pbxHelp)
+			}
+			r.Line = rest[1]
+			for _, ext := range strings.Split(recipients, ",") {
+				r.Recipients = append(r.Recipients, strings.TrimSpace(ext))
+			}
+			r.Body, err = pbxReadMessage(in)
+			if err != nil {
+				return err
+			}
 		case op == "line" && len(rest) == 4 && rest[0] == "connect" && rest[2] == "--client-dir" && rest[3] != "" && path == "":
 			r.Op, r.Line = rest[0], rest[1]
 			r.ClientDir, err = filepath.Abs(rest[3])
@@ -357,7 +396,7 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 		}
 		r = pbxRequest{Op: op, Line: s.Line, LineID: s.LineID, Ext: s.Ext, Revision: s.Revision}
 		session = s.Token
-		if op == "call" || op == "say" || op == "bye" {
+		if op == "call" || op == "say" || op == "bye" || op == "note" || op == "broadcast_reply" {
 			rest, r.RequestID = takeFlag(rest, "--request-id", "")
 			if r.RequestID == "" {
 				r.RequestID, err = pbxSecret(16)
@@ -368,7 +407,7 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 			if !pbxHex(r.RequestID, 16) {
 				return errors.New("request ID must be 32 lowercase hex digits")
 			}
-			if (op == "say" || op == "bye") && len(rest) == 1 {
+			if op != "call" && len(rest) == 1 {
 				r.Call = rest[0]
 			} else if op == "call" && len(rest) >= 2 {
 				r.Peer = rest[0]
@@ -377,25 +416,29 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 				return errors.New(pbxHelp)
 			}
 			if op != "bye" {
-				limit := int64(ldrcrypto.ProfileV1().MaxPlaintextBytes)
-				data, err := io.ReadAll(io.LimitReader(in, limit+1))
+				r.Body, err = pbxReadMessage(in)
 				if err != nil {
 					return err
 				}
-				if len(data) == 0 || int64(len(data)) > limit {
-					return errors.New("provide a nonempty message within the turn size limit")
-				}
-				r.Body = string(data)
 			}
 			fmt.Fprintln(diag, "PBX request", r.RequestID)
 		} else if op == "read" {
-			var after string
+			var after, note string
+			rest, note = takeFlag(rest, "--since-note", "0")
+			r.AfterNote, err = strconv.Atoi(note)
+			if err != nil || r.AfterNote < 0 {
+				return errors.New("use a nonnegative note cursor")
+			}
 			rest, after = takeFlag(rest, "--since", "0")
 			r.After, err = strconv.Atoi(after)
 			if len(rest) != 1 || err != nil || r.After < 0 {
 				return errors.New("use read CALL [--since nonnegative-turn-number]")
 			}
 			r.Call = rest[0]
+		} else if isPBXCollaborationOp(op) {
+			if err = parsePBXCollaboration(&r, rest, in); err != nil {
+				return err
+			}
 		} else if op == "result" && len(rest) == 1 {
 			r.RequestID = rest[0]
 		} else if op != "ring" || len(rest) != 0 {
@@ -408,6 +451,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	if r.Op == "connect" || r.Op == "disconnect" {
 		capability = "shared-trunk"
+	}
+	if isPBXCollaborationOp(r.Op) || r.Op == "create-broadcast" || r.AfterNote > 0 {
+		capability = "extension-collaboration"
 	}
 	if _, err = pbxStart(ctx, home, capability); err != nil {
 		return err
@@ -437,4 +483,16 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	fmt.Fprintln(out, strings.TrimRight(reply.Message, "\n"))
 	return nil
+}
+
+func pbxReadMessage(in io.Reader) (string, error) {
+	limit := int64(ldrcrypto.ProfileV1().MaxPlaintextBytes)
+	data, err := io.ReadAll(io.LimitReader(in, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) == 0 || int64(len(data)) > limit {
+		return "", errors.New("provide a nonempty message within the turn size limit")
+	}
+	return string(data), nil
 }

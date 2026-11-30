@@ -427,6 +427,7 @@ bool focus_extension_name = false, advance_extension = false, created_worktree =
 int settings_shortcut = 0, trunk_shortcut = 0;
 bool trunk_pending = false;
 std::map<std::string, std::array<char, 160>> trunk_names;
+bool pbx_label(const std::string &line);
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -479,6 +480,8 @@ void choose_action(View v, int index) {
         if (f.label == "Client directory" && actions[index].label != "Create workstation request" &&
             !attached_dir.empty() && !f.value[0])
             std::snprintf(f.value.data(), f.value.size(), "%s", attached_dir.c_str());
+        if (v == Compose && f.label == "PBX Line" && pbx_label(live_line))
+            std::snprintf(f.value.data(), f.value.size(), "%s", live_line.substr(std::string("PBX · ").size()).c_str());
         if (f.label == "Local line")
             std::snprintf(f.value.data(), f.value.size(), "%s", live_line.c_str());
     }
@@ -883,13 +886,20 @@ void config_form(View v, DialogFooter &footer) {
     auto &w = desk[v];
     std::vector<int> options;
     std::vector<int> groups;
-    for (int i = 0; i < (int)actions.size(); ++i)
+    for (int i = 0; i < (int)actions.size(); ++i) {
+        if (v == Compose) {
+            const auto &label = actions[i].label;
+            if (pbx_label(live_line)) {
+                if (label != (attached_dir.empty() ? "Send PBX broadcast" : "Send Trunk broadcast")) continue;
+            } else if (label == "Send PBX broadcast" || label == "Send Trunk broadcast") continue;
+        }
         if (section(v, actions[i].group) &&
             (v != ManageAgents || (actions[i].label == "Launch PBX Extension") == pbx_label(live_line))) {
             options.push_back(i);
             if (groups.empty() || actions[groups.back()].group != actions[i].group)
                 groups.push_back(i);
         }
+    }
     if (options.empty())
         return;
     if (std::find(options.begin(), options.end(), w.action) == options.end())
@@ -942,6 +952,8 @@ void config_form(View v, DialogFooter &footer) {
             ImGui::TextWrapped("Choose a private file outside the checkout. A new file replaces the previous session for this Extension.");
         } else ImGui::TextWrapped("Create a Line, add an Extension, then bind it before launching.");
     }
+    if (action.label == "Send PBX broadcast" || action.label == "Send Trunk broadcast")
+        ImGui::TextWrapped("Choose announcement, briefing, or regroup. Use a short unique ID for this message. Retrying the same ID and contents delivers it once.");
     if (action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation))
         ImGui::TextWrapped("Use the folder from Initialize line. Leave it empty for ~/.yip-ldr/setup.");
     if (action.label == "Approve relay workstation")
@@ -1016,6 +1028,8 @@ void config_form(View v, DialogFooter &footer) {
                 choice(field, {"claude", "claude-channels", "claude-rewake", "codex", "agy"});
             else if (field.label == "Default addressing (true/false)")
                 choice(field, {"true", "false"});
+            else if (v == Compose && field.label == "PBX Line")
+                ImGui::TextUnformatted(field.value.data());
             else if (field.label == "Kind" && action.group == "Broadcasts")
                 choice(field, {"briefing", "regroup", "announcement"});
             else if (field.label == "Message" || field.label == "Resolution")
@@ -1530,6 +1544,17 @@ extern "C" void board_snapshot(const char *line, const char *error, const char *
         transcript_width = 0;
         live_transcript = text;
         transcript_inks = text_inks;
+    }
+    if (live_line != line && desk[Compose].action >= 0) {
+        auto &composer = desk[Compose];
+        // A reviewed draft belongs to the Line that was on screen.
+        for (auto &field : actions[composer.action].fields) {
+            field.value.fill(0);
+            field.touched = false;
+        }
+        composer.action = -1;
+        composer.reviewing = false;
+        composer.result.clear();
     }
     live_line = line;
     live_error = error;

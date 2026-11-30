@@ -317,6 +317,23 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         for detail in ('ON THE LINE', 'caller  bound', 'desk  bound', 'Live Channels', 'desk-wt'):
                             assert detail in right, (detail, right)
                         (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        cli('pbx','roadmap','post','--session',str(root/'caller'),
+                            body=json.dumps({'arc':'Copper relay trial','stations':[{'name':'First call'}],'active':'First call'}))
+                        os.write(master, b'\x1b[17~')  # F6, Roadmaps
+                        wait_for(lambda: extension_text('Copper relay trial'), 'PBX roadmap on screen')
+                        cli('pbx','roadmap','at','First call','--note','Copper signal clear','--session',str(root/'caller'))
+                        wait_for(lambda: extension_text('Copper signal clear'), 'open roadmap updates without a turn')
+                        os.write(master, b'\x1b[17~')
+                        cli('pbx','line','broadcast','fixture-pbx','--kind','briefing','--id','bell','--to','desk',
+                            body='Please check the copper receiver.')
+                        os.write(master, b'\x1b[15~')  # F5, Broadcasts
+                        wait_for(lambda: extension_text('Please check the copper receiver.'), 'PBX broadcast on screen')
+                        click_label('Compose broadcast')
+                        wait_for(lambda: extension_text('Broadcast ID') and extension_text('fixture-pbx'), 'PBX operator compose')
+                        (evidence/'pbx-compose.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        for _ in range(3):
+                            os.write(master, b'\x1b')
+                            drain(.15)
                         click_label('Actions')
                         wait_for(lambda: extension_text('Manage Lines'), 'Manage Lines menu')
                         click_label('Manage Lines')
