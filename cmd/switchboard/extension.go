@@ -214,7 +214,7 @@ func reviewWorktree(ctx context.Context, dir, path string) (extensionReview, err
 		return extensionReview{}, fmt.Errorf("branch %s already exists; choose a new folder name or an existing checkout", branch)
 	}
 	args := []string{"git", "worktree", "add", "-b", branch, "--", path, oid}
-	return extensionReview{oid, "Create worktree: " + path + "\nNew branch: " + branch + "\nStarting commit: " + oid + "\n" + commandDisplay(args) + "\nAfter creation, review the extension settings in the new checkout."}, nil
+	return extensionReview{oid, "Create worktree: " + path + "\nNew branch: " + branch + "\nStarting commit: " + oid + "\n" + commandDisplay(args) + "\nThe assistant will run in this worktree. After creation, Switchboard will show the Extension settings for your approval."}, nil
 }
 
 func runExtension(ctx context.Context, yip, dir string, args, values []string, task int, reviewed string) (string, string, error) {

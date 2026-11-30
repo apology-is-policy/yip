@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,15 +66,23 @@ func readPBXSession(path string) (pbxSession, error) {
 func pbxOffline(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
-func pbxProbe(ctx context.Context) (*pbxHealth, error) {
+func pbxProbe(ctx context.Context, required ...string) (*pbxHealth, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	v, err := pbxRPC(ctx, "/v2/health", "", nil)
 	if err != nil {
 		return nil, err
 	}
-	if v.Health == nil || v.Health.Protocol != pbxProtocol {
-		return nil, errors.New("incompatible PBX protocol")
+	if v.Health == nil {
+		return nil, errors.New("PBX did not return its protocol and capabilities")
+	}
+	if v.Health.Protocol != pbxProtocol {
+		return nil, fmt.Errorf("PBX build %s speaks protocol %d. This client requires protocol %d", v.Health.Build, v.Health.Protocol, pbxProtocol)
+	}
+	for _, capability := range required {
+		if !slices.Contains(v.Health.Capabilities, capability) {
+			return nil, fmt.Errorf("PBX build %s does not provide %q. To upgrade, stop the PBX with its running executable and start it with the new one", v.Health.Build, capability)
+		}
 	}
 	return v.Health, nil
 }
@@ -92,7 +101,7 @@ func pbxStartupLock(ctx context.Context, home string) (func(), error) {
 	}
 }
 
-func pbxStart(ctx context.Context, home string) (*pbxHealth, error) {
+func pbxStart(ctx context.Context, home string, required ...string) (*pbxHealth, error) {
 	if err := pbxipc.EnsureHome(home); err != nil {
 		return nil, err
 	}
@@ -101,11 +110,8 @@ func pbxStart(ctx context.Context, home string) (*pbxHealth, error) {
 		return nil, err
 	}
 	defer unlock()
-	health, err := pbxProbe(ctx)
+	health, err := pbxProbe(ctx, required...)
 	if err == nil {
-		if health.Build != serverVersion {
-			return nil, fmt.Errorf("PBX build %s is running; stop it before starting %s", health.Build, serverVersion)
-		}
 		return health, nil
 	}
 	if !pbxOffline(err) {
@@ -145,7 +151,7 @@ func pbxStart(ctx context.Context, home string) (*pbxHealth, error) {
 		case <-startCtx.Done():
 			return nil, fmt.Errorf("PBX readiness: %w; see %s", startCtx.Err(), logPath)
 		case <-tick.C:
-			if health, err = pbxProbe(startCtx); err == nil {
+			if health, err = pbxProbe(startCtx, required...); err == nil {
 				return health, nil
 			} else if !pbxOffline(err) {
 				return nil, err
@@ -385,7 +391,11 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 			return errors.New(pbxHelp)
 		}
 	}
-	if _, err = pbxStart(ctx, home); err != nil {
+	capability := "extension-calls"
+	if admin {
+		capability = "local-lines"
+	}
+	if _, err = pbxStart(ctx, home, capability); err != nil {
 		return err
 	}
 	if admin {
