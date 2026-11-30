@@ -159,6 +159,7 @@ func TestTrunkWholeLineRecoveryAndArchive(t *testing.T) {
 	if err != nil || !active || att.Version != 2 || len(att.Actors) != 3 || att.RoutingGeneration != 1 {
 		t.Fatalf("cutover: %+v %v", att, err)
 	}
+	firstCursorPath := att.cursorPath()
 	if _, _, err = resolveSessionLDRRoute(att, "colleague"); err == nil {
 		t.Fatal("unmapped Extension accepted")
 	}
@@ -237,7 +238,7 @@ func TestTrunkWholeLineRecoveryAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	att, _, err = loadLDRAttachment()
-	if err != nil || att.RoutingGeneration != 2 {
+	if err != nil || att.RoutingGeneration != 2 || att.cursorPath() == firstCursorPath {
 		t.Fatal(att, err)
 	}
 	if err = DetachLDRLine(); err != nil {

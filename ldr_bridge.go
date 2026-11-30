@@ -80,7 +80,7 @@ func ldrCursorsPath() string    { return filepath.Join(Root(), "ldr-cursors.json
 
 func (att LDRAttachment) cursorPath() string {
 	if att.Version == 2 {
-		return filepath.Join(Root(), "trunk-cursors", att.LineID+"-"+att.Descriptor+".json")
+		return filepath.Join(Root(), "trunk-cursors", fmt.Sprintf("%d-%s-%s.json", att.RoutingGeneration, att.LineID, att.Descriptor))
 	}
 	return ldrCursorsPath()
 }
