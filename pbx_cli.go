@@ -22,6 +22,7 @@ import (
 
 const pbxHelp = `yip pbx start | status | stop
 yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
+yip pbx line connect NAME --client-dir ENROLLED_MEMBER_DIR | disconnect NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
 yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace DIR [--launch-only] (--preview | --expect PLAN)
@@ -39,6 +40,7 @@ A new binding replaces the previous session for that Extension.
 `
 
 type pbxSession struct {
+	trunk    bool
 	Version  int    `json:"version"`
 	Line     string `json:"line"`
 	LineID   string `json:"line_id"`
@@ -58,7 +60,7 @@ func readPBXSession(path string) (pbxSession, error) {
 	if err := wizardLoad(path, &s); err != nil {
 		return s, err
 	}
-	if s.Version != pbxProtocol || !validComponent(s.Line) || !validComponent(s.Ext) || !pbxHex(s.LineID, 16) || !pbxHex(s.Token, 32) || s.Revision == 0 {
+	if s.Version != pbxProtocol || !validComponent(s.Line) || !validComponent(s.Ext) || !pbxLineID(s.LineID) || !pbxHex(s.Token, 32) || s.Revision == 0 {
 		return s, errors.New("invalid PBX session file")
 	}
 	return s, nil
@@ -315,12 +317,18 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	if admin {
 		rest, path = takeFlag(rest, "--out", "")
 		switch {
+		case op == "line" && len(rest) == 4 && rest[0] == "connect" && rest[2] == "--client-dir" && rest[3] != "" && path == "":
+			r.Op, r.Line = rest[0], rest[1]
+			r.ClientDir, err = filepath.Abs(rest[3])
+			if err != nil {
+				return err
+			}
 		case op == "line" && len(rest) == 1 && rest[0] == "list" && path == "":
 			r.Op = "list"
 		case op == "line" && len(rest) == 2 && path == "":
 			r.Op, r.Line = rest[0], rest[1]
 			switch r.Op {
-			case "create", "info", "clock", "resume-clock":
+			case "create", "info", "clock", "resume-clock", "disconnect":
 			default:
 				return errors.New(pbxHelp)
 			}
@@ -397,6 +405,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	capability := "extension-calls"
 	if admin {
 		capability = "local-lines"
+	}
+	if r.Op == "connect" || r.Op == "disconnect" {
+		capability = "shared-trunk"
 	}
 	if _, err = pbxStart(ctx, home, capability); err != nil {
 		return err

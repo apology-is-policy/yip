@@ -34,7 +34,11 @@ func (n pbxNotice) text() string {
 
 func (s pbxSession) rpc(ctx context.Context, r pbxRequest) (pbxReply, error) {
 	r.Line, r.LineID, r.Ext, r.Revision = s.Line, s.LineID, s.Ext, s.Revision
-	return pbxRPC(ctx, "/v2/extension", s.Token, &r)
+	path := "/v2/extension"
+	if r.Op == "watch-deliveries" {
+		path += "/wait"
+	}
+	return pbxRPC(ctx, path, s.Token, &r)
 }
 
 func (s pbxSession) pending() (map[string]string, error) {
@@ -75,6 +79,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	if err != nil {
 		return err
 	}
+	s.trunk = checked.Trunk
 	if workspace != "" {
 		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
 			return err
@@ -322,4 +327,28 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		}
 	}
 	return rep.Message, err
+}
+
+// The provider tick remains responsible for startup, ownership and retries.
+// A Trunk notification simply asks it to check addressed deliveries sooner.
+func (s pbxSession) watchDeliveries(ctx context.Context, wake chan<- struct{}) {
+	tag := ""
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 20*time.Second)
+		rep, err := s.rpc(attempt, pbxRequest{Op: "watch-deliveries", Expect: tag})
+		cancel()
+		if err != nil {
+			if sleepContext(ctx, time.Second) != nil {
+				return
+			}
+			continue
+		}
+		if rep.Tag != tag {
+			tag = rep.Tag
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}
 }

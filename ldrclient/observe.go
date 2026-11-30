@@ -42,9 +42,16 @@ func ObserveCalls(ctx context.Context, dir, selected string, previous *CallObser
 
 type ObservationViews struct{ Broadcasts, Roadmaps bool }
 
+// OpenObserver locks and verifies the replica without starting a new outbox
+// recovery pass. Observers may sync, project or scan deliveries. Senders must
+// use OpenClientWait and reconcile any outstanding signed operations.
+func OpenObserver(ctx context.Context, dir string) (*Client, error) {
+	return openClientWait(ctx, dir, false)
+}
+
 func ObserveSwitchboard(ctx context.Context, dir, selected string, previous *CallObservation, views ObservationViews) (CallObservation, error) {
 	next := CallObservation{Stage: "Opening client directory"}
-	c, err := openClientWait(ctx, dir, false)
+	c, err := OpenObserver(ctx, dir)
 	if err != nil {
 		return next, err
 	}

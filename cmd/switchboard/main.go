@@ -267,7 +267,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 						}
 						msg = "Created line " + values[0] + ". Add its first agent."
 					}
-					if err == nil && a.command == "pbx line create" {
+					if err == nil && (a.command == "pbx line create" || a.command == "pbx line connect") {
 						err = os.Setenv("YIP_SWITCHBOARD_PBX", args[3])
 					}
 					if err == nil && a.command == "@agent" && args[0] == "pbx" && extTask == extApply && values[C.EXT_WORKSPACE] != "New worktree" {

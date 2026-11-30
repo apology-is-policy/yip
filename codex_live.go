@@ -284,6 +284,7 @@ func (s *server) codexLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pbxWake:
 		case <-tick.C:
 		}
 	}

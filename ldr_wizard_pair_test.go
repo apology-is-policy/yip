@@ -414,45 +414,48 @@ func TestWizardPairThroughWebSocketTunnelAndDescriptorMismatchRejection(t *testi
 	if finalJoinErr != nil || !strings.Contains(finalJoinOut.String(), "verified checkpoint") {
 		t.Fatalf("ws tunnel activation failed: %v (%s)", finalJoinErr, finalJoinOut.String())
 	}
-	// Two independently authenticated inner connections on the paired workstation:
-	// a wait observes a declaration even when the commit wins the subscription race.
-	workstation, err := ldrclient.OpenClient(path("tunneled", "client"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer workstation.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	waiter, err := workstation.Dial(ctx, ldrcrypto.PrincipalCredential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer waiter.Close()
-	sender, err := workstation.Dial(ctx, ldrcrypto.PrincipalCredential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sender.Close()
-	seq := workstation.Status().CheckpointSeq
-	cursor, err := waiter.WaitLine(ctx, seq, ldrrelay.RegisterCursor{}, 0)
-	if err != nil || cursor.Status != "resnapshot" {
-		t.Fatalf("initial WS wait: %+v %v", cursor, err)
-	}
-	result := make(chan error, 1)
-	go func() {
-		h, err := waiter.WaitLine(ctx, seq, cursor.Registers, ldrrelay.MaxLineWait)
-		if err == nil && (h.Status != "changed" || h.Seq <= seq) {
-			err = fmt.Errorf("unexpected hint %+v", h)
+	t.Run("AuthenticatedWait", func(t *testing.T) {
+		// Two independently authenticated inner connections on the paired workstation:
+		// a wait observes a declaration even when the commit wins the subscription race.
+		workstation, err := ldrclient.OpenClient(path("tunneled", "client"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		result <- err
-	}()
-	if _, err := workstation.SubmitActorDeclare(ctx, sender, "ws-peer", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err != nil {
-		t.Fatal(err)
-	}
+		defer workstation.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		waiter, err := workstation.Dial(ctx, ldrcrypto.PrincipalCredential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer waiter.Close()
+		sender, err := workstation.Dial(ctx, ldrcrypto.PrincipalCredential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sender.Close()
+		seq := workstation.Status().CheckpointSeq
+		cursor, err := waiter.WaitLine(ctx, seq, ldrrelay.RegisterCursor{}, 0)
+		if err != nil || cursor.Status != "resnapshot" {
+			t.Fatalf("initial WS wait: %+v %v", cursor, err)
+		}
+		result := make(chan error, 1)
+		go func() {
+			h, err := waiter.WaitLine(ctx, seq, cursor.Registers, ldrrelay.MaxLineWait)
+			if err == nil && (h.Status != "changed" || h.Seq <= seq) {
+				err = fmt.Errorf("unexpected hint %+v", h)
+			}
+			result <- err
+		}()
+		if _, err := workstation.SubmitActorDeclare(ctx, sender, "ws-peer", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
 
+	})
+	t.Run("PairedPBXTrunk", func(t *testing.T) { checkPairedPBXTrunk(t, path("tunneled", "client")) })
 }
 
 type swallowResponseWriter struct {

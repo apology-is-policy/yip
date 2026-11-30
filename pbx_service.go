@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,6 +40,7 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
+	Trunk       bool                 `json:"trunk,omitempty"`
 	Message     string               `json:"message,omitempty"`
 	Error       string               `json:"error,omitempty"`
 	Health      *pbxHealth           `json:"health,omitempty"`
@@ -54,12 +54,18 @@ type pbxReply struct {
 	Notices     []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
+	ctx         context.Context
+	publishMu   sync.Mutex
+	trunkMu     sync.Mutex
+	trunks      map[string]*pbxTrunk
 	home, admin string
 	pin         [32]byte
 	engine      *ldrrelay.RelayEngine
 	stop        context.CancelFunc
 	slots       chan struct{}
-	lines       [32]chan struct{}
+	watchSlots  chan struct{}
+	lineMu      sync.Mutex
+	lines       map[string]*pbxLineLock
 }
 
 func pbxSecret(size int) (string, error) {
@@ -161,11 +167,15 @@ func pbxServe(parent context.Context, home string) (result error) {
 		return err
 	}
 	defer api.Close()
-	p := &pbxService{home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32)}
-	for i := range p.lines {
-		p.lines[i] = make(chan struct{}, 1)
+	p := &pbxService{ctx: ctx, trunks: make(map[string]*pbxTrunk), home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32), watchSlots: make(chan struct{}, 96)}
+	p.lines = make(map[string]*pbxLineLock)
+	if err = p.restoreTrunks(); err != nil {
+		cancel()
+		p.waitTrunks()
+		return err
 	}
 	server := pbxHTTP(p)
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	failed := make(chan error, 2)
 	go func() { failed <- transport.Serve(tls.NewListener(inner, cfg)) }()
 	go func() { failed <- server.Serve(api) }()
@@ -176,7 +186,9 @@ func pbxServe(parent context.Context, home string) (result error) {
 	}
 	// Drain public operations before closing their internal TLS sessions or WAL.
 	// Every operation has a deadline, including clients suspended mid-request.
+	cancel()
 	server.Shutdown(context.Background())
+	p.waitTrunks()
 	transport.Shutdown(context.Background())
 	return serveErr
 }
@@ -185,7 +197,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -193,7 +205,8 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(pbxReply{Error: err.Error()})
 	}
 	admin := r.URL.Path == "/v2/admin"
-	if r.Method != http.MethodPost || (!admin && r.URL.Path != "/v2/extension") {
+	watch := r.URL.Path == "/v2/extension/wait"
+	if r.Method != http.MethodPost || (!admin && !watch && r.URL.Path != "/v2/extension") {
 		fail(404, errors.New("unknown PBX request"))
 		return
 	}
@@ -202,9 +215,13 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(403, errors.New("PBX authority required"))
 		return
 	}
+	slots := p.slots
+	if watch {
+		slots = p.watchSlots
+	}
 	select {
-	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		fail(429, errors.New("PBX busy; retry this request"))
 		return
@@ -214,6 +231,10 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
 		fail(400, errors.New("invalid PBX request body"))
+		return
+	}
+	if watch != (req.Op == "watch-deliveries") {
+		fail(400, errors.New("unexpected PBX operation"))
 		return
 	}
 	if admin && req.Op == "stop" {
@@ -237,16 +258,12 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	// Serialize enrollment, binding rotation and request replay for each Line.
-	// The fixed set of locks bounds allocation for unknown Line names.
-	h := sha256.Sum256([]byte(req.Line))
-	lock := p.lines[binary.BigEndian.Uint32(h[:4])%uint32(len(p.lines))]
-	select {
-	case lock <- struct{}{}:
-	case <-ctx.Done():
-		fail(408, ctx.Err())
+	// Only requests for this exact Line contend, even when a CO is offline.
+	unlock, err := p.lockLine(ctx, req.Line)
+	if err != nil {
+		fail(408, err)
 		return
 	}
-	unlock := sync.OnceFunc(func() { <-lock })
 	defer unlock()
 	dir := filepath.Join(p.home, "lines", req.Line)
 	var line pbxLine
@@ -261,7 +278,20 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(resp)
 		return
 	}
-	err := wizardLoad(pbxRegistry(dir), &line)
+	err = wizardLoad(pbxRegistry(dir), &line)
+	if admin && req.Op == "connect" && (err == nil || os.IsNotExist(err)) {
+		if err == nil && !line.valid(req.Line) {
+			fail(409, errors.New("invalid PBX Line registry"))
+			return
+		}
+		resp, err := p.connectTrunk(ctx, dir, line, req)
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
 	if os.IsNotExist(err) && admin && req.Op == "create" {
 		msg, err := p.createLine(ctx, req.Line, dir)
 		if err != nil {
@@ -279,28 +309,43 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if line.Name != req.Line || !pbxHex(line.ID, 16) || !pbxHex(line.Descriptor, 32) || !pbxHex(line.Credential, 32) || line.Extensions == nil {
-		fail(409, errors.New("invalid local Line registry"))
+	if !line.valid(req.Line) {
+		fail(409, errors.New("invalid PBX Line registry"))
 		return
 	}
-	id, _ := hex.DecodeString(line.ID)
-	_, digest, _, found := p.engine.LineDescriptor(id)
-	if !found || fmt.Sprintf("%x", digest) != line.Descriptor {
-		fail(409, errors.New("registered Line is missing from the verified PBX store"))
-		return
+	if line.ClientDir == "" {
+		id, _ := hex.DecodeString(line.ID)
+		_, digest, _, found := p.engine.LineDescriptor(id)
+		if !found || fmt.Sprintf("%x", digest) != line.Descriptor {
+			fail(409, errors.New("registered Line is missing from the verified PBX store"))
+			return
+		}
 	}
 	var resp pbxReply
 	if admin {
 		resp, err = p.adminOperation(ctx, dir, &line, req)
 	} else {
 		b := line.Extensions[req.Ext]
-		if req.LineID != line.ID || !validComponent(req.Ext) || req.Revision == 0 || req.Revision != b.Revision || !pbxEqual(b.TokenHash, pbxTokenHash(token)) {
+		if !pbxBound(line, req, token) {
 			fail(403, errors.New("session is stale or outside its Extension binding"))
 			return
 		}
-		if req.Op == "check" {
+		if watch {
+			t := p.trunk(line.Name)
+			unlock()
+			resp.Tag, err = t.wait(ctx, req.Ext, req.Expect)
+			if err == nil {
+				var latest pbxLine
+				if err = wizardLoad(pbxRegistry(dir), &latest); err == nil && (latest.Paused || !pbxBound(latest, req, token)) {
+					err = errors.New("Extension binding changed")
+				}
+			}
+		} else if req.Op == "check" {
+			resp.Trunk = line.ClientDir != ""
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
 			resp.Workspace, resp.Provider = b.Workspace, b.Provider
+		} else if req.Op == "deliveries" && line.ClientDir != "" {
+			resp.Notices, err = p.trunkDeliveries(ctx, line, req.Ext)
 		} else {
 			resp.Message, err = pbxOperation(ctx, dir, line, req, &resp)
 		}
@@ -364,7 +409,7 @@ func pbxLineNames(home string) ([]string, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if line.Name != entry.Name() || !pbxHex(line.ID, 16) {
+		if !line.valid(entry.Name()) {
 			return nil, errors.New("invalid local Line registry")
 		}
 		names = append(names, line.Name)
@@ -376,16 +421,36 @@ func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLi
 	out := pbxReply{LineID: line.ID}
 	switch r.Op {
 	case "observe":
-		return pbxObserve(ctx, dir, *line, r)
+		return p.observe(ctx, dir, *line, r)
+	case "disconnect":
+		if line.ClientDir == "" {
+			return out, errors.New("this Line is hosted by the local PBX")
+		}
+		line.Paused = true
+		if err := writeState(pbxRegistry(dir), line); err != nil {
+			return out, err
+		}
+		p.stopTrunk(line.Name)
+		out.Message = "Trunk disconnected · " + line.Name
+		return out, nil
 	case "create", "info":
+		if r.Op == "create" && line.ClientDir != "" {
+			return out, errors.New("Line name already belongs to a Trunk")
+		}
 		var names []string
 		for n := range line.Extensions {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		out.Message = fmt.Sprintf("Local Line %s · %s\nExtensions: %s", line.Name, line.ID, strings.Join(names, ", "))
+		if line.ClientDir != "" {
+			detail := "disconnected"
+			if t := p.trunk(line.Name); t != nil {
+				_, detail = t.status()
+			}
+			out.Message = fmt.Sprintf("Trunk %s · %s · %s\nExtensions: %s", line.Name, line.ID, detail, strings.Join(names, ", "))
+		}
 		return out, nil
-
 	}
 	if !validComponent(r.Ext) || strings.ToLower(r.Ext) != r.Ext {
 		return out, errors.New("choose a lowercase Extension name (letters, digits, hyphens or underscores)")
@@ -486,4 +551,42 @@ func pbxRPC(ctx context.Context, path, token string, req *pbxRequest) (pbxReply,
 		return out, fmt.Errorf("PBX: %s", out.Error)
 	}
 	return out, nil
+}
+
+func pbxBound(line pbxLine, req pbxRequest, token string) bool {
+	b := line.Extensions[req.Ext]
+	return req.LineID == line.ID && validComponent(req.Ext) && req.Revision != 0 && req.Revision == b.Revision && pbxEqual(b.TokenHash, pbxTokenHash(token))
+}
+
+type pbxLineLock struct {
+	held  chan struct{}
+	users int
+}
+
+// References count holders and waiters. The request slot limits bound the map
+// even when clients supply a long sequence of unknown Line names.
+func (p *pbxService) lockLine(ctx context.Context, name string) (func(), error) {
+	p.lineMu.Lock()
+	lock := p.lines[name]
+	if lock == nil {
+		lock = &pbxLineLock{held: make(chan struct{}, 1)}
+		p.lines[name] = lock
+	}
+	lock.users++
+	p.lineMu.Unlock()
+	drop := func() {
+		p.lineMu.Lock()
+		defer p.lineMu.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(p.lines, name)
+		}
+	}
+	select {
+	case lock.held <- struct{}{}:
+		return sync.OnceFunc(func() { <-lock.held; drop() }), nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
 }

@@ -4,6 +4,27 @@ The workstation PBX hosts a Line on one Mac or Linux machine. Two Extensions can
 
 For a first live trial, use the native Switchboard. The operator watches the Line in one terminal and each assistant runs in its own terminal. The PBX works offline. The assistant may still need its provider account and network connection.
 
+## Connect this PBX to a team relay
+
+Use this flow when a teammate already hosts the Line and your workstation has completed **Join a line**. Choose the private `client/` directory produced by pairing. It must belong to your OS account and contain an activated member credential with the current reader key. Your administrator sets how many actors that credential may declare.
+
+1. Open **Actions → Workstation PBX → Connect enrolled workstation**. Give the Line a new local name such as `team`, choose the member directory, and apply. The Switchboard selects **PBX · team**. The local name can differ between workstations. The signed descriptor and credential identify the connection.
+2. Open **Add Extension**, select **PBX · team**, and enter the actor name that colleagues should call. An existing live actor belonging to this credential can be reused. A new name uses one of the available actor slots. Select the provider and checkout, review, and apply. Repeat for the other assistants on this workstation.
+3. Have a teammate call one Extension by its actor name. The addressed Extension can ring, read, reply and acknowledge the notice. Open **Topology** to see remote actors and their namespaces. The **Line Status** pane shows whether the Trunk uses a shared wait or shared polling.
+4. To pause, choose **Workstation PBX → Disconnect Trunk**. To resume, connect with the same local name and member directory. The existing bindings, transcripts and outstanding receipts persist. Disconnection affects this PBX. Credential revocation is a separate administrator operation.
+
+From the CLI, connect, inspect and disconnect with these commands.
+
+```sh
+yip pbx line connect team --client-dir "$HOME/team-workstation/client"
+yip pbx line info team
+yip pbx line disconnect team
+```
+
+Each running PBX maintains one authenticated upstream wait per connected Line. When it learns of a change, it verifies the signed log, records addressed notices locally and wakes the corresponding Codex or Claude Channels Ringer. A quiet Switchboard reuses the verified checkpoint. Calls and replies use separate authenticated sessions so a waiting Extension can receive a reply while another is sending. Older relays use a single periodic refresh for the workstation.
+
+After an outage or PBX restart, the PBX reconnects from its durable checkpoint. **Show Line and Extensions** reports connection errors during recovery. A disconnected route resumes only after an explicit connect. Offline Lines remain available throughout. For a backup, stop the PBX and other writers to the member directory, then preserve both the private PBX home and the external member directory at their registered paths.
+
 ## Set up the live trial in Switchboard
 
 1. Open the Switchboard from the release archive with `./yip switchboard`. Choose **Actions → Create a Line**. Leave **Workstation PBX Line** selected, enter a lowercase name such as `studio`, then **Review → Apply**. The board switches to **PBX · studio**.
