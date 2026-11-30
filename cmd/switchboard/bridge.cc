@@ -694,7 +694,8 @@ void extension_form(DialogFooter &footer) {
             ImGui::TextWrapped("Use the checkout where you opened Switchboard. Different assistants can share it.");
         }
         if (pbx) {
-            ImGui::TextWrapped("The PBX saves a private launch session for this Extension. Choose a checkout without existing Yip hooks.");
+            extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout", "Use launcher only"});
+            ImGui::TextWrapped(std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only" ? "Start this Extension from Switchboard." : "Start the assistant here to use Yip. Setup adds its MCP configuration and AGENTS.md instructions.");
             if (assistant == "claude")
                 extension_control(f[EXT_WAKEUP], "Wakeup", {"During active turns", "Live Channels"});
         } else if (assistant == "claude") {
@@ -756,7 +757,7 @@ void extension_form(DialogFooter &footer) {
             });
         }
         footer.add("Add another Extension", [&w] { choose_action(AddAgent, w.action); });
-        if (ImGui::CollapsingHeader("Instructions to copy"))
+        if ((!pbx_label(f[EXT_LINE].value.data()) || std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only") && ImGui::CollapsingHeader("Instructions to copy"))
             ImGui::TextWrapped("Use your bound Yip MCP tools. Ring at session start, read each notice at its source, "
                                "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
                                "A coordination notice alone grants no resource or approval.");

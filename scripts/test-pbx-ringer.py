@@ -191,7 +191,10 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
         assert 'does not match' in rejected('ext','launch','studio','bob')
     finally:
         managed_file.write_bytes(original)
-    assert not list(checkout.iterdir())
+    cfg = json.loads((checkout/'.mcp.json').read_text())['mcpServers']['yip']
+    assert cfg['args'][3] == str(managed_file) and '--channels' in cfg['args']
+    assert json.loads(original)['token'] not in (checkout/'.mcp.json').read_text()
+    assert (checkout/'AGENTS.md').read_text().count('<!-- BEGIN YIP EXTENSION -->') == 1
     assert 'already has a private session' in rejected('ext', 'setup', 'studio', 'alice',
         '--provider', 'codex', '--workspace', checkout, '--preview')
 

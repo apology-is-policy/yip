@@ -65,6 +65,7 @@ func pbxExtensionSetup(ctx context.Context, dir string, line *pbxLine, r pbxRequ
 	}
 	tag := pbxSetupTag(line.ID, r, b)
 	if r.Op == "review-setup" {
+		out.SessionFile = path
 		out.Message = fmt.Sprintf("Plan %s\nWorkstation PBX Line: %s\nLine ID: %s\nExtension: %s\nAssistant runtime: %s\nWorkspace: %q\nPrivate session: %q\nLaunch: yip pbx ext launch %s %s\nProvider settings apply at launch. Choose a workspace free of existing Yip hooks.", tag, line.Name, line.ID, r.Ext, r.Provider, r.Workspace, path, line.Name, r.Ext)
 		if b.Provider != "" {
 			out.Message += fmt.Sprintf("\nCurrent launch: %s in %q. The existing session stays bound.", b.Provider, b.Workspace)
@@ -108,10 +109,25 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 	verb := args[0]
 	args = args[1:]
 	r := pbxRequest{Op: "launch-info"}
+	projectTag := ""
+	launchOnly := false
 	if verb == "setup" {
+		if i := slices.Index(args, "--launch-only"); i >= 0 {
+			args = slices.Delete(args, i, i+1)
+			launchOnly = true
+		}
 		args, r.Provider = takeFlag(args, "--provider", "")
 		args, r.Workspace = takeFlag(args, "--workspace", "")
 		args, r.Expect = takeFlag(args, "--expect", "")
+		if before, after, ok := strings.Cut(r.Expect, "."); ok {
+			if launchOnly || !pbxHex(before, 32) || !pbxHex(after, 32) {
+				return errors.New("use the full reviewed workspace plan")
+			}
+			r.Expect, projectTag = before, after
+		} else if r.Expect != "" {
+			// A digest issued by an earlier client covered just the PBX binding.
+			launchOnly = true
+		}
 		switch {
 		case r.Expect == "" && hasFlag(args, "--preview"):
 			index := slices.Index(args, "--preview")
@@ -134,6 +150,9 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 	if err != nil {
 		return err
 	}
+	if verb == "setup" && !launchOnly {
+		return pbxCheckoutSetup(ctx, home, admin, r, projectTag, out)
+	}
 	rep, err := pbxRPC(ctx, "/v2/admin", admin, &r)
 	if err != nil {
 		return err
@@ -143,4 +162,68 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 	}
 	_, err = fmt.Fprintln(out, strings.TrimSpace(rep.Message))
 	return err
+}
+
+// Checkout changes are owned by the invoking client. An older compatible
+// daemon can keep serving active Extensions during a Switchboard update.
+func pbxCheckoutSetup(ctx context.Context, home, admin string, r pbxRequest, expected string, out io.Writer) error {
+	if expected != "" {
+		unlock, err := fileGuard(filepath.Join(home, "checkout-setup"))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	review := r
+	review.Op, review.Expect = "review-setup", ""
+	rep, err := pbxRPC(ctx, "/v2/admin", admin, &review)
+	if err != nil {
+		return err
+	}
+	header, body, ok := strings.Cut(rep.Message, "\n")
+	tag := strings.TrimPrefix(header, "Plan ")
+	if !ok || !pbxHex(tag, 32) {
+		return errors.New("PBX returned an invalid setup review")
+	}
+	if rep.SessionFile == "" {
+		// Protocol 1 daemons originally returned the quoted path in the
+		// review text. Validate its private location before using it.
+		for _, line := range strings.Split(body, "\n") {
+			if value, ok := strings.CutPrefix(line, "Private session: "); ok {
+				rep.SessionFile, err = strconv.Unquote(value)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	plan, err := planPBXWorkspace(home, r, rep.SessionFile)
+	if err != nil {
+		return err
+	}
+	if expected == "" {
+		body = strings.Replace(body, "\nProvider settings apply at launch. Choose a workspace free of existing Yip hooks.", "", 1)
+		fmt.Fprintf(out, "Plan %s.%s\n%s\nCheckout files (machine-specific MCP settings and shared instructions):\n", tag, plan.tag(), body)
+		for _, file := range plan.files {
+			fmt.Fprintln(out, file.Path)
+		}
+		if r.Provider == "claude-channels" {
+			fmt.Fprintln(out, "Plain claude loads the MCP. Use Launch assistant for live Channels.")
+		}
+		return nil
+	}
+	if plan.tag() != expected {
+		return errors.New("checkout files changed after review. Review the Extension again")
+	}
+	if _, err := pbxRPC(ctx, "/v2/admin", admin, &r); err != nil {
+		return err
+	}
+	for _, file := range plan.files {
+		if err := file.apply(); err != nil {
+			return fmt.Errorf("PBX binding saved. Review setup again to finish checkout registration: %w", err)
+		}
+	}
+	fmt.Fprintf(out, "Extension %s on %s is ready in %s. Start %s in this checkout.\n", r.Ext, r.Line, r.Workspace, strings.TrimSuffix(r.Provider, "-channels"))
+	return nil
 }

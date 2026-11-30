@@ -300,8 +300,10 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         (evidence/'worktree-extension-review.txt').write_text('\n'.join(terminal_rows(output,160,44)))
                         assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
                         os.write(master, b'\x1b[21~')
-                        wait_for(lambda: extension_text('Launch assistant'), 'managed Extension ready')
+                        wait_for(lambda: extension_text('Installed: desk on') and extension_text('Launch assistant'), 'managed Extension ready')
                         assert (root/'.mcp.json').read_bytes() == registration
+                        assert '--channels' in json.loads((worktree/'.mcp.json').read_text())['mcpServers']['yip']['args']
+                        assert 'delivery_ack' in (worktree/'AGENTS.md').read_text()
                         cli('pbx', 'ext', 'add', 'fixture-pbx', 'caller')
                         cli('pbx', 'ext', 'bind', 'fixture-pbx', 'caller', '--out', str(root/'caller'))
                         cli('pbx', 'call', 'desk', 'Morning check', '--session', str(root/'caller'),

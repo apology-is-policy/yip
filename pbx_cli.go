@@ -24,7 +24,7 @@ const pbxHelp = `yip pbx start | status | stop
 yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
-yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace DIR (--preview | --expect PLAN)
+yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace DIR [--launch-only] (--preview | --expect PLAN)
 yip pbx ext launch LINE EXT
 yip pbx mcp | mcp-config [--codex | --channels] --session FILE
 yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
