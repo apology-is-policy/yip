@@ -1,0 +1,318 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/apology-is-policy/yip/internal/pbxipc"
+)
+
+// Only these addressed, verified notices cross the Extension socket. The
+// subscriber gets another page as it acknowledges the current one.
+const pbxNoticeBatch = 64
+
+type pbxNotice struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Call string `json:"call"`
+	Seq  uint64 `json:"seq"`
+}
+
+func (n pbxNotice) text() string {
+	return fmt.Sprintf("PBX %s %s (seq %d)", strings.ToUpper(n.Kind), n.Call, n.Seq)
+}
+
+func (s pbxSession) rpc(ctx context.Context, r pbxRequest) (pbxReply, error) {
+	r.Line, r.LineID, r.Ext, r.Revision = s.Line, s.LineID, s.Ext, s.Revision
+	return pbxRPC(ctx, "/v2/extension", s.Token, &r)
+}
+
+func (s pbxSession) pending() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	rep, err := s.rpc(ctx, pbxRequest{Op: "deliveries"})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rep.Notices))
+	for _, n := range rep.Notices {
+		out[n.ID] = n.text()
+	}
+	return out, nil
+}
+
+func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Reader, out io.Writer) error {
+	args, path := takeFlag(args, "--session", os.Getenv("YIP_PBX_SESSION"))
+	s, err := readPBXSession(path)
+	if err != nil {
+		return err
+	}
+	mode := "stdio"
+	if len(args) == 1 && (args[0] == "--codex" || args[0] == "--channels") {
+		mode = strings.TrimPrefix(args[0], "--")
+	} else if len(args) != 0 {
+		return errors.New(pbxHelp)
+	}
+
+	if op == "mcp-config" {
+		return pbxRingerConfig(out, home, path, mode)
+	}
+	if _, err = pbxStart(ctx, home); err != nil {
+		return err
+	}
+	if _, err = s.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
+		return err
+	}
+
+	// This command is a dedicated provider subprocess. Keep the existing
+	// transport's owner locks, probes and send attempts private to this
+	// binding. A replacement binding cannot inherit another chat's address.
+	runtimeDir := filepath.Join(home, "ringers", s.LineID, s.Ext, strconv.FormatUint(s.Revision, 10))
+	if err = pbxipc.EnsureHome(runtimeDir); err != nil {
+		return err
+	}
+	for _, key := range []string{"YIP_HOME", "YIP_ROOT"} {
+		if err = os.Setenv(key, runtimeDir); err != nil {
+			return err
+		}
+	}
+	if err = os.Unsetenv("YIP_LDR_DIR"); err != nil {
+		return err
+	}
+	activeLine = s.Line
+	var warning string
+	switch mode {
+	case serveChannels:
+		err = RegisterChannel(s.Ext, false)
+	case serveCodex:
+		warning, err = ensureCodexEndpoint(s.Ext)
+	}
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		return errors.New(warning)
+	}
+	return serveMCP(s.Ext, mode, in, out, &s)
+}
+
+type pbxMCPConfig struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+}
+
+func pbxConfig(home, path, mode string) (pbxMCPConfig, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return pbxMCPConfig{}, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return pbxMCPConfig{}, err
+	}
+	args := []string{"pbx", "mcp", "--session", path}
+	if mode != "stdio" {
+		args = append(args, "--"+mode)
+	}
+	return pbxMCPConfig{bin, args, map[string]string{"YIP_V2_HOME": home}}, nil
+}
+
+func (c pbxMCPConfig) claudeJSON() ([]byte, error) {
+	return json.MarshalIndent(map[string]map[string]pbxMCPConfig{"mcpServers": {"yip": c}}, "", "  ")
+}
+
+// These JSON strings and arrays are valid TOML literals. They are passed as
+// individual arguments to Codex, including when paths contain whitespace.
+func (c pbxMCPConfig) tomlValues() (command, args, home string) {
+	cmd, _ := json.Marshal(c.Command)
+	argv, _ := json.Marshal(c.Args)
+	root, _ := json.Marshal(c.Env["YIP_V2_HOME"])
+	return string(cmd), string(argv), string(root)
+}
+func pbxRingerConfig(out io.Writer, home, path, mode string) error {
+	cfg, err := pbxConfig(home, path, mode)
+	if err != nil {
+		return err
+	}
+	if mode == serveCodex {
+		bin, args, root := cfg.tomlValues()
+		_, err = fmt.Fprintf(out, "[mcp_servers.yip]\ncommand = %s\nargs = %s\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = %s\n", bin, args, root)
+	} else {
+		var data []byte
+		data, err = cfg.claudeJSON()
+		if err == nil {
+			_, err = fmt.Fprintln(out, string(data))
+		}
+	}
+	return err
+}
+
+func launchPBXAssistant(ctx context.Context, home string, args []string) error {
+	args, path := takeFlag(args, "--session", os.Getenv("YIP_PBX_SESSION"))
+	args, dir := takeFlag(args, "--workspace", "")
+	if len(args) != 1 {
+		return errors.New(pbxHelp)
+	}
+	provider := args[0]
+	bin, mode := provider, "stdio"
+	switch provider {
+	case "codex":
+		mode = serveCodex
+	case "claude-channels":
+		bin, mode = "claude", serveChannels
+	case "claude":
+	default:
+		return errors.New("choose codex, claude or claude-channels")
+	}
+	executable, err := exec.LookPath(bin)
+	if err != nil {
+		return err
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		return err
+	}
+	session, err := readPBXSession(path)
+	if err != nil {
+		return err
+	}
+	cfg, err := pbxConfig(home, path, mode)
+	if err != nil {
+		return err
+	}
+	if _, err = pbxStart(ctx, home); err != nil {
+		return err
+	}
+	if _, err = session.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
+		return err
+	}
+	if dir != "" {
+		if err = os.Chdir(dir); err != nil {
+			return err
+		}
+	}
+	argv := []string{bin}
+	if mode == serveCodex {
+		cmd, mcpArgs, root := cfg.tomlValues()
+		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
+	} else {
+		data, err := cfg.claudeJSON()
+		if err != nil {
+			return err
+		}
+		argv = append(argv, "--mcp-config", string(data))
+		if mode == serveChannels {
+			argv = append(argv, "--dangerously-load-development-channels", "server:yip")
+		}
+	}
+	return syscall.Exec(executable, argv, os.Environ())
+}
+
+func pbxTools(channels bool) []toolDef {
+	request := str("Optional stable 32-character lowercase hexadecimal request ID. Reuse for an interrupted write.")
+	defs := []toolDef{
+		{Name: "ring", Description: "Show calls awaiting this Extension.", InputSchema: obj(map[string]any{})},
+		{Name: "read", Description: "Read a page of a call involving this Extension.", InputSchema: obj(map[string]any{"call": str("Call ID"), "since": num("Number of turns to skip")}, "call")},
+		{Name: "call", Description: "Call another Extension on this Line and send the first turn.", InputSchema: obj(map[string]any{"peer": str("Peer Extension"), "subject": str("Call subject"), "body": str("First turn"), "request_id": request}, "peer", "subject", "body")},
+		{Name: "say", Description: "Reply on a call when you hold its floor.", InputSchema: obj(map[string]any{"call": str("Call ID"), "body": str("Reply"), "request_id": request}, "call", "body")},
+		{Name: "bye", Description: "Close your side of a call.", InputSchema: obj(map[string]any{"call": str("Call ID"), "request_id": request}, "call")},
+		{Name: "result", Description: "Look up this Extension's durable write receipt.", InputSchema: obj(map[string]any{"request_id": request}, "request_id")},
+		{Name: "deliveries", Description: "List up to 64 unacknowledged notices addressed to this Extension, oldest first.", InputSchema: obj(map[string]any{})},
+		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading the call.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+	}
+	if channels {
+		defs = append(defs, toolDef{Name: "channel_ack", Description: "Confirm a probe received on this Channels connection.", InputSchema: obj(map[string]any{"id": str("Received probe ID")}, "id")})
+	}
+	return annotated(defs)
+}
+
+func (s *server) pbxTool(name string, a map[string]any) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	r := pbxRequest{Op: name, Call: argStr(a, "call"), Peer: argStr(a, "peer"), Subject: argStr(a, "subject"), Body: argStr(a, "body"), RequestID: argStr(a, "request_id"), NoticeID: argStr(a, "id")}
+	switch name {
+	case "call", "say", "bye":
+		if _, ok := a["request_id"]; !ok {
+			id, err := pbxSecret(16)
+			if err != nil {
+				return "", err
+			}
+			r.RequestID = id
+		}
+		if !pbxHex(r.RequestID, 16) {
+			return "", errors.New("request_id must be 32 lowercase hexadecimal digits")
+		}
+	case "read":
+		if n, ok := a["since"]; ok {
+			v, ok := n.(float64)
+			if !ok || v < 0 || v != float64(int(v)) || int(v) < 0 {
+				return "", errors.New("since must be a nonnegative integer")
+			}
+			r.After = int(v)
+		}
+	case "ring", "deliveries", "delivery_ack", "result":
+	case "channel_ack":
+		if !s.channelMode || !s.initialized {
+			return "", errors.New("probe requires the receiving Channels connection")
+		}
+		r.Op = "check"
+	default:
+		return "", fmt.Errorf("unknown PBX tool %q", name)
+	}
+	rep, err := s.pbx.rpc(ctx, r)
+	if pbxOffline(err) {
+		home, e := pbxipc.Home()
+		if e != nil {
+			return "", e
+		}
+		if _, e = pbxStart(ctx, home); e != nil {
+			return "", e
+		}
+		rep, err = s.pbx.rpc(ctx, r)
+	}
+	if err != nil {
+		if r.RequestID != "" {
+			return "", fmt.Errorf("request %s: %w", r.RequestID, err)
+		}
+		return "", err
+	}
+	switch name {
+	case "channel_ack":
+		return "Channel probe acknowledged", acknowledgeChannel(s.me, s.channel, r.NoticeID)
+	case "deliveries":
+		if len(rep.Notices) == 0 {
+			return "No pending deliveries.", nil
+		}
+		var b strings.Builder
+		for _, n := range rep.Notices {
+			fmt.Fprintf(&b, "%s %s\n", n.ID, n.text())
+		}
+		return b.String(), nil
+	case "delivery_ack":
+		// Persist at the source first. A retry can complete the transport's
+		// local receipt after an interruption between these two writes.
+		if s.channelMode || s.codexMode {
+			err = editEndpoint(s.me, func(ep *Endpoint) error {
+				for i := range ep.Events {
+					if ep.Events[i].ID == r.NoticeID {
+						ep.Events[i].Status = "read"
+						break
+					}
+				}
+				return nil
+			})
+		}
+	}
+	return rep.Message, err
+}

@@ -320,7 +320,7 @@ func (s *server) codexTick() error {
 	if send == nil {
 		send = codexSender
 	}
-	_, err = dispatchEndpoint(s.me, "codex", thread, send)
+	_, err = dispatchWithPBX(s.me, "codex", thread, send, s.pbx)
 	if errors.Is(err, errNotOwner) {
 		return nil // rebound between our check and the dispatch; next tick decides
 	}
@@ -353,7 +353,7 @@ func (s *server) codexRecoveryTick() error {
 	if send == nil {
 		send = codexSender
 	}
-	_, err = dispatchEndpoint(s.me, "codex", ep.Thread, send)
+	_, err = dispatchWithPBX(s.me, "codex", ep.Thread, send, s.pbx)
 	if errors.Is(err, errNotOwner) {
 		return nil // binding changed; next tick follows the recorded destination
 	}

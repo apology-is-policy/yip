@@ -74,7 +74,22 @@ var hostFolder = pathField("Private relay host folder", "--workspace")
 var inviteFolder = pathField("Private folder for this invitation", "--workspace")
 var memberFolder = pathField("Private workstation folder", "--workspace")
 var exchangeFolder = pathField("Authenticated exchange folder", "--exchange")
+var pbxLineField = field("PBX Line", "")
+var pbxExtension = field("Extension name", "")
+var pbxSessionFile = pathField("Private session file", "--session")
+var pbxCheckout = pathField("Working directory", "--workspace")
+
 var actions = []boardAction{
+	form("Workstation PBX", "Create offline Line", "pbx line create", pbxLineField),
+	form("Workstation PBX", "Add Extension", "pbx ext add", pbxLineField, pbxExtension),
+	form("Workstation PBX", "Bind Extension", "pbx ext bind", pbxLineField, pbxExtension, pathField("Private session file", "--out")),
+	form("Workstation PBX", "Launch Codex", "pbx launch codex", pbxSessionFile, pbxCheckout),
+	form("Workstation PBX", "Launch Claude", "pbx launch claude", pbxSessionFile, pbxCheckout),
+	form("Workstation PBX", "Launch Claude with Channels", "pbx launch claude-channels", pbxSessionFile, pbxCheckout),
+	form("Workstation PBX", "Show MCP configuration", "pbx mcp-config", pbxSessionFile),
+	form("Workstation PBX", "Show Line and Extensions", "pbx line info", pbxLineField),
+	form("Workstation PBX", "List offline Lines", "pbx line list"),
+	form("Workstation PBX", "PBX status", "pbx status"),
 	form("Set up a relay", "Create host identity", "ldr wizard host", hostFolder, field("Public HTTPS URL", "--url"), toggle("Use a WebSocket tunnel", "--tunnel")),
 	form("Set up a relay", "Prepare keys and sign line", "ldr wizard prepare", setupFolder, pathField("Host identity from relay", "--in"), optionalPath("First root key location", "--root-a"), optionalPath("Second root key location", "--root-b"), optionalPath("Operator key location", "--operator-key")),
 	form("Set up a relay", "Provision on relay host", "ldr wizard provision", hostFolder, pathField("Signed line from operator", "--in")),

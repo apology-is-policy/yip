@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -18,10 +19,10 @@ from terminal_screen import terminal_rows
 binary = str(Path(sys.argv[1]).resolve())
 evidence = Path(sys.argv[2]).resolve()
 evidence.mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
+with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStack() as cleanup:
     root = Path(tmp)
     env = dict(os.environ, HOME=str(root), YIP_ROOT=str(root/'line'), YIP_HOME=str(root/'home'),
-               YIP_LINE='isolated-ui-fixture', TERM='xterm-256color')
+               YIP_V2_HOME=str(root/'v2'), YIP_LINE='isolated-ui-fixture', TERM='xterm-256color')
     env.pop('NO_COLOR', None)
     def cli(*args, body=None):
         return subprocess.run([binary, *args], input=body, text=True, env=env,
@@ -208,7 +209,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                 os.write(master,b'\x1b')
                 drain(.3)
 
-                for title, field in [('Set up a relay', 'Public HTTPS URL'),
+                for title, field in [('Workstation PBX', 'PBX Line'),
+                                     ('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),
                                      ('Join a line', 'Pairing ticket from operator'),
                                      ('Bring this Line onto a Trunk', 'Enrolled client directory')]:
@@ -220,6 +222,20 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                              f'{title} first step')
                     (evidence/(title.replace(' ', '-')+'.txt')).write_text(
                         '\n'.join(terminal_rows(output,160,44)))
+                    if title == 'Workstation PBX':
+                        cleanup.callback(cli, 'pbx', 'stop')
+                        click_label(field, row_offset=1)
+                        os.write(master, b'fixture-pbx')
+                        wait_for(lambda: extension_text('fixture-pbx'), 'offline Line name')
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'offline Line review')
+                        assert not (root/'v2'/'lines'/'fixture-pbx').exists()
+                        click_label('Apply')
+                        wait_for(lambda: extension_text('Next step'), 'created offline Line')
+                        click_label('Next step')
+                        wait_for(lambda: extension_text('Extension name'), 'add PBX Extension')
+                        assert extension_text('fixture-pbx')
+                        assert 'fixture-pbx' in cli('pbx', 'line', 'list')
                     if title == 'Bring this Line onto a Trunk':
                         click_label('Status')
                         wait_for(lambda: extension_text('Local routing'), 'Trunk status before cutover')

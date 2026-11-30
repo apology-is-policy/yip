@@ -23,6 +23,8 @@ const pbxHelp = `yip pbx start | status | stop
 yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
+yip pbx mcp | mcp-config [--codex | --channels] --session FILE
+yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
 yip pbx ring | read CALL [--since TURN] | result REQUEST_ID
 yip pbx call PEER SUBJECT [--request-id ID] < message.txt
 yip pbx say CALL [--request-id ID] < reply.txt
@@ -247,6 +249,12 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	op := args[0]
 	rest := args[1:]
+	if op == "launch" {
+		return launchPBXAssistant(ctx, home, rest)
+	}
+	if op == "mcp" || op == "mcp-config" {
+		return pbxRingerCLI(ctx, home, op, rest, in, out)
+	}
 	if op == "serve" {
 		if len(rest) != 0 {
 			return errors.New(pbxHelp)

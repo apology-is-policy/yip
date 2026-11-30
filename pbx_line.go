@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/apology-is-policy/yip/ldrclient"
 	"github.com/apology-is-policy/yip/ldrcore"
@@ -45,6 +46,7 @@ type pbxRequest struct {
 	Call      string `json:"call,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 	After     int    `json:"after_turn,omitempty"`
+	NoticeID  string `json:"notice_id,omitempty"`
 }
 
 func pbxMember(dir string) string   { return filepath.Join(dir, "client") }
@@ -199,7 +201,7 @@ type pbxWriteReceipt struct {
 	LifecycleRev int64
 }
 
-func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest) (string, error) {
+func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, reply *pbxReply) (string, error) {
 	cl, s, err := openPBXClient(ctx, dir, line)
 	if err != nil {
 		return "", err
@@ -209,7 +211,7 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest) (
 	switch r.Op {
 	case "call", "say", "bye":
 		err = cl.PrepareForMutation(ctx, s, ldrcrypto.PrincipalCredential)
-	case "ring", "read", "result":
+	case "ring", "read", "result", "deliveries", "delivery_ack":
 		_, err = cl.Sync(ctx, s)
 	default:
 		return "", errors.New("unknown Extension operation")
@@ -222,6 +224,27 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest) (
 		return "", errors.New("Extension no longer owns a live actor")
 	}
 	switch r.Op {
+	case "deliveries", "delivery_ack":
+		if _, err := cl.ScanDelivery(); err != nil {
+			return "", err
+		}
+		prefix := "pbx:" + line.ID + ":"
+		if r.Op == "delivery_ack" {
+			id, ok := strings.CutPrefix(r.NoticeID, prefix)
+			if !ok {
+				return "", errors.New("delivery ID belongs to a different Line")
+			}
+			return "Read receipt recorded", cl.AckActorNotice(r.Ext, id)
+		}
+		for _, n := range cl.DeliverableNotices() {
+			if n.Actor == r.Ext {
+				reply.Notices = append(reply.Notices, pbxNotice{ID: prefix + n.ID, Kind: n.Kind, Call: n.Target, Seq: n.Seq})
+				if len(reply.Notices) == pbxNoticeBatch {
+					break
+				}
+			}
+		}
+		return "", nil
 	case "ring":
 		calls, err := cl.ListCallSummaries(ctx, s, r.Ext, false)
 		if err != nil {
