@@ -429,6 +429,13 @@ func (s *swallowResponseWriter) WriteHeader(int)             {}
 func (s *swallowResponseWriter) Write(b []byte) (int, error) { return len(b), nil }
 
 func TestWizardPairRecoveryRegressions(t *testing.T) {
+	// Preparing proofs and syncing both stores can take several seconds under
+	// the race detector. Give the ceremony time to reach the chosen boundary,
+	// then wait for that ticket's actual expiration before exercising recovery.
+	const expirySetupWindow = 15 * time.Second
+	waitForExpiry := func(ticket ldrclient.PairTicket) {
+		time.Sleep(time.Until(time.UnixMilli(int64(ticket.ExpiresMS))))
+	}
 	base := t.TempDir()
 	path := func(parts ...string) string { return filepath.Join(append([]string{base}, parts...)...) }
 
@@ -769,7 +776,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shortTicket, err := ldrclient.NewPairTicket(expDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	shortTicket, err := ldrclient.NewPairTicket(expDesc, uint64(time.Now().Add(expirySetupWindow).UnixMilli()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +801,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	epochDialFault.Store(1)
 	wizard(false, "inv-exp", "pair-invite", "")
 	epochDialFault.Store(0)
-	time.Sleep(1900 * time.Millisecond)
+	waitForExpiry(shortTicket)
 
 	// Ticket is now expired: pair-invite still finishes key_epoch_activate and returns manual Activate guidance!
 	expMsg1, _ := wizard(true, "inv-exp", "pair-invite", "")
@@ -843,7 +850,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feTicket, err := ldrclient.NewPairTicket(feDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	feTicket, err := ldrclient.NewPairTicket(feDesc, uint64(time.Now().Add(expirySetupWindow).UnixMilli()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -870,7 +877,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	if exists, _ := wizardExists(path("inv-first-exp", "proof.cbor")); !exists {
 		t.Fatal("expected proof.cbor to be saved on disk before expiry")
 	}
-	time.Sleep(1900 * time.Millisecond)
+	waitForExpiry(feTicket)
 	if _, expAdmitErr := wizard(false, "inv-first-exp", "pair-invite", ""); expAdmitErr == nil || !strings.Contains(expAdmitErr.Error(), "expired") {
 		t.Fatalf("first admission after ticket expiry must fail closed, got: %v", expAdmitErr)
 	}
@@ -1030,7 +1037,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peTicket, err := ldrclient.NewPairTicket(peDesc, uint64(time.Now().Add(1800*time.Millisecond).UnixMilli()))
+	peTicket, err := ldrclient.NewPairTicket(peDesc, uint64(time.Now().Add(expirySetupWindow).UnixMilli()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1067,7 +1074,7 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	}
 	preSubmitFaultOnce.Store(false)
 
-	time.Sleep(1900 * time.Millisecond)
+	waitForExpiry(peTicket)
 	submitsBeforeResume := submitCount.Load()
 	if _, peErr := wizard(false, "inv-pend-exp", "pair-invite", ""); peErr == nil || !strings.Contains(peErr.Error(), "expired") {
 		t.Fatalf("expected expired error on resume with pending outbox enroll, got: %v", peErr)
