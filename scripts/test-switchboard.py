@@ -356,7 +356,11 @@ from pathlib import Path
 cfg=json.loads(sys.argv[2])['mcpServers']['yip']
 session=Path(cfg['args'][cfg['args'].index('--session')+1])
 assert sys.argv[1]=='--mcp-config' and json.loads(session.read_text())['extension']=='desk'
-assert sys.argv[3:]==['--dangerously-load-development-channels','server:yip']
+assert sys.argv[3]=='--allowedTools'
+settings=json.loads(Path('.claude/settings.local.json').read_text())
+assert settings['enabledMcpjsonServers']==['yip']
+assert set(sys.argv[4].split(','))==set(settings['permissions']['allow'])
+assert sys.argv[5:]==['--dangerously-load-development-channels','server:yip']
 Path(os.environ['HOME'],'launched').write_text(os.getcwd())
 """)
                         provider.chmod(0o700)
