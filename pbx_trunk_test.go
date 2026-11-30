@@ -220,7 +220,19 @@ func TestPBXSharedTrunk(t *testing.T) {
 	}
 	run("line", "create", "solo")
 	offline.Store(false)
-	waitFor(t, "restored Trunk", func() bool { return strings.Contains(run("line", "info", "team"), "connected · shared wait") })
+	// The subscriber can be between jittered retries (capped at 10 s) when
+	// the offline Line ceremony finishes and we bring the CO back.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		info := run("line", "info", "team")
+		if strings.Contains(info, "connected · shared wait") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Trunk did not recover: %s", info)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if got := notices(alice); len(got) == 0 || got[0].ID != first[0].ID {
 		t.Fatal("unacknowledged notice lost on restart")
 	}
@@ -247,6 +259,72 @@ func TestPBXSharedTrunk(t *testing.T) {
 	if maxParked.Load() != 1 || waits.Load() < 2 {
 		t.Fatalf("CO wait concurrency %d, requests %d", maxParked.Load(), waits.Load())
 	}
+	// Both the PBX and a separately enrolled workstation use the same signed records.
+	if err := rc.PrepareForMutation(ctx, rs, ldrcrypto.PrincipalCredential); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.SubmitCallNote(ctx, rs, "colleague", call, "From the other workstation"); err != nil {
+		t.Fatal(err)
+	}
+	if msg := run("read", call, "--session", filepath.Join(root, "alice.json")); !strings.Contains(msg, "From the other workstation") {
+		t.Fatal(msg)
+	}
+	boardReq = pbxRequest{Op: "observe", Line: "team", Roadmaps: true, RoadmapWidth: 72}
+	board, err = pbxRPC(ctx, "/v2/admin", token, &boardReq)
+	if err != nil || board.Board == nil {
+		t.Fatalf("roadmap observation: %v", err)
+	}
+	boardReq.Expect = board.Tag
+	post := []byte(`{"roadmap":{"agent":"colleague","arc":"Remote orchard","stations":[{"name":"Seeds","id":"seeds"}],"active":"seeds"}}`)
+	if _, err := rc.PublishRegister(ctx, rs, "colleague", "roadmap", post); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "register-only Trunk roadmap update", func() bool {
+		b, err := pbxRPC(ctx, "/v2/admin", token, &boardReq)
+		return err == nil && b.Board != nil && strings.Contains(strings.Join(b.Board.Roadmaps, " "), "Remote orchard")
+	})
+	if msg := run("roadmaps", "colleague", "--session", filepath.Join(root, "bob.json")); !strings.Contains(msg, "Remote orchard") {
+		t.Fatal(msg)
+	}
+	req := pbxRequest{Op: "create-broadcast", Line: "team", Call: "status", Kind: "briefing", Body: "Two desks are ready", Recipients: []string{"colleague", "alice"}}
+	if _, err := pbxRPC(ctx, "/v2/admin", token, &req); err == nil {
+		t.Fatal("Trunk accepted a broadcast without operator credentials")
+	}
+	req.AdminDir = filepath.Join(root, "v2", "lines", "solo", "admin")
+	req.OperatorKey = filepath.Join(root, "operator.key")
+	if _, err := pbxRPC(ctx, "/v2/admin", token, &req); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("wrong operator Line: %v", err)
+	}
+	if err := ldrclient.SaveSigningKey(req.OperatorKey, fx.opKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.admin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req.AdminDir = fx.adminDir
+	sent, err := pbxRPC(ctx, "/v2/admin", token, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Recipients = []string{"alice", "colleague"}
+	again, err := pbxRPC(ctx, "/v2/admin", token, &req)
+	if err != nil || sent.Message != again.Message {
+		t.Fatalf("broadcast replay: %+v %v", again, err)
+	}
+	if msg := run("broadcast", "read", "status", "--session", filepath.Join(root, "alice.json")); !strings.Contains(msg, req.Body) {
+		t.Fatal(msg)
+	}
+	if msg := run("broadcasts", "--all", "--session", filepath.Join(root, "bob.json")); strings.Contains(msg, req.Body) {
+		t.Fatal(msg)
+	}
+	if _, err := rc.Sync(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	b, err := rc.ReadBroadcast(ctx, rs, "colleague", "status")
+	if err != nil || b.Body != req.Body {
+		t.Fatalf("remote recipient: %+v, %v", b, err)
+	}
+
 	run("line", "disconnect", "team")
 	legacy.Store(true)
 	run(connect...)

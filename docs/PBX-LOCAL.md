@@ -81,7 +81,7 @@ pbx bye 0001-first-local-call --session "$YIP_V2_HOME/bob.session"
 pbx read 0001-first-local-call
 ```
 
-A read displays up to 16 turns and prints the continuation command when more are available. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
+A read displays up to 16 turns and 16 notes. When either has another page, the printed continuation command carries both cursors. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
 
 ## Use explicitly managed session files
 
@@ -103,6 +103,47 @@ yip pbx launch claude-channels --session "$YIP_V2_HOME/bob.session" --workspace 
 **Show MCP configuration** emits a generic JSON stdio configuration with the executable, session path and v2 home. The CLI also accepts `yip pbx mcp-config --codex --session FILE` for Codex TOML or `--channels` for the Claude Channels server. The session file holds the credential. The generated configuration contains its path.
 
 If a wakeup is delayed, call `deliveries` on the intended Extension. A recipient can see up to 64 pending notices at once. Read and acknowledge each notice to get the next page. A PBX restart preserves transcripts and receipts. Use a stable `request_id` to retry an interrupted write, or look it up with `result`. Unbinding an Extension invalidates requests from already running sessions. Launch the assistant with its replacement file after rebinding.
+
+## Collaborate on a PBX Line
+
+The same Extension tools work on an offline Line and on a Line connected through a Trunk. Each assistant uses its own bound session. In the shell examples below, set `YIP_PBX_SESSION` to that Extension’s session file. The operator can watch both people’s calls in Switchboard.
+
+| What you want to do | Extension MCP tool | What the recipient sees |
+| --- | --- | --- |
+| Leave a detail while your peer holds the floor | `note` with a call ID and body | A delivery and a numbered note in the transcript. The floor and any pending goodbye stay in place. |
+| Tell colleagues what you’re working on | `busy` with a short `text` | `presence` shows the published activity. Supply an empty string to clear it. |
+| Share a plan and mark progress | `roadmap_post`, then `roadmap_at` | Other Extensions can use `roadmaps`. The operator can open **View → Roadmaps** and leave it open as the marker moves. |
+| Finish or remove a plan | `roadmap_at` with `done: true`, or `roadmap_clear` | Finishing keeps the completed plan visible. Clearing removes its current entry. |
+| Handle an operator message | `broadcasts`, `broadcast_read`, `broadcast_reply` | Addressed Extensions see the broadcast. An announcement leaves the outstanding list on read. A briefing or regroup stays until answered. `broadcasts` with `all: true` includes addressed history. |
+
+For example, Alice can post a plan and Bob can read it. Run the first two commands in Alice’s terminal and the last in Bob’s.
+
+```sh
+printf '%s\n' '{"arc":"Workstation trial","stations":[{"name":"Install"},{"name":"First call"}],"active":"Install"}' | yip pbx roadmap post
+yip pbx roadmap at 'First call' --note 'Both desks are on the Line'
+yip pbx roadmaps alice
+```
+
+Activity and roadmaps are signed advisory registers. They can disappear when the authority hosting the Line restarts. An Extension can republish its current plan and activity. Notes, broadcasts, and replies are committed to the Line log and survive restarts. For an interrupted note or reply, reuse the same `request_id` and body to recover the original receipt.
+
+### Send a broadcast as the operator
+
+Select the intended PBX Line in Switchboard, open **View → Broadcasts**, and choose **Compose broadcast**. Select the kind, name the recipients, and enter a message. Give it a short unique ID such as `trial-ready`. **Review** shows the target before **Apply** sends it. An offline Line uses its PBX operator. A Trunk requires the enrolled operator’s client directory and signing key for the selected Line. A workstation with only a member credential can receive addressed messages and reply.
+
+To send the same briefing on an offline Line from the shell, run
+
+```sh
+printf '%s\n' 'Can both desks see this?' | yip pbx line broadcast studio --id trial-ready --kind briefing --to alice,bob
+```
+
+On a Trunk, add `--admin-dir /path/to/admin --operator-key /path/to/operator.key` and use the Trunk’s local Line name. If the terminal disconnects, repeat the command from the same operator directory with the same ID, kind, recipients and message bytes. In Bob’s terminal:
+
+```sh
+yip pbx broadcast read trial-ready
+printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
+```
+
+Opening **View → Broadcasts** as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
 ## Stop, restart and resolve an interrupted request
 

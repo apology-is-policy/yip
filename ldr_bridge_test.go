@@ -512,6 +512,7 @@ func TestLDRBridgeTwoWorkstationsMCPHooksLiveDeliveryAndHostLocalResources(t *te
 }
 
 type ldrBridgeFixture struct {
+	adminDir string
 	relayDir string
 	rawDesc  []byte
 	lineID   []byte
@@ -678,6 +679,7 @@ func newLDRBridgeFixtureWithHandler(t *testing.T, lineIDLen int, wrap func(http.
 		_ = admin.Close()
 	})
 	fx := &ldrBridgeFixture{
+		adminDir: adminDir,
 		relayDir: relayDir,
 		rawDesc:  rawDesc,
 		lineID:   lineID,

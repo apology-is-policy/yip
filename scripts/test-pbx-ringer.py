@@ -38,7 +38,8 @@ else:
     assert args[0] == '--mcp-config'
     assert args[2] == '--allowedTools'
     tools = args[3].split(',')
-    expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack'}
+    expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack', 'note', 'busy', 'presence',
+                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply'}
     if '--dangerously-load-development-channels' in args:
         expected.add('channel_ack')
     assert set(tools) == {'mcp__yip__' + name for name in expected}
@@ -176,9 +177,9 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     run('ext', 'add', 'studio', 'alice')
     run('ext', 'bind', 'studio', 'alice', '--out', root/'alice')
 
-    def rejected(*args):
+    def rejected(*args, body=""):
         result = subprocess.run([binary, 'pbx', *args], env=env, cwd=root,
-                                text=True, capture_output=True, timeout=30)
+                                text=True, input=body, capture_output=True, timeout=30)
         assert result.returncode != 0, args
         return result.stderr
 
@@ -209,8 +210,8 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     assert 'already has a private session' in rejected('ext', 'setup', 'studio', 'alice',
         '--provider', 'codex', '--workspace', checkout, '--preview')
 
-    def observe(call):
-        query = json.dumps({'Selected': call}) + '\n'
+    def observe(call, **views):
+        query = json.dumps({'Selected': call, **views}) + '\n'
         result = subprocess.run([binary, 'switchboard', '--snapshot-stream'], env=dict(env, YIP_SWITCHBOARD_PBX='studio'),
             cwd=root, input=query*2, capture_output=True, text=True, check=True)
         first, second = map(json.loads, result.stdout.splitlines())
@@ -243,10 +244,46 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     bob.tool('delivery_ack', id=event)
     assert event not in bob.tool('deliveries')
 
+    note = dict(call=cid, body='A side note from Alice', request_id=secrets.token_hex(16))
+    noted = alice.tool('note', **note)
+    assert noted == alice.tool('note', **note)
+    assert 'A side note from Alice' in bob.tool('read', call=cid)
+    assert 'A side note from Alice' not in bob.tool('read', call=cid, since_note=1)
+    assert observe(cid)['Calls'][0]['Floor'] == 'bob'
+    alice.tool('busy', text='Checking violet paint')
+    assert 'Checking violet paint' in bob.tool('presence', peer='alice')
+    alice.tool('busy', text='')
+    assert 'Checking violet paint' not in bob.tool('presence', peer='alice')
+    alice.tool('roadmap_post', arc='Orchard', stations=[{'name':'Seeds'}, {'name':'Trees'}], active='Seeds')
+    before_map = observe(cid, Roadmaps=True, RoadmapWidth=72)
+    assert 'Orchard' in ' '.join(before_map['Roadmaps'])
+    alice.tool('roadmap_at', station='Trees', note='Almost there')
+    assert 'Trees' in bob.tool('roadmaps', agent='alice')
+    assert observe(cid, Roadmaps=True, RoadmapWidth=72)['Overview'] == before_map['Overview']
+    alice.tool('roadmap_clear')
+    assert 'Orchard' not in bob.tool('roadmaps', agent='alice')
+
+    send = ('line','broadcast','studio','--kind','briefing','--id','paint','--to','bob')
+    created = run(*send, body='Choose the blue sample')
+    assert 'committed' in created and run(*send, body='Choose the blue sample') == created
+    assert 'different contents' in rejected(*send[:-1], 'alice', body='Choose the blue sample')
+    assert 'paint' in bob.tool('broadcasts') and 'paint' not in alice.tool('broadcasts', all=True)
+    assert 'addressed' in alice.tool('broadcast_read', id='paint', fail=True)
+    assert 'Choose the blue sample' in bob.tool('broadcast_read', id='paint')
+    assert 'Choose the blue sample' in bob.tool('broadcast_read', id='paint')
+    reply_args = dict(id='paint', body='Received the briefing', request_id=secrets.token_hex(16))
+    replied = bob.tool('broadcast_reply', **reply_args)
+    assert replied == bob.tool('broadcast_reply', **reply_args)
+    panel = observe(cid, Broadcasts=True)
+    assert 'Received the briefing' in ' '.join(panel['Broadcasts'])
+    assert not observe(cid)['Broadcasts']
+
     daemon.kill()
     daemon.wait(timeout=15)
     time.sleep(2.5)  # Both attached dispatchers encounter an unavailable PBX.
     assert run('status') == 'PBX stopped'
+    assert noted == alice.tool('note', **note)
+    assert run(*send, body='Choose the blue sample') == created
     assert opened == alice.tool('call', **args)
     bob.tool('say', call=cid, body='Amber glass received')
     reply = queued_notice(spool, 'PBX CALL_TURN ' + cid)
@@ -277,4 +314,4 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     plain = Peer(stack, 'alice', 'claude', root, env)
     assert 'Amber glass received' in plain.tool('read', call=cid)
     assert not (root/'legacy').exists() and not (root/'old-line').exists()
-    print('PASS: Codex queue and Claude Channels, addressed receipts, idle wake, restart, retry, replacement and state isolation.')
+    print('PASS: Codex queue and Claude Channels, notes, presence, roadmaps, addressed broadcasts, idle wake, restart, retry and state isolation.')

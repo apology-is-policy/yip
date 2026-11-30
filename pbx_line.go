@@ -39,23 +39,35 @@ type pbxBinding struct {
 	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
-	ClientDir string `json:"client_dir,omitempty"`
-	Op        string `json:"op"`
-	Line      string `json:"line,omitempty"`
-	LineID    string `json:"line_id,omitempty"`
-	Ext       string `json:"extension,omitempty"`
-	Revision  uint64 `json:"revision,omitempty"`
-	TokenHash string `json:"token_hash,omitempty"`
-	Peer      string `json:"peer,omitempty"`
-	Subject   string `json:"subject,omitempty"`
-	Body      string `json:"body,omitempty"`
-	Call      string `json:"call,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	After     int    `json:"after_turn,omitempty"`
-	NoticeID  string `json:"notice_id,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	Expect    string `json:"expect,omitempty"`
+	AdminDir     string   `json:"admin_dir,omitempty"`
+	OperatorKey  string   `json:"operator_key,omitempty"`
+	Recipients   []string `json:"recipients,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	AfterNote    int      `json:"after_note,omitempty"`
+	Roadmap      *Roadmap `json:"roadmap,omitempty"`
+	Station      string   `json:"station,omitempty"`
+	Done         bool     `json:"done,omitempty"`
+	All          bool     `json:"all,omitempty"`
+	Broadcasts   bool     `json:"broadcasts,omitempty"`
+	Roadmaps     bool     `json:"roadmaps,omitempty"`
+	RoadmapWidth int      `json:"roadmap_width,omitempty"`
+	ClientDir    string   `json:"client_dir,omitempty"`
+	Op           string   `json:"op"`
+	Line         string   `json:"line,omitempty"`
+	LineID       string   `json:"line_id,omitempty"`
+	Ext          string   `json:"extension,omitempty"`
+	Revision     uint64   `json:"revision,omitempty"`
+	TokenHash    string   `json:"token_hash,omitempty"`
+	Peer         string   `json:"peer,omitempty"`
+	Subject      string   `json:"subject,omitempty"`
+	Body         string   `json:"body,omitempty"`
+	Call         string   `json:"call,omitempty"`
+	RequestID    string   `json:"request_id,omitempty"`
+	After        int      `json:"after_turn,omitempty"`
+	NoticeID     string   `json:"notice_id,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Workspace    string   `json:"workspace,omitempty"`
+	Expect       string   `json:"expect,omitempty"`
 }
 
 func pbxMember(dir string) string   { return filepath.Join(dir, "client") }
@@ -177,7 +189,11 @@ func openPBXReplica(ctx context.Context, dir string, line pbxLine, open func(con
 	return cl, nil
 }
 func openPBXClient(ctx context.Context, dir string, line pbxLine) (*ldrclient.Client, *ldrrelay.SessionClient, error) {
-	cl, err := openPBXReplica(ctx, dir, line, ldrclient.OpenClientWait)
+	return dialPBXReplica(ctx, dir, line, ldrclient.OpenClientWait)
+}
+
+func dialPBXReplica(ctx context.Context, dir string, line pbxLine, open func(context.Context, string) (*ldrclient.Client, error)) (*ldrclient.Client, *ldrrelay.SessionClient, error) {
+	cl, err := openPBXReplica(ctx, dir, line, open)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -234,19 +250,26 @@ type pbxWriteReceipt struct {
 }
 
 func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, reply *pbxReply) (string, error) {
-	cl, s, err := openPBXClient(ctx, dir, line)
+	open := ldrclient.OpenObserver
+	mutation := false
+	switch r.Op {
+	case "call", "say", "bye", "note", "broadcast_reply", "broadcast_read", "busy", "roadmap_post", "roadmap_at", "roadmap_clear":
+		open = ldrclient.OpenClientWait
+		mutation = true
+	case "ring", "read", "result", "deliveries", "delivery_ack", "presence", "roadmaps", "broadcasts":
+	default:
+		return "", errors.New("unknown Extension operation")
+	}
+	cl, s, err := dialPBXReplica(ctx, dir, line, open)
 	if err != nil {
 		return "", err
 	}
 	defer cl.Close()
 	defer s.Close()
-	switch r.Op {
-	case "call", "say", "bye":
+	if mutation {
 		err = cl.PrepareForMutation(ctx, s, ldrcrypto.PrincipalCredential)
-	case "ring", "read", "result", "deliveries", "delivery_ack":
+	} else {
 		_, err = cl.Sync(ctx, s)
-	default:
-		return "", errors.New("unknown Extension operation")
 	}
 	if err != nil {
 		return "", err
@@ -256,6 +279,8 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 		return "", errors.New("Extension no longer owns a live actor")
 	}
 	switch r.Op {
+	case "presence", "busy", "roadmaps", "roadmap_post", "roadmap_at", "roadmap_clear", "broadcasts", "broadcast_read":
+		return pbxCollaboration(ctx, cl, s, r)
 	case "deliveries", "delivery_ack":
 		if _, err := cl.ScanDelivery(); err != nil {
 			return "", err
@@ -295,16 +320,20 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 			return "", errors.New("no such call for this Extension")
 		}
 		const pageSize = 16
-		tr, err := cl.ReadCallTurnPage(ctx, s, id, r.After, pageSize)
+		tr, err := cl.ReadCallPage(ctx, s, id, r.After, r.AfterNote, pageSize)
 		if err != nil {
 			return "", err
 		}
 		msg := terminalText(formatLDRTranscript(tr, r.Ext, "", 0, 0))
+		turn, note := r.After, r.AfterNote
 		if len(tr.Turns) > 0 {
-			last := tr.Turns[len(tr.Turns)-1].Number
-			if int64(last) < call.TurnCount {
-				msg += fmt.Sprintf("More turns: yip pbx read %s --since %d\n", id, last)
-			}
+			turn = tr.Turns[len(tr.Turns)-1].Number
+		}
+		if len(tr.Notes) > 0 {
+			note = tr.Notes[len(tr.Notes)-1].Number
+		}
+		if int64(turn) < call.TurnCount || int64(note) < call.NoteCount {
+			msg += fmt.Sprintf("Continue: yip pbx read %s --since %d --since-note %d\n", id, turn, note)
 		}
 		return msg, nil
 	}
@@ -395,9 +424,15 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 					return receipt, entry, errors.New("unknown peer Extension")
 				}
 				receipt.Call = cl.NextCallID(r.Subject)
+			} else if r.Op == "broadcast_reply" {
+				bc := cl.State().Broadcasts[r.Call]
+				if bc == nil || !slices.Contains(bc.Recipients, r.Ext) {
+					return receipt, entry, errors.New("no addressed broadcast with that ID")
+				}
+				receipt.Call = r.Call
 			} else {
 				call := cl.State().Calls[r.Call]
-				if call == nil || !call.Involves(r.Ext) || call.Status() != "open" {
+				if call == nil || !call.Involves(r.Ext) || (r.Op != "note" && call.Status() != "open") {
 					return receipt, entry, errors.New("no such open call for this Extension")
 				}
 				if r.Op == "say" && call.Floor() != r.Ext {
@@ -430,6 +465,10 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 			return receipt, entry, errors.New("saved call number is occupied; start a fresh request")
 		}
 		opID, err = cl.ComposeCallOpen(action, r.Ext, r.Peer, receipt.Call, r.Subject, r.Body, "", "")
+	case "note":
+		opID, err = cl.ComposeCallNote(action, r.Ext, receipt.Call, r.Body)
+	case "broadcast_reply":
+		opID, err = cl.ComposeBroadcastReply(action, r.Ext, receipt.Call, r.Body)
 	case "say", "bye":
 		call := cl.State().Calls[receipt.Call]
 		if call == nil || call.TurnCount != receipt.TurnCount || call.LifecycleRev != receipt.LifecycleRev {

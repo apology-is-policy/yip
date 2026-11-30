@@ -223,6 +223,14 @@ func MoveRoadmap(agent, station, note string, done bool) (Roadmap, error) {
 	if !ok {
 		return r, fmt.Errorf("no roadmap posted yet: use roadmap_post first")
 	}
+	r, err = movedRoadmap(r, station, note, done)
+	if err != nil {
+		return r, err
+	}
+	return r, saveRoadmap(r)
+}
+
+func movedRoadmap(r Roadmap, station, note string, done bool) (Roadmap, error) {
 	if err := tooLong("the note", note, roadmapNoteMax); err != nil {
 		return r, err
 	}
@@ -260,7 +268,7 @@ func MoveRoadmap(agent, station, note string, done bool) (Roadmap, error) {
 		r.Active = ""
 	}
 	r.Note, r.At = note, now()
-	return r, saveRoadmap(r)
+	return r, nil
 }
 
 func ClearRoadmap(agent string) error {
@@ -850,15 +858,9 @@ func roadmapTools() []toolDef {
 func doRoadmap(me, name string, a map[string]any) (string, error) {
 	switch name {
 	case "roadmap_post":
-		r := Roadmap{Arc: argStr(a, "arc"), Description: argStr(a, "description"), Active: argStr(a, "active"), Note: argStr(a, "note")}
-		raw, err := json.Marshal(a["stations"])
+		r, err := roadmapFromArgs(a)
 		if err != nil {
 			return "", err
-		}
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&r.Stations); err != nil {
-			return "", fmt.Errorf("stations: %v", err)
 		}
 		out, err := PostRoadmap(me, r)
 		if err != nil {
@@ -880,4 +882,18 @@ func doRoadmap(me, name string, a map[string]any) (string, error) {
 		return "roadmap cleared.", nil
 	}
 	return "", fmt.Errorf("unknown roadmap tool %q", name)
+}
+
+func roadmapFromArgs(a map[string]any) (Roadmap, error) {
+	r := Roadmap{Arc: argStr(a, "arc"), Description: argStr(a, "description"), Active: argStr(a, "active"), Note: argStr(a, "note")}
+	raw, err := json.Marshal(a["stations"])
+	if err != nil {
+		return r, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r.Stations); err != nil {
+		return r, fmt.Errorf("stations: %v", err)
+	}
+	return r, nil
 }

@@ -34,6 +34,8 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 	defer cl.Close()
 	var s *ldrrelay.SessionClient
 	detail := ""
+	var registers ldrrelay.RegisterCursor
+	var refresh int64
 	if line.ClientDir != "" {
 		t := p.trunk(line.Name)
 		if t == nil {
@@ -47,6 +49,15 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 			return pbxReply{}, err
 		}
 		detail = state
+		if r.Roadmaps {
+			t.mu.RLock()
+			registers = t.registers
+			t.mu.RUnlock()
+			// Older relays cannot invalidate a register-only view.
+			if registers == (ldrrelay.RegisterCursor{}) {
+				refresh = time.Now().Unix()
+			}
+		}
 	} else {
 		s, err = cl.Dial(ctx, ldrcrypto.PrincipalCredential)
 		if err != nil {
@@ -58,7 +69,14 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 		}
 	}
 	status := cl.Status()
-	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail})
+	if r.Roadmaps && line.ClientDir == "" {
+		hint, err := s.WaitLine(ctx, status.CheckpointSeq, ldrrelay.RegisterCursor{}, 0)
+		if err != nil {
+			return pbxReply{}, err
+		}
+		registers = hint.Registers
+	}
+	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail, r.Broadcasts, r.Roadmaps, r.RoadmapWidth, registers, refresh})
 	tag := pbxTokenHash(string(key))
 	if tag == r.Expect {
 		return pbxReply{Tag: tag}, nil
@@ -70,7 +88,7 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 		}
 		defer s.Close()
 	}
-	obs, err := cl.ObserveCheckpoint(ctx, s, r.Call, nil, ldrclient.ObservationViews{})
+	obs, err := cl.ObserveCheckpoint(ctx, s, r.Call, nil, ldrclient.ObservationViews{Broadcasts: r.Broadcasts, Roadmaps: r.Roadmaps})
 	if err != nil {
 		return pbxReply{}, err
 	}
@@ -80,7 +98,18 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 	if line.ClientDir != "" {
 		source = "Workstation PBX · Trunk"
 	}
-	fillBoardConversations(&snap, &view{st: state}, r.Call, source, switchboardPalette())
+	v := &view{st: state}
+	palette := switchboardPalette()
+	fillBoardConversations(&snap, v, r.Call, source, palette)
+	if r.Broadcasts {
+		fillRelayBroadcasts(&snap, state.relay)
+	}
+	if r.Roadmaps {
+		fillBoardRoadmaps(&snap, v, r.RoadmapWidth, palette)
+	}
+	if obs.BroadcastError != "" || obs.RoadmapError != "" {
+		tag = "retry-" + tag
+	}
 	for ext := range line.Extensions {
 		snap.Extensions = append(snap.Extensions, ext)
 	}
@@ -92,6 +121,7 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 	snap.Topology = []string{"Workstation PBX · " + line.Name}
 	snap.TopologyInks = "b"
 	if line.ClientDir != "" {
+		snap.ClientDir = line.ClientDir
 		desc, _, _, _ := cl.Descriptor()
 		snap.Health = append(snap.Health, "Trunk · "+terminalText(desc.RelayOrigin.URL))
 		snap.HealthInks += "b"
@@ -217,7 +247,7 @@ type pbxBoardReader struct {
 	snapshot switchboardSnapshot
 }
 
-func (b *pbxBoardReader) read(ctx context.Context, name, selected string) switchboardSnapshot {
+func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views ldrclient.ObservationViews, width int) switchboardSnapshot {
 	out := switchboardSnapshot{Line: pbxBoardPrefix + name}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -231,7 +261,20 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string) switch
 	}
 	if err == nil {
 		var rep pbxReply
-		rep, err = pbxRPC(ctx, "/v2/admin", token, &pbxRequest{Op: "observe", Line: name, Call: selected, Expect: b.tag})
+		req := pbxRequest{Op: "observe", Line: name, Call: selected, Expect: b.tag, Broadcasts: views.Broadcasts, Roadmaps: views.Roadmaps}
+		if views.Roadmaps {
+			req.RoadmapWidth = width
+		}
+		rep, err = pbxRPC(ctx, "/v2/admin", token, &req)
+		if err != nil && err.Error() == "invalid PBX request body" && (views.Roadmaps || views.Broadcasts) {
+			// Protocol 1 daemons predating the auxiliary panes reject new fields.
+			rep, err = pbxRPC(ctx, "/v2/admin", token, &pbxRequest{Op: "observe", Line: name, Call: selected})
+			if err == nil && rep.Board != nil {
+				msg := "Restart the workstation PBX with this build to view Line activity."
+				rep.Board.Roadmaps = []string{msg}
+				rep.Board.Broadcasts = []string{msg}
+			}
+		}
 		if err == nil {
 			switch {
 			case rep.Board != nil && rep.Board.Line == out.Line && rep.Tag != "":

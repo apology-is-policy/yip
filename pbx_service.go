@@ -40,18 +40,19 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
-	Trunk       bool                 `json:"trunk,omitempty"`
-	Message     string               `json:"message,omitempty"`
-	Error       string               `json:"error,omitempty"`
-	Health      *pbxHealth           `json:"health,omitempty"`
-	LineID      string               `json:"line_id,omitempty"`
-	Revision    uint64               `json:"revision,omitempty"`
-	Board       *switchboardSnapshot `json:"board,omitempty"`
-	Tag         string               `json:"tag,omitempty"`
-	Provider    string               `json:"provider,omitempty"`
-	Workspace   string               `json:"workspace,omitempty"`
-	SessionFile string               `json:"session_file,omitempty"`
-	Notices     []pbxNotice          `json:"notices,omitempty"`
+	Collaboration bool                 `json:"collaboration,omitempty"`
+	Trunk         bool                 `json:"trunk,omitempty"`
+	Message       string               `json:"message,omitempty"`
+	Error         string               `json:"error,omitempty"`
+	Health        *pbxHealth           `json:"health,omitempty"`
+	LineID        string               `json:"line_id,omitempty"`
+	Revision      uint64               `json:"revision,omitempty"`
+	Board         *switchboardSnapshot `json:"board,omitempty"`
+	Tag           string               `json:"tag,omitempty"`
+	Provider      string               `json:"provider,omitempty"`
+	Workspace     string               `json:"workspace,omitempty"`
+	SessionFile   string               `json:"session_file,omitempty"`
+	Notices       []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
 	ctx         context.Context
@@ -197,7 +198,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -342,6 +343,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if req.Op == "check" {
 			resp.Trunk = line.ClientDir != ""
+			resp.Collaboration = true
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
 			resp.Workspace, resp.Provider = b.Workspace, b.Provider
 		} else if req.Op == "deliveries" && line.ClientDir != "" {
@@ -420,6 +422,10 @@ func pbxLineNames(home string) ([]string, error) {
 func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLine, r pbxRequest) (pbxReply, error) {
 	out := pbxReply{LineID: line.ID}
 	switch r.Op {
+	case "create-broadcast":
+		msg, err := pbxCreateBroadcast(ctx, dir, *line, r)
+		out.Message = msg
+		return out, err
 	case "observe":
 		return p.observe(ctx, dir, *line, r)
 	case "disconnect":
