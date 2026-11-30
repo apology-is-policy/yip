@@ -207,6 +207,13 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
         assert first['Line'] == 'PBX · studio' and not first['Error'], first['Error']
         return first
 
+    run('ext', 'add', 'studio', 'unbound')
+    members = observe('')
+    assert members['Overview'].count('ON THE LINE') == 1
+    assert all(line in members['Overview'] for line in
+               ['☏ alice  bound', '☏ bob  bound', '  Claude Code · Live Channels',
+                '  ~/project with spaces', '☏ unbound  registered'])
+    assert len(members['OverviewInks']) == len(members['Overview'])
     alice = Peer(stack, 'alice', 'codex', root, env)
     bob = Peer(stack, 'bob', 'claude-channels', root, env, managed=True)
     alice.tool('hold', fail=True, resource='mac')

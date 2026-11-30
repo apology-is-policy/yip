@@ -16,6 +16,7 @@ import (
 )
 
 type switchboardSnapshot struct {
+	PBXMembers                                                                 []pbxBoardMember `json:",omitempty"`
 	ClientDir                                                                  string
 	Lines, PBXLines, RelayLines, RelayLabels, Extensions, LaunchableExtensions []string
 	Line                                                                       string
