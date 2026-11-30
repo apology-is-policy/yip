@@ -185,6 +185,12 @@ func checkExistingPublishTarget(path string, data []byte, allowIdentical bool) e
 	return nil
 }
 
+// WriteNewPrivateFile durably publishes account-private bytes without
+// overwriting an existing destination. Used for keys and bound local sessions.
+func WriteNewPrivateFile(path string, data []byte) error {
+	return publishFileNoClobber(path, data, 0600, false)
+}
+
 // publishFileNoClobber atomically publishes data to path without replacing any
 // existing destination (regular file, symlink, directory, or special file).
 // When allowIdentical is true and path is already a regular file with the exact

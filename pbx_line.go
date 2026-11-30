@@ -1,0 +1,388 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/apology-is-policy/yip/ldrclient"
+	"github.com/apology-is-policy/yip/ldrcore"
+	"github.com/apology-is-policy/yip/ldrcrypto"
+	"github.com/apology-is-policy/yip/ldrrelay"
+)
+
+// The registry is published only after verified enrollment and epoch activation.
+// The signed log is authoritative for actors and conversations.
+type pbxLine struct {
+	Name       string                `json:"name"`
+	ID         string                `json:"line_id"`
+	Descriptor string                `json:"descriptor_digest"`
+	Credential string                `json:"credential"`
+	Extensions map[string]pbxBinding `json:"extensions"`
+}
+type pbxBinding struct {
+	Revision  uint64 `json:"revision"`
+	TokenHash string `json:"token_hash,omitempty"`
+}
+type pbxRequest struct {
+	Op        string `json:"op"`
+	Line      string `json:"line,omitempty"`
+	LineID    string `json:"line_id,omitempty"`
+	Ext       string `json:"extension,omitempty"`
+	Revision  uint64 `json:"revision,omitempty"`
+	TokenHash string `json:"token_hash,omitempty"`
+	Peer      string `json:"peer,omitempty"`
+	Subject   string `json:"subject,omitempty"`
+	Body      string `json:"body,omitempty"`
+	Call      string `json:"call,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	After     int    `json:"after_turn,omitempty"`
+}
+
+func pbxMember(dir string) string   { return filepath.Join(dir, "client") }
+func pbxRegistry(dir string) string { return filepath.Join(dir, "line.json") }
+
+func (p *pbxService) createLine(ctx context.Context, name, dir string) (string, error) {
+	w := wizardArgs{workspace: dir, ctx: ctx, in: bytes.NewReader(nil), progress: io.Discard}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	if _, err := w.prepareOrigin(ldrcrypto.RelayOrigin{URL: ldrcrypto.LocalPBXURL, TLSPolicy: ldrcrypto.TLSPolicyPinSPKISHA256, TLSPin: p.pin[:], SessionBinding: ldrcrypto.SessionBindingLocalPBX}); err != nil {
+		return "", err
+	}
+	raw, err := wizardRead(w.path("line.desc.cbor"))
+	if err != nil {
+		return "", err
+	}
+	desc, digest, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw)
+	if err != nil {
+		return "", err
+	}
+	if desc.RelayOrigin.SessionBinding != ldrcrypto.SessionBindingLocalPBX || !bytes.Equal(desc.RelayOrigin.TLSPin, p.pin[:]) {
+		return "", errors.New("local descriptor differs from the PBX origin")
+	}
+	if _, existing, _, ok := p.engine.LineDescriptor(desc.LineID); ok {
+		if existing != digest {
+			return "", errors.New("different descriptor already provisioned for Line")
+		}
+	} else if _, err = p.engine.Provision(raw); err != nil {
+		return "", err
+	}
+	if _, err = w.initialize(); err != nil {
+		return "", err
+	}
+	client := pbxMember(dir)
+	if err = wizardInitDir(client, func(tmp string) error {
+		return wizardLDR("join", "request", "--dir", tmp, "--descriptor", w.path("line.desc.cbor"), "--namespace", "extensions", "--reader", "--actor-limit", "32", "--out", filepath.Join(tmp, "request.cbor"))
+	}); err != nil {
+		return "", err
+	}
+	reqPath := filepath.Join(client, "request.cbor")
+	_, reqDigest, err := ldrclient.LoadJoinRequest(reqPath)
+	if err != nil {
+		return "", err
+	}
+	enroll := wizardArgs{workspace: w.path("enrollment"), ctx: ctx}
+	if err = os.MkdirAll(enroll.workspace, 0700); err != nil {
+		return "", err
+	}
+	var custody wizardCustody
+	if err = wizardLoad(w.path("custody.json"), &custody); err != nil {
+		return "", err
+	}
+	if err = enroll.challenge(custody.Operator, reqPath, reqDigest); err != nil {
+		return "", err
+	}
+	proof := enroll.path("proof.cbor")
+	exists, err := wizardExists(proof)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		if err = wizardLDR("join", "prove", "--dir", client, "--operator-pub", w.path("operator.pub"), "--request", reqPath, "--challenge", enroll.path("challenge.cbor"), "--out", proof); err != nil {
+			return "", err
+		}
+	}
+	if err = enroll.enroll(wizardAuthority{Admin: w.path("admin"), Key: custody.Operator}, reqPath, proof); err != nil {
+		return "", err
+	}
+	if err = wizardLDR("join", "activate", "--dir", client); err != nil {
+		return "", err
+	}
+	cl, err := ldrclient.OpenClient(client)
+	if err != nil {
+		return "", err
+	}
+	defer cl.Close()
+	st := cl.Status()
+	if !st.Activated || !slices.Contains(st.HasEpochKeys, uint64(st.KeyEpoch)) || st.LineID != hex.EncodeToString(desc.LineID) {
+		return "", errors.New("local workstation has no verified active reader epoch")
+	}
+	line := pbxLine{Name: name, ID: st.LineID, Credential: st.CredID, Descriptor: hex.EncodeToString(digest[:]), Extensions: map[string]pbxBinding{}}
+	if err = writeState(pbxRegistry(dir), line); err != nil {
+		return "", err
+	}
+	if err = wizardSyncDir(filepath.Dir(dir)); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Local Line %s ready · %s", name, line.ID), nil
+}
+
+func openPBXClient(ctx context.Context, dir string, line pbxLine) (*ldrclient.Client, *ldrrelay.SessionClient, error) {
+	cl, err := ldrclient.OpenClient(pbxMember(dir))
+	if err != nil {
+		return nil, nil, err
+	}
+	desc, digest, _, _ := cl.Descriptor()
+	st := cl.Status()
+	if desc.RelayOrigin.SessionBinding != ldrcrypto.SessionBindingLocalPBX || hex.EncodeToString(digest[:]) != line.Descriptor || st.LineID != line.ID || st.CredID != line.Credential {
+		cl.Close()
+		return nil, nil, errors.New("PBX client and Line registry disagree")
+	}
+	s, err := cl.Dial(ctx, ldrcrypto.PrincipalCredential)
+	if err != nil {
+		cl.Close()
+		return nil, nil, err
+	}
+	return cl, s, nil
+}
+func pbxAdd(ctx context.Context, dir string, line *pbxLine, ext string) (string, error) {
+	cl, s, err := openPBXClient(ctx, dir, *line)
+	if err != nil {
+		return "", err
+	}
+	defer cl.Close()
+	defer s.Close()
+	if err = cl.PrepareForMutation(ctx, s, ldrcrypto.PrincipalCredential); err != nil {
+		return "", err
+	}
+	a := cl.State().Line.Actors[ext]
+	if a == nil {
+		if _, err = cl.SubmitActorDeclare(ctx, s, ext, ""); err != nil {
+			return "", err
+		}
+		a = cl.State().Line.Actors[ext]
+	}
+	if a == nil || !a.Live || a.Cred != line.Credential {
+		return "", errors.New("actor is unavailable for this workstation")
+	}
+	// Publish the receipt directory before the registration. A durable signed
+	// outbox operation must never outlive the directory naming its request.
+	requests := filepath.Join(dir, "requests")
+	if err := os.MkdirAll(filepath.Join(requests, ext), 0700); err != nil {
+		return "", err
+	}
+	if err := wizardSyncDir(requests); err != nil {
+		return "", err
+	}
+	if _, ok := line.Extensions[ext]; !ok {
+		line.Extensions[ext] = pbxBinding{}
+		if err = writeState(pbxRegistry(dir), line); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("Extension %s on %s", ext, line.Name), nil
+}
+
+type pbxWriteReceipt struct {
+	Digest       string
+	Call         string
+	TurnCount    int64
+	LifecycleRev int64
+}
+
+func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest) (string, error) {
+	cl, s, err := openPBXClient(ctx, dir, line)
+	if err != nil {
+		return "", err
+	}
+	defer cl.Close()
+	defer s.Close()
+	switch r.Op {
+	case "call", "say", "bye":
+		err = cl.PrepareForMutation(ctx, s, ldrcrypto.PrincipalCredential)
+	case "ring", "read", "result":
+		_, err = cl.Sync(ctx, s)
+	default:
+		return "", errors.New("unknown Extension operation")
+	}
+	if err != nil {
+		return "", err
+	}
+	actor := cl.State().Line.Actors[r.Ext]
+	if actor == nil || !actor.Live || actor.Cred != line.Credential {
+		return "", errors.New("Extension no longer owns a live actor")
+	}
+	switch r.Op {
+	case "ring":
+		calls, err := cl.ListCallSummaries(ctx, s, r.Ext, false)
+		if err != nil {
+			return "", err
+		}
+		var b bytes.Buffer
+		for _, call := range calls {
+			if call.Floor == r.Ext || call.PeerBye {
+				fmt.Fprintf(&b, "%s  %s → %s  %s\n", call.ID, call.From, call.To, terminalText(call.Subject))
+				if call.PeerBye {
+					fmt.Fprintf(&b, "  %s has said bye.\n", call.Peer)
+				}
+			}
+		}
+		if b.Len() == 0 {
+			return "nothing ringing.", nil
+		}
+		return b.String(), nil
+	case "read":
+		id := r.Call
+		call := cl.State().Calls[id]
+		if call == nil || !call.Involves(r.Ext) {
+			return "", errors.New("no such call for this Extension")
+		}
+		const pageSize = 16
+		tr, err := cl.ReadCallTurnPage(ctx, s, id, r.After, pageSize)
+		if err != nil {
+			return "", err
+		}
+		msg := terminalText(formatLDRTranscript(tr, r.Ext, "", 0, 0))
+		if len(tr.Turns) > 0 {
+			last := tr.Turns[len(tr.Turns)-1].Number
+			if int64(last) < call.TurnCount {
+				msg += fmt.Sprintf("More turns: yip pbx read %s --since %d\n", id, last)
+			}
+		}
+		return msg, nil
+	}
+	if !pbxHex(r.RequestID, 16) {
+		return "", errors.New("expected a 32-character request ID")
+	}
+	receipt, entry, err := pbxStageWrite(dir, line, r, cl)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case entry.Status == ldrcore.OutPending:
+		if r.Op == "result" {
+			return fmt.Sprintf("Pending %s · request %s. Repeat the original command to reconcile.", receipt.Call, r.RequestID), nil
+		}
+		rep, err := cl.Send(ctx, s, entry.OpID)
+		if err != nil {
+			return "", err
+		}
+		if rep.Class != ldrcore.ClassOutcome || rep.Outcome.Kind != ldrcore.Committed {
+			return "", fmt.Errorf("request %s: %s %s %s", r.RequestID, rep.Class, rep.Code, rep.Outcome.Reason)
+		}
+		if _, err = cl.Sync(ctx, s); err != nil {
+			return "", err
+		}
+		return pbxCommitted(receipt.Call, r.RequestID, rep.Outcome.Seq), nil
+	case entry.Status == ldrcore.OutDone && entry.OutcomeKind == ldrcore.Committed:
+		return pbxCommitted(receipt.Call, r.RequestID, entry.OutcomeSeq), nil
+	default:
+		return "", fmt.Errorf("request %s: %s %s %s", r.RequestID, entry.Status, entry.LastCode, entry.OutcomeReason)
+	}
+}
+
+func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client) (pbxWriteReceipt, ldrclient.OutboxEntry, error) {
+	var receipt pbxWriteReceipt
+	var entry ldrclient.OutboxEntry
+	action := "pbx:" + r.Ext + ":" + r.RequestID
+	path := filepath.Join(dir, "requests", r.Ext, r.RequestID+".json")
+	exists, err := wizardExists(path)
+	if err != nil {
+		return receipt, entry, err
+	}
+	for _, e := range cl.OutboxSnapshot() {
+		if e.Action == action {
+			if !exists {
+				return receipt, entry, errors.New("signed request has lost its local receipt")
+			}
+			entry = e
+			break
+		}
+	}
+	if exists {
+		if err = wizardLoad(path, &receipt); err != nil {
+			return receipt, entry, err
+		}
+	}
+	if r.Op != "result" {
+		if r.Op != "bye" && (r.Body == "" || uint64(len(r.Body)) > ldrcrypto.ProfileV1().MaxPlaintextBytes) {
+			return receipt, entry, errors.New("supply a nonempty message within the turn size limit")
+		}
+		if r.Op == "call" && (!validComponent(r.Peer) || r.Subject == "" || len(r.Subject) > 1024 || r.Peer == r.Ext) {
+			return receipt, entry, errors.New("choose another Extension and a subject of up to 1024 bytes")
+		}
+		data, _ := json.Marshal([]string{line.ID, r.Ext, r.Op, r.Peer, r.Call, r.Subject, r.Body})
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		if exists && receipt.Digest != digest {
+			return receipt, entry, errors.New("request ID already belongs to another message")
+		}
+		if !exists {
+			receipt.Digest = digest
+			if r.Op == "call" {
+				if _, ok := line.Extensions[r.Peer]; !ok {
+					return receipt, entry, errors.New("unknown peer Extension")
+				}
+				receipt.Call = cl.NextCallID(r.Subject)
+			} else {
+				call := cl.State().Calls[r.Call]
+				if call == nil || !call.Involves(r.Ext) || call.Status() != "open" {
+					return receipt, entry, errors.New("no such open call for this Extension")
+				}
+				if r.Op == "say" && call.Floor() != r.Ext {
+					return receipt, entry, errors.New("this Extension does not hold the floor")
+				}
+				if r.Op == "bye" && slices.Contains(call.Byes, r.Ext) {
+					return receipt, entry, errors.New("this Extension has already said bye")
+				}
+				receipt.Call = r.Call
+				receipt.TurnCount = call.TurnCount
+				receipt.LifecycleRev = call.LifecycleRev
+			}
+			if err = writeState(path, receipt); err != nil {
+				return receipt, entry, err
+			}
+		}
+	} else if !exists {
+		return receipt, entry, errors.New("no saved request with that ID")
+	}
+	if entry.OpID != "" {
+		return receipt, entry, nil
+	}
+	if r.Op == "result" {
+		return receipt, entry, errors.New("recorded before signing; repeat the original command with the same ID and body")
+	}
+	var opID string
+	switch r.Op {
+	case "call":
+		if cl.State().Calls[receipt.Call] != nil {
+			return receipt, entry, errors.New("saved call number is occupied; start a fresh request")
+		}
+		opID, err = cl.ComposeCallOpen(action, r.Ext, r.Peer, receipt.Call, r.Subject, r.Body, "", "")
+	case "say", "bye":
+		call := cl.State().Calls[receipt.Call]
+		if call == nil || call.TurnCount != receipt.TurnCount || call.LifecycleRev != receipt.LifecycleRev {
+			return receipt, entry, errors.New("call changed before this request was signed; read the call again")
+		}
+		if r.Op == "say" {
+			opID, err = cl.ComposeCallTurn(action, r.Ext, receipt.Call, r.Body, false, "", "")
+		} else {
+			opID, err = cl.ComposeCallBye(action, r.Ext, receipt.Call)
+		}
+	default:
+		return receipt, entry, errors.New("unknown write operation")
+	}
+	return receipt, ldrclient.OutboxEntry{OpID: opID, Status: ldrcore.OutPending}, err
+}
+
+func pbxCommitted(call, id string, seq uint64) string {
+	return fmt.Sprintf("Committed %s · sequence %d · request %s", call, seq, id)
+}

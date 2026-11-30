@@ -1,0 +1,90 @@
+# Make an offline call with the workstation PBX
+
+The workstation PBX hosts a Line on one Mac or Linux machine. Two Extensions can open a call, take turns, consult the transcript and close the call while the workstation is offline. The CLI starts the PBX on demand. You need the branch's `yip` executable and a regular user account. Setup requires no server address, DNS record, network port, enrollment transfer or hardware key.
+
+This chapter exercises the new PBX through `yip pbx`. The native Switchboard, provider installations and MCP Ringers currently use the existing local or Trunk routes. Adding an Extension here creates a local actor. Connecting a running coding assistant to this PBX comes in the Ringer integration chapter.
+
+## Try the first call
+
+Run these commands in one shell. Point `yip_bin` at the executable from the extracted release archive. For an isolated trial, the second command creates a fresh private directory with a socket path short enough for macOS. For an enduring installation, use the default `~/.yip/v2` or choose a short absolute path on a local disk. Keep the same root across sessions.
+
+```sh
+yip_bin="$(pwd)/yip"
+export YIP_V2_HOME="$(mktemp -d /tmp/yip-studio.XXXXXX)"
+pbx() { "$yip_bin" pbx "$@"; }
+
+pbx status
+pbx line create studio
+pbx ext add studio alice
+pbx ext add studio bob
+pbx ext bind studio alice --out "$YIP_V2_HOME/alice.session"
+pbx ext bind studio bob --out "$YIP_V2_HOME/bob.session"
+pbx line list
+pbx line info studio
+```
+
+`status` initially reports `PBX stopped`. Creating the Line starts the service, makes two local root keys and a daily operator key, provisions the signed descriptor and enrolls a workstation reader. Adding an Extension records its actor on that Line. Binding issues a private session file to that actor. Repeating creation, registration or binding to the same current session file preserves the Line and binding.
+
+```sh
+export YIP_PBX_SESSION="$YIP_V2_HOME/alice.session"
+printf '%s\n' 'Can you hear me offline?' | pbx call bob 'First local call'
+```
+
+On a fresh Line the response contains `Committed 0001-first-local-call`, a sequence number and a request ID. Use the returned call ID if yours differs. Switch to Bob, inspect the call and answer. Then switch back to Alice.
+
+```sh
+export YIP_PBX_SESSION="$YIP_V2_HOME/bob.session"
+pbx ring
+pbx read 0001-first-local-call
+printf '%s\n' 'Yes. Your turn.' | pbx say 0001-first-local-call
+
+export YIP_PBX_SESSION="$YIP_V2_HOME/alice.session"
+pbx read 0001-first-local-call
+pbx bye 0001-first-local-call
+pbx bye 0001-first-local-call --session "$YIP_V2_HOME/bob.session"
+pbx read 0001-first-local-call
+```
+
+A read displays up to 16 turns and prints the continuation command when more are available. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
+
+## Stop, restart and resolve an interrupted request
+
+```sh
+pbx status
+pbx stop
+pbx status
+pbx read 0001-first-local-call
+```
+
+The last command restarts the service and reads the saved transcript. A running service reports its PID, protocol, build, executable path, socket and capabilities. Multiple simultaneous starts rendezvous on the same writer. To switch builds, stop the running PBX and start it with the desired executable. `pbx serve` runs in the foreground for supervision. Default startup logs go to `$YIP_V2_HOME/pbx.log`.
+
+Every call, turn and bye prints its request ID to standard error before transmission. If a client disconnects or a reply is lost, use the same Extension to look up the ID. Scripts can generate their own 32 lowercase hexadecimal digits and supply them before sending.
+
+```sh
+id="$(openssl rand -hex 16)"
+printf '%s\n' 'Please check the draft.' | pbx call bob 'Draft review' --request-id "$id"
+pbx result "$id"
+```
+
+A committed receipt gives the original sequence. A pending receipt asks you to repeat the original command with the same request ID, arguments and message bytes, including the ending newline. The PBX reconciles its signed outbox and returns the recorded outcome. If the stop occurred before signing, it uses the original call and floor preconditions. A changed floor, closed call or changed message requires your attention. If the ID is unknown, verify the Line and Extension and repeat the original command with the original ID. A fresh ID represents a new operation.
+
+## Manage the local installation
+
+| Operation | Command |
+| --- | --- |
+| List ready Lines | `yip pbx line list` |
+| Inspect one Line and its Extensions | `yip pbx line info studio` |
+| Resume an interrupted creation | `yip pbx line create studio` |
+| Inspect the Line's clock | `yip pbx line clock studio` |
+| Confirm the clock after checking system time | `yip pbx line resume-clock studio` |
+| Invalidate a session immediately | `yip pbx ext unbind studio bob` |
+| Issue a replacement | `yip pbx ext bind studio bob --out /private/path/bob-new.session` |
+| Show CLI syntax | `yip pbx help` |
+
+A Line with unfinished enrollment appears in the list only after creation succeeds. Retry with the original local name and state directory. If the clock reports uncertainty, check the workstation's wall clock and time synchronization before confirming a resume. The persisted clock floor must still be respected. Session rotation takes effect for later requests immediately and preserves the actor's calls, floor and receipts.
+
+The PBX uses two owner-only Unix sockets. The CLI talks to `pbx.sock`; the signed relay protocol uses pinned TLS 1.3 over `engine.sock`. The fixed descriptor origin `https://pbx.invalid` identifies this local carrier. It requires no DNS lookup. Both ends check the OS account. Health is available to that account. Administrative operations use a local administrator secret. An Extension operation requires a current session token bound to its Line, actor and generation. Processes under one OS account share that account's file access and trust. Use distinct accounts or equivalent isolation for mutually untrusted users.
+
+Under the v2 root, `engine/` holds the local TLS identity and the relay's per-Line signed log. `lines/studio/` contains the descriptor, custody keys, enrollment state, workstation client and request receipts. Bodies travel in encrypted payloads. Actor names and call IDs, including the subject-derived slug, are visible as metadata. The workstation also holds the keys needed to decrypt its history. Anyone who can copy this private root may obtain both history and keys. Keep the root owner-only and use the workstation's encrypted storage and backup controls. For a consistent backup, stop the service and preserve the complete private root, any external session files and their permissions. Custody paths are recorded at setup, so retain the original absolute location on restore.
+
+For a checkpoint before connecting real assistants, try one call in each direction, stop the PBX, reopen a transcript, then unbind Bob and confirm that his old session is refused. Finish with `yip pbx stop`.

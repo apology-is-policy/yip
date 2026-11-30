@@ -218,6 +218,10 @@ func (w wizardArgs) prepare() (string, error) {
 	if err = wizardRecord(w.path("host.yip"), h); err != nil {
 		return "", err
 	}
+	return w.prepareOrigin(origin)
+}
+
+func (w wizardArgs) prepareOrigin(origin ldrcrypto.RelayOrigin) (string, error) {
 	a, err := w.keyPath(w.rootA, "root-a")
 	if err != nil {
 		return "", err
@@ -264,9 +268,9 @@ func (w wizardArgs) prepare() (string, error) {
 		return "", err
 	}
 	if !ok {
-		args := []string{"root", "descriptor", "--root1", w.path("root-a.pub"), "--root2", w.path("root-b.pub"), "--signer", a, "--url", origin.URL, "--tls-pin", h.Pin, "--out", path}
-		if h.Tunnel {
-			args = append(args, "--session-binding", origin.SessionBinding, "--inner-server-name", origin.InnerServerName, "--outer-tls-policy", origin.OuterTLSPolicy)
+		args := []string{"root", "descriptor", "--root1", w.path("root-a.pub"), "--root2", w.path("root-b.pub"), "--signer", a, "--url", origin.URL, "--tls-pin", hex.EncodeToString(origin.TLSPin), "--session-binding", origin.SessionBinding, "--out", path}
+		if origin.SessionBinding == ldrcrypto.SessionBindingWSTLS13Exporter {
+			args = append(args, "--inner-server-name", origin.InnerServerName, "--outer-tls-policy", origin.OuterTLSPolicy)
 		}
 		if err = wizardLDR(args...); err != nil {
 			return "", err

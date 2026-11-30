@@ -603,7 +603,7 @@ func ClientTLSConfig(origin ldrcrypto.RelayOrigin) (*tls.Config, error) {
 		return nil, err
 	}
 	switch origin.SessionBinding {
-	case ldrcrypto.SessionBindingTLS13Exporter:
+	case ldrcrypto.SessionBindingTLS13Exporter, ldrcrypto.SessionBindingLocalPBX:
 		u, err := url.Parse(origin.URL)
 		if err != nil {
 			return nil, err

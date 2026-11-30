@@ -1,0 +1,396 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/apology-is-policy/yip/internal/pbxipc"
+	"github.com/apology-is-policy/yip/ldrclient"
+	"github.com/apology-is-policy/yip/ldrcrypto"
+)
+
+const pbxHelp = `yip pbx start | status | stop
+yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
+yip pbx ext add LINE EXT | unbind LINE EXT
+yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
+yip pbx ring | read CALL [--since TURN] | result REQUEST_ID
+yip pbx call PEER SUBJECT [--request-id ID] < message.txt
+yip pbx say CALL [--request-id ID] < reply.txt
+yip pbx bye CALL [--request-id ID]
+
+Choose a bound Extension with --session FILE or YIP_PBX_SESSION.
+Local state lives in ~/.yip/v2 or the absolute path in YIP_V2_HOME.
+A new binding replaces the previous session for that Extension.
+`
+
+type pbxSession struct {
+	Version  int    `json:"version"`
+	Line     string `json:"line"`
+	LineID   string `json:"line_id"`
+	Ext      string `json:"extension"`
+	Revision uint64 `json:"revision"`
+	Token    string `json:"token"`
+}
+
+func readPBXSession(path string) (pbxSession, error) {
+	var s pbxSession
+	if path == "" {
+		return s, errors.New("set YIP_PBX_SESSION or pass --session FILE")
+	}
+	if err := pbxipc.PrivateFile(path); err != nil {
+		return s, err
+	}
+	if err := wizardLoad(path, &s); err != nil {
+		return s, err
+	}
+	if s.Version != pbxProtocol || !validComponent(s.Line) || !validComponent(s.Ext) || !pbxHex(s.LineID, 16) || !pbxHex(s.Token, 32) || s.Revision == 0 {
+		return s, errors.New("invalid PBX session file")
+	}
+	return s, nil
+}
+func pbxOffline(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+}
+func pbxProbe(ctx context.Context) (*pbxHealth, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	v, err := pbxRPC(ctx, "/v2/health", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if v.Health == nil || v.Health.Protocol != pbxProtocol {
+		return nil, errors.New("incompatible PBX protocol")
+	}
+	return v.Health, nil
+}
+func pbxStartupLock(ctx context.Context, home string) (func(), error) {
+	path := filepath.Join(home, "startup")
+	for {
+		unlock, err := pbxGuard(path, syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return unlock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+func pbxStart(ctx context.Context, home string) (*pbxHealth, error) {
+	if err := pbxipc.EnsureHome(home); err != nil {
+		return nil, err
+	}
+	unlock, err := pbxStartupLock(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	health, err := pbxProbe(ctx)
+	if err == nil {
+		if health.Build != serverVersion {
+			return nil, fmt.Errorf("PBX build %s is running; stop it before starting %s", health.Build, serverVersion)
+		}
+		return health, nil
+	}
+	if !pbxOffline(err) {
+		return nil, err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(home, "pbx.log")
+	if err := pbxipc.PrivateFile(logPath); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	cmd := exec.Command(bin, "pbx", "serve")
+	cmd.Dir = home
+	cmd.Stdout = log
+	cmd.Stderr = log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	tick := time.NewTicker(40 * time.Millisecond)
+	defer tick.Stop()
+	startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		select {
+		case err := <-ended:
+			return nil, fmt.Errorf("PBX exited during startup (%v); see %s", err, logPath)
+		case <-startCtx.Done():
+			return nil, fmt.Errorf("PBX readiness: %w; see %s", startCtx.Err(), logPath)
+		case <-tick.C:
+			if health, err = pbxProbe(startCtx); err == nil {
+				return health, nil
+			} else if !pbxOffline(err) {
+				return nil, err
+			}
+		}
+	}
+}
+func pbxBindCLI(ctx context.Context, admin string, r pbxRequest, path string) (string, error) {
+	if path == "" {
+		return "", errors.New("choose a private session file with --out")
+	}
+	r.Op = "binding"
+	info, err := pbxRPC(ctx, "/v2/admin", admin, &r)
+	if err != nil {
+		return "", err
+	}
+	s, err := readPBXSession(path)
+	if os.IsNotExist(err) {
+		secret, err := pbxSecret(32)
+		if err != nil {
+			return "", err
+		}
+		if info.Revision == ^uint64(0) {
+			return "", errors.New("Extension binding generation exhausted")
+		}
+		s = pbxSession{Version: pbxProtocol, Line: r.Line, LineID: info.LineID, Ext: r.Ext, Revision: info.Revision + 1, Token: secret}
+		data, err := json.MarshalIndent(s, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		if err = pbxipc.EnsureFileParent(path); err != nil {
+			return "", err
+		}
+		if err = ldrclient.WriteNewPrivateFile(path, append(data, '\n')); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	if s.Line != r.Line || s.LineID != info.LineID || s.Ext != r.Ext {
+		return "", errors.New("session file belongs to a different Line or Extension")
+	}
+	r.Op = "bind"
+	r.LineID = s.LineID
+	r.TokenHash = pbxTokenHash(s.Token)
+	r.Revision = s.Revision
+	if _, err = pbxRPC(ctx, "/v2/admin", admin, &r); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Bound %s on %s · session generation %d\nSession file: %s", s.Ext, s.Line, s.Revision, path), nil
+}
+func pbxStop(ctx context.Context, home string) (string, error) {
+	if err := pbxipc.CheckHome(home); os.IsNotExist(err) {
+		return "PBX stopped", nil
+	} else if err != nil {
+		return "", err
+	}
+	unlock, err := pbxStartupLock(ctx, home)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if _, err := pbxProbe(ctx); pbxOffline(err) {
+		return "PBX stopped", nil
+	} else if err != nil {
+		return "", err
+	}
+	token, err := pbxAdminKey(home, false)
+	if err != nil {
+		return "", err
+	}
+	if _, err = pbxRPC(ctx, "/v2/admin", token, &pbxRequest{Op: "stop"}); err != nil && !pbxOffline(err) {
+		return "", err
+	}
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		free, err := pbxGuard(filepath.Join(home, "instance"), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			free()
+			return "PBX stopped", nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		fmt.Fprint(out, pbxHelp)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	defer cancel()
+	home, err := pbxipc.Home()
+	if err != nil {
+		return err
+	}
+	op := args[0]
+	rest := args[1:]
+	if op == "serve" {
+		if len(rest) != 0 {
+			return errors.New(pbxHelp)
+		}
+		return pbxServe(context.Background(), home)
+	}
+	if op == "start" || op == "status" || op == "stop" {
+		if len(rest) != 0 {
+			return errors.New(pbxHelp)
+		}
+		if op == "stop" {
+			msg, err := pbxStop(ctx, home)
+			if err == nil {
+				fmt.Fprintln(out, msg)
+			}
+			return err
+		}
+		var h *pbxHealth
+		if op == "start" {
+			h, err = pbxStart(ctx, home)
+		} else {
+			h, err = pbxProbe(ctx)
+			if pbxOffline(err) {
+				fmt.Fprintln(out, "PBX stopped")
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "PBX ready · protocol %d · build %s · pid %d\nSocket: %s\nExecutable: %s\nCapabilities: %s\n", h.Protocol, h.Build, h.PID, filepath.Join(home, pbxipc.API), h.Executable, strings.Join(h.Capabilities, ", "))
+		return nil
+	}
+	var r pbxRequest
+	var session, path string
+	admin := op == "line" || op == "ext"
+	if admin {
+		rest, path = takeFlag(rest, "--out", "")
+		switch {
+		case op == "line" && len(rest) == 1 && rest[0] == "list" && path == "":
+			r.Op = "list"
+		case op == "line" && len(rest) == 2 && path == "":
+			r.Op, r.Line = rest[0], rest[1]
+			switch r.Op {
+			case "create", "info", "clock", "resume-clock":
+			default:
+				return errors.New(pbxHelp)
+			}
+		case op == "ext" && len(rest) == 3:
+			r.Op, r.Line, r.Ext = rest[0], rest[1], rest[2]
+			switch r.Op {
+			case "bind":
+				if path == "" {
+					return errors.New("choose a private session file with --out")
+				}
+			case "add", "unbind":
+				if path != "" {
+					return errors.New(pbxHelp)
+				}
+			default:
+				return errors.New(pbxHelp)
+			}
+		default:
+			return errors.New(pbxHelp)
+		}
+	} else {
+		rest, session = takeFlag(rest, "--session", os.Getenv("YIP_PBX_SESSION"))
+		s, err := readPBXSession(session)
+		if err != nil {
+			return err
+		}
+		r = pbxRequest{Op: op, Line: s.Line, LineID: s.LineID, Ext: s.Ext, Revision: s.Revision}
+		session = s.Token
+		if op == "call" || op == "say" || op == "bye" {
+			rest, r.RequestID = takeFlag(rest, "--request-id", "")
+			if r.RequestID == "" {
+				r.RequestID, err = pbxSecret(16)
+				if err != nil {
+					return err
+				}
+			}
+			if !pbxHex(r.RequestID, 16) {
+				return errors.New("request ID must be 32 lowercase hex digits")
+			}
+			if (op == "say" || op == "bye") && len(rest) == 1 {
+				r.Call = rest[0]
+			} else if op == "call" && len(rest) >= 2 {
+				r.Peer = rest[0]
+				r.Subject = strings.Join(rest[1:], " ")
+			} else {
+				return errors.New(pbxHelp)
+			}
+			if op != "bye" {
+				limit := int64(ldrcrypto.ProfileV1().MaxPlaintextBytes)
+				data, err := io.ReadAll(io.LimitReader(in, limit+1))
+				if err != nil {
+					return err
+				}
+				if len(data) == 0 || int64(len(data)) > limit {
+					return errors.New("provide a nonempty message within the turn size limit")
+				}
+				r.Body = string(data)
+			}
+			fmt.Fprintln(diag, "PBX request", r.RequestID)
+		} else if op == "read" {
+			var after string
+			rest, after = takeFlag(rest, "--since", "0")
+			r.After, err = strconv.Atoi(after)
+			if len(rest) != 1 || err != nil || r.After < 0 {
+				return errors.New("use read CALL [--since nonnegative-turn-number]")
+			}
+			r.Call = rest[0]
+		} else if op == "result" && len(rest) == 1 {
+			r.RequestID = rest[0]
+		} else if op != "ring" || len(rest) != 0 {
+			return errors.New(pbxHelp)
+		}
+	}
+	if _, err = pbxStart(ctx, home); err != nil {
+		return err
+	}
+	if admin {
+		token, err := pbxAdminKey(home, false)
+		if err != nil {
+			return err
+		}
+		if r.Op == "bind" {
+			msg, err := pbxBindCLI(ctx, token, r, path)
+			if err == nil {
+				fmt.Fprintln(out, msg)
+			}
+			return err
+		}
+		reply, err := pbxRPC(ctx, "/v2/admin", token, &r)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, reply.Message)
+		return nil
+	}
+	reply, err := pbxRPC(ctx, "/v2/extension", session, &r)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, strings.TrimRight(reply.Message, "\n"))
+	return nil
+}

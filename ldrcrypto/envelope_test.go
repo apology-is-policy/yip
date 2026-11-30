@@ -346,8 +346,9 @@ func TestRelayOriginPoliciesAndSessionAuth(t *testing.T) {
 	leafPEM := makeTestCertPEM(t, "test-leaf", false)
 
 	// Verify all three TLS policies (LAN/closed-net SPKI pin, Enterprise CA pin, Public VM / Workers WebPKI)
-	// and all three session binding modes (tls13_exporter, ws_tls13_exporter, and reserved app_authenticated_session).
+	// and the direct, tunneled, local and reserved application session bindings.
 	validOrigins := []RelayOrigin{
+		{URL: LocalPBXURL, TLSPolicy: TLSPolicyPinSPKISHA256, TLSPin: bytes.Repeat([]byte{9}, 32), SessionBinding: SessionBindingLocalPBX},
 		{URL: "https://10.0.0.5:8443", TLSPolicy: TLSPolicyPinSPKISHA256, TLSPin: bytes.Repeat([]byte{0x01}, 32), SessionBinding: SessionBindingTLS13Exporter},
 		{URL: "https://[::1]", TLSPolicy: TLSPolicyPinSPKISHA256, TLSPin: bytes.Repeat([]byte{0x02}, 32), SessionBinding: SessionBindingTLS13Exporter},
 		{URL: "https://yip.corp.internal:8443", TLSPolicy: TLSPolicyPinCARootPEM, TLSPin: ca1PEM, SessionBinding: SessionBindingTLS13Exporter},
@@ -410,6 +411,10 @@ func TestRelayOriginPoliciesAndSessionAuth(t *testing.T) {
 	}
 
 	invalidOrigins := []RelayOrigin{
+		{URL: "https://relay.example.com", TLSPolicy: TLSPolicyPinSPKISHA256, TLSPin: bytes.Repeat([]byte{9}, 32), SessionBinding: SessionBindingLocalPBX},
+		{URL: LocalPBXURL, TLSPolicy: TLSPolicyWebPKI, SessionBinding: SessionBindingLocalPBX},
+		{URL: LocalPBXURL, TLSPolicy: TLSPolicyPinSPKISHA256, SessionBinding: SessionBindingLocalPBX},
+		{URL: LocalPBXURL, TLSPolicy: TLSPolicyPinSPKISHA256, TLSPin: bytes.Repeat([]byte{9}, 32), SessionBinding: SessionBindingLocalPBX, InnerServerName: "localhost"},
 		{URL: "http://relay.local:8443", TLSPolicy: TLSPolicyWebPKI, SessionBinding: SessionBindingTLS13Exporter},
 		{URL: "https://user:pass@relay.local:8443", TLSPolicy: TLSPolicyWebPKI, SessionBinding: SessionBindingTLS13Exporter},
 		{URL: "https://relay.local:8443?tok=secret", TLSPolicy: TLSPolicyWebPKI, SessionBinding: SessionBindingTLS13Exporter},

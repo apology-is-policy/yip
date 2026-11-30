@@ -330,7 +330,7 @@ func SaveJoinSecret(path string, secret []byte) error {
 	if err != nil {
 		return err
 	}
-	return publishFileNoClobber(path, raw, 0o600, false)
+	return WriteNewPrivateFile(path, raw)
 }
 
 // SaveJoinSecretWithChallenge publishes the operator's 32-byte challenge secret
@@ -354,7 +354,7 @@ func SaveJoinSecretWithChallenge(path string, secret []byte, ch ldrcrypto.JoinCh
 	if err != nil {
 		return err
 	}
-	return publishFileNoClobber(path, raw, 0o600, false)
+	return WriteNewPrivateFile(path, raw)
 }
 
 // LoadJoinSecret loads the operator's ephemeral 32-byte challenge secret.

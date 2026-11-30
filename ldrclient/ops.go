@@ -100,13 +100,17 @@ func (c *Client) submitAndSync(ctx context.Context, sess *ldrrelay.SessionClient
 	if err != nil {
 		return OpCommitResult{}, err
 	}
+	return c.sendAndSync(ctx, sess, opID, p.OpType)
+}
+
+func (c *Client) sendAndSync(ctx context.Context, sess *ldrrelay.SessionClient, opID, opType string) (OpCommitResult, error) {
 	rep, err := c.Send(ctx, sess, opID)
 	if err != nil {
 		return OpCommitResult{}, err
 	}
 	if rep.Class != ldrcore.ClassOutcome || rep.Outcome.Kind != ldrcore.Committed {
 		return OpCommitResult{}, fmt.Errorf("ldrclient: %s not committed: class=%s code=%s kind=%s reason=%s",
-			p.OpType, rep.Class, rep.Code, rep.Outcome.Kind, rep.Outcome.Reason)
+			opType, rep.Class, rep.Code, rep.Outcome.Kind, rep.Outcome.Reason)
 	}
 	if _, err := c.Sync(ctx, sess); err != nil {
 		return OpCommitResult{}, err
@@ -211,6 +215,15 @@ func (c *Client) ResolveCallID(actor, callArg string) (string, error) {
 
 // SubmitCallOpen opens a new call from actor to peer with encrypted subject/body.
 func (c *Client) SubmitCallOpen(ctx context.Context, sess *ldrrelay.SessionClient, actor, peer, callID, subject, body, tip, peerTip string) (OpCommitResult, error) {
+	opID, err := c.ComposeCallOpen("", actor, peer, callID, subject, body, tip, peerTip)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_open")
+}
+
+// ComposeCallOpen stages the signed operation in the durable outbox before it can be sent.
+func (c *Client) ComposeCallOpen(action string, actor, peer, callID, subject, body, tip, peerTip string) (string, error) {
 	if callID == "" {
 		callID = c.NextCallID(subject)
 	}
@@ -221,9 +234,12 @@ func (c *Client) SubmitCallOpen(ctx context.Context, sess *ldrrelay.SessionClien
 	if peerTip != "" {
 		payload["peer_tip"] = peerTip
 	}
+	if action == "" {
+		action = "call_open:" + callID
+	}
 	pt, _ := json.Marshal(payload)
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "call_open:" + callID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "call_open",
 		ActorID:   actor,
@@ -234,9 +250,18 @@ func (c *Client) SubmitCallOpen(ctx context.Context, sess *ldrrelay.SessionClien
 
 // SubmitCallTurn appends an encrypted turn to callID.
 func (c *Client) SubmitCallTurn(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, body string, barge bool, tip, peerTip string) (OpCommitResult, error) {
+	opID, err := c.ComposeCallTurn("", actor, callID, body, barge, tip, peerTip)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_turn")
+}
+
+// ComposeCallTurn stages the signed operation in the durable outbox before it can be sent.
+func (c *Client) ComposeCallTurn(action string, actor, callID, body string, barge bool, tip, peerTip string) (string, error) {
 	call := c.State().Calls[callID]
 	if call == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown call %q", callID)
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
 	}
 	payload := map[string]string{"body": body}
 	if tip != "" {
@@ -245,9 +270,12 @@ func (c *Client) SubmitCallTurn(ctx context.Context, sess *ldrrelay.SessionClien
 	if peerTip != "" {
 		payload["peer_tip"] = peerTip
 	}
+	if action == "" {
+		action = "call_turn:" + callID
+	}
 	pt, _ := json.Marshal(payload)
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "call_turn:" + callID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "call_turn",
 		ActorID:   actor,
@@ -259,12 +287,24 @@ func (c *Client) SubmitCallTurn(ctx context.Context, sess *ldrrelay.SessionClien
 
 // SubmitCallBye proposes closing callID (bilateral; closes once both sides say bye).
 func (c *Client) SubmitCallBye(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID string) (OpCommitResult, error) {
+	opID, err := c.ComposeCallBye("", actor, callID)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_bye")
+}
+
+// ComposeCallBye stages the signed operation in the durable outbox before it can be sent.
+func (c *Client) ComposeCallBye(action string, actor, callID string) (string, error) {
 	call := c.State().Calls[callID]
 	if call == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown call %q", callID)
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
 	}
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:  "call_bye:" + callID,
+	if action == "" {
+		action = "call_bye:" + callID
+	}
+	return c.ComposeAndPersist(ComposeParams{
+		Action:  action,
 		Origin:  ldrcore.OriginActor,
 		OpType:  "call_bye",
 		ActorID: actor,
@@ -776,6 +816,19 @@ func (c *Client) checkReadReadyLocked() error {
 // ReadCallTranscript builds a verified, decrypted transcript for callID directly
 // from local verified.wal entries and epoch-verified payload reads.
 func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string) (*CallTranscript, error) {
+	return c.readCallTranscript(ctx, sess, callID, 0, 0)
+}
+
+// ReadCallTurnPage reads the opening metadata and at most limit numbered turns
+// after the supplied cursor. Payloads outside the page are left encrypted.
+func (c *Client) ReadCallTurnPage(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit int) (*CallTranscript, error) {
+	if after < 0 || limit < 1 {
+		return nil, errors.New("invalid transcript page")
+	}
+	return c.readCallTranscript(ctx, sess, callID, after, limit)
+}
+
+func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit int) (*CallTranscript, error) {
 	c.mu.Lock()
 	if err := c.checkReadReadyLocked(); err != nil {
 		c.mu.Unlock()
@@ -811,6 +864,12 @@ func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 
 	for _, e := range matching {
 		r := e.decoded.Record
+		if r.Type == "call_open" || r.Type == "call_turn" {
+			turnNo++
+		}
+		if limit > 0 && r.Type != "call_open" && (r.Type != "call_turn" || turnNo <= after || turnNo-after > limit) {
+			continue
+		}
 		pt, rs, err := c.readDecryptedEntry(ctx, sess, e)
 		if err != nil {
 			return nil, err
@@ -821,7 +880,6 @@ func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 		switch r.Type {
 		case "call_open":
 			tr.OpenedMS = e.frame.SeqTime
-			turnNo++
 			bodyText := string(pt)
 			subj := ""
 			tip, peerTip := "", ""
@@ -835,13 +893,15 @@ func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 				peerTip = m["peer_tip"]
 			}
 			tr.Subject = subj
+			if limit > 0 && after >= 1 {
+				continue
+			}
 			tr.Turns = append(tr.Turns, TranscriptTurn{
 				Number: turnNo, Seq: e.frame.Seq, SeqTimeMS: e.frame.SeqTime,
 				From: r.Actor, Barge: false, Body: bodyText, Tip: tip, PeerTip: peerTip, ReadStatus: rs,
 			})
 
 		case "call_turn":
-			turnNo++
 			bodyText := string(pt)
 			tip, peerTip := "", ""
 			if rs != ldrcore.ReadOK {

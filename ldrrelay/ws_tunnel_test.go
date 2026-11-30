@@ -611,7 +611,7 @@ func TestWSTunnelEndToEndThroughEdgeProxyExporterPinCarrierAndIdleExpiry(t *test
 		t.Fatal("edge and origin pins must differ")
 	}
 
-	// 3. Provision TWO lines on the same relay:
+	// 3. Provision lines with distinct carrier policies on the same relay:
 	//    - tunLine: ws_tls13_exporter (pinned to edge outer SPKI + origin inner SPKI & "origin.internal")
 	//    - dirLine: tls13_exporter (pinned directly to directRawLn + origin SPKI)
 	r1, _ := ldrcrypto.GenerateEd25519Key()
@@ -761,6 +761,19 @@ func TestWSTunnelEndToEndThroughEdgeProxyExporterPinCarrierAndIdleExpiry(t *test
 			badSess.Close()
 		}
 		t.Fatalf("expected wrong_carrier when calling ws_tls13_exporter line over direct TLS, got %v", err)
+	}
+
+	// A Line signed for the account-private PBX never accepts either network carrier.
+	localLineID := bytes.Repeat([]byte{0xc3}, 16)
+	provision(localLineID, ldrcrypto.RelayOrigin{URL: ldrcrypto.LocalPBXURL, TLSPolicy: ldrcrypto.TLSPolicyPinSPKISHA256, TLSPin: originPin[:], SessionBinding: ldrcrypto.SessionBindingLocalPBX})
+	for _, origin := range []ldrcrypto.RelayOrigin{dirOrigin, tunOrigin} {
+		s, err := DialSession(ctx, origin, localLineID, profDig, 1, rootPrin, r1)
+		if s != nil {
+			s.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "wrong_carrier") {
+			t.Fatalf("local Line over %s: %v", origin.SessionBinding, err)
+		}
 	}
 
 	// 8. Carrier reset ends inner TLS & P7 session (client MUST NOT silently reconnect!).

@@ -122,7 +122,7 @@ func SaveSigningKey(path string, km *SigningKeyMaterial) error {
 	if err != nil {
 		return err
 	}
-	return publishFileNoClobber(path, raw, 0o600, false)
+	return WriteNewPrivateFile(path, raw)
 }
 
 // LoadSigningKey loads and validates a saved signing key file.

@@ -30,6 +30,8 @@ const (
 	TLSPolicyWebPKI        = "webpki"
 
 	// Relay session-binding modes (LDR-GO-RELAY-DESIGN §2.3).
+	LocalPBXURL                   = "https://pbx.invalid"
+	SessionBindingLocalPBX        = "local_pbx"
 	SessionBindingTLS13Exporter   = "tls13_exporter"
 	SessionBindingWSTLS13Exporter = "ws_tls13_exporter"
 	SessionBindingAppAuth         = "app_authenticated_session"
@@ -293,6 +295,11 @@ func (r RelayOrigin) Validate() error {
 		return fmt.Errorf("%w: relay URL must not contain credentials, query, or fragment", ErrInvalidDescriptor)
 	}
 	switch r.SessionBinding {
+	case SessionBindingLocalPBX:
+		if r.URL != LocalPBXURL || r.TLSPolicy != TLSPolicyPinSPKISHA256 || r.OuterTLSPolicy != "" || len(r.OuterTLSPin) != 0 || r.InnerServerName != "" {
+			return fmt.Errorf("%w: local PBX requires the fixed local origin and SPKI pin", ErrInvalidDescriptor)
+		}
+		return validateTLSPolicyAndPin(r.TLSPolicy, r.TLSPin, false, "local tls_policy")
 	case SessionBindingTLS13Exporter, SessionBindingAppAuth:
 		if r.OuterTLSPolicy != "" || len(r.OuterTLSPin) != 0 || r.InnerServerName != "" {
 			return fmt.Errorf("%w: outer/inner tunnel fields are forbidden for session_binding %q", ErrInvalidDescriptor, r.SessionBinding)
