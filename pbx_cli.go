@@ -66,7 +66,7 @@ func readPBXSession(path string) (pbxSession, error) {
 func pbxOffline(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
-func pbxProbe(ctx context.Context, required ...string) (*pbxHealth, error) {
+func pbxProbe(ctx context.Context) (*pbxHealth, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	v, err := pbxRPC(ctx, "/v2/health", "", nil)
@@ -79,12 +79,15 @@ func pbxProbe(ctx context.Context, required ...string) (*pbxHealth, error) {
 	if v.Health.Protocol != pbxProtocol {
 		return nil, fmt.Errorf("PBX build %s speaks protocol %d. This client requires protocol %d", v.Health.Build, v.Health.Protocol, pbxProtocol)
 	}
+	return v.Health, nil
+}
+func (h *pbxHealth) requireCapabilities(required []string) (*pbxHealth, error) {
 	for _, capability := range required {
-		if !slices.Contains(v.Health.Capabilities, capability) {
-			return nil, fmt.Errorf("PBX build %s does not provide %q. To upgrade, stop the PBX with its running executable and start it with the new one", v.Health.Build, capability)
+		if !slices.Contains(h.Capabilities, capability) {
+			return nil, fmt.Errorf("PBX build %s does not provide %q. To upgrade, stop the PBX with its running executable and start it with the new one", h.Build, capability)
 		}
 	}
-	return v.Health, nil
+	return h, nil
 }
 func pbxStartupLock(ctx context.Context, home string) (func(), error) {
 	path := filepath.Join(home, "startup")
@@ -110,9 +113,9 @@ func pbxStart(ctx context.Context, home string, required ...string) (*pbxHealth,
 		return nil, err
 	}
 	defer unlock()
-	health, err := pbxProbe(ctx, required...)
+	health, err := pbxProbe(ctx)
 	if err == nil {
-		return health, nil
+		return health.requireCapabilities(required)
 	}
 	if !pbxOffline(err) {
 		return nil, err
@@ -149,12 +152,12 @@ func pbxStart(ctx context.Context, home string, required ...string) (*pbxHealth,
 		case err := <-ended:
 			return nil, fmt.Errorf("PBX exited during startup (%v); see %s", err, logPath)
 		case <-startCtx.Done():
-			return nil, fmt.Errorf("PBX readiness: %w; see %s", startCtx.Err(), logPath)
+			return nil, fmt.Errorf("PBX readiness: %w (last probe: %v); see %s", startCtx.Err(), err, logPath)
 		case <-tick.C:
-			if health, err = pbxProbe(startCtx, required...); err == nil {
-				return health, nil
-			} else if !pbxOffline(err) {
-				return nil, err
+			// Our child can bind the socket just before it sets the final 0600
+			// mode. Keep probing until a fully checked connection succeeds.
+			if health, err = pbxProbe(startCtx); err == nil {
+				return health.requireCapabilities(required)
 			}
 		}
 	}
