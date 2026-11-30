@@ -46,6 +46,7 @@ TRANSPORT SETUP AND DIAGNOSTICS
   yip --help                    human operations guide; no state writes
   yip --help-agents             agent protocol and complete tool schemas
   yip version                   build identity
+  yip pbx help                  create an offline PBX Line and bind local Extensions
   yip trunk review --line LINE --dir CLIENT [--map EXT=ACTOR]
   yip trunk apply --line LINE --dir CLIENT --expect PLAN [--map EXT=ACTOR]
   yip trunk status|archive --line LINE       inspect routing or read earlier local history

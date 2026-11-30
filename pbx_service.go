@@ -1,0 +1,462 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/apology-is-policy/yip/internal/pbxipc"
+	"github.com/apology-is-policy/yip/ldrcrypto"
+	"github.com/apology-is-policy/yip/ldrrelay"
+	"github.com/apology-is-policy/yip/ldrstore"
+)
+
+const pbxProtocol = 1
+const pbxBodyLimit = 2 * 1024 * 1024
+
+type pbxHealth struct {
+	Protocol     int      `json:"protocol"`
+	Build        string   `json:"build"`
+	PID          int      `json:"pid"`
+	Executable   string   `json:"executable"`
+	Capabilities []string `json:"capabilities"`
+}
+type pbxReply struct {
+	Message  string     `json:"message,omitempty"`
+	Error    string     `json:"error,omitempty"`
+	Health   *pbxHealth `json:"health,omitempty"`
+	LineID   string     `json:"line_id,omitempty"`
+	Revision uint64     `json:"revision,omitempty"`
+}
+type pbxService struct {
+	home, admin string
+	pin         [32]byte
+	engine      *ldrrelay.RelayEngine
+	stop        context.CancelFunc
+	slots       chan struct{}
+	lines       [32]chan struct{}
+}
+
+func pbxSecret(size int) (string, error) {
+	b := make([]byte, size)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+func pbxHex(s string, size int) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == size && hex.EncodeToString(b) == s
+}
+func pbxTokenHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func pbxEqual(a, b string) bool    { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+func pbxAdminKey(home string, create bool) (string, error) {
+	path := filepath.Join(home, "admin.key")
+	if err := pbxipc.PrivateFile(path); err != nil {
+		if !create || !os.IsNotExist(err) {
+			return "", err
+		}
+		key, err := pbxSecret(32)
+		if err != nil {
+			return "", err
+		}
+		if err = wizardSave(path, []byte(key)); err != nil {
+			return "", err
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if !pbxHex(string(raw), 32) {
+		return "", errors.New("invalid PBX administrator key")
+	}
+	return string(raw), nil
+}
+func pbxHTTP(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
+}
+
+// The private home and persistent lock inode together identify the writer.
+func pbxGuard(path string, mode int) (func(), error) {
+	if err := pbxipc.PrivateFile(path + ".lock"); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return fileGuardMode(path, mode)
+}
+
+func pbxServe(parent context.Context, home string) (result error) {
+	// serve runs in its own process. Protect sockets from their very first
+	// appearance and apply the same private defaults to bootstrap artifacts.
+	previousMask := syscall.Umask(0077)
+	defer syscall.Umask(previousMask)
+	if err := pbxipc.EnsureHome(home); err != nil {
+		return err
+	}
+	unlock, err := pbxGuard(filepath.Join(home, "instance"), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return fmt.Errorf("PBX writer lock: %w", err)
+	}
+	defer unlock()
+	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	admin, err := pbxAdminKey(home, true)
+	if err != nil {
+		return err
+	}
+	engdir := filepath.Join(home, "engine")
+	cert, key := filepath.Join(engdir, "tls", "origin.crt"), filepath.Join(engdir, "tls", "origin.key")
+	pin, err := ldrrelay.InitSelfSignedCert(cert, key, []string{"pbx.invalid"})
+	if err != nil {
+		return err
+	}
+	cfg, err := ldrrelay.ServerTLSConfig(cert, key)
+	if err != nil {
+		return err
+	}
+	store, err := ldrstore.OpenFileStore(engdir)
+	if err != nil {
+		return err
+	}
+	engine, err := ldrrelay.NewRelayEngine(store, ldrrelay.DefaultClockConfig(), ldrrelay.RealClockSource())
+	if err != nil {
+		store.Close()
+		return err
+	}
+	defer func() { result = errors.Join(result, engine.Shutdown()) }()
+	inner, err := pbxipc.Listen(home, pbxipc.Engine)
+	if err != nil {
+		return err
+	}
+	defer inner.Close()
+	r := ldrrelay.NewRelayServer(engine)
+	transport := pbxHTTP(r)
+	transport.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { return ldrrelay.WithLocalPBXCarrier(ctx) }
+	r.TrackConnections(transport)
+	api, err := pbxipc.Listen(home, pbxipc.API)
+	if err != nil {
+		return err
+	}
+	defer api.Close()
+	p := &pbxService{home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32)}
+	for i := range p.lines {
+		p.lines[i] = make(chan struct{}, 1)
+	}
+	server := pbxHTTP(p)
+	failed := make(chan error, 2)
+	go func() { failed <- transport.Serve(tls.NewListener(inner, cfg)) }()
+	go func() { failed <- server.Serve(api) }()
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case serveErr = <-failed:
+	}
+	// Drain public operations before closing their internal TLS sessions or WAL.
+	// Every operation has a deadline, including clients suspended mid-request.
+	server.Shutdown(context.Background())
+	transport.Shutdown(context.Background())
+	return serveErr
+}
+
+func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
+		exe, _ := os.Executable()
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls"}}})
+		return
+	}
+	fail := func(code int, err error) {
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(pbxReply{Error: err.Error()})
+	}
+	admin := r.URL.Path == "/v2/admin"
+	if r.Method != http.MethodPost || (!admin && r.URL.Path != "/v2/extension") {
+		fail(404, errors.New("unknown PBX request"))
+		return
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !pbxHex(token, 32) || (admin && !pbxEqual(token, p.admin)) {
+		fail(403, errors.New("PBX authority required"))
+		return
+	}
+	select {
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
+	default:
+		fail(429, errors.New("PBX busy; retry this request"))
+		return
+	}
+	var req pbxRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, pbxBodyLimit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+		fail(400, errors.New("invalid PBX request body"))
+		return
+	}
+	if admin && req.Op == "stop" {
+		json.NewEncoder(w).Encode(pbxReply{Message: "PBX stopping"})
+		p.stop()
+		return
+	}
+	if admin && req.Op == "list" {
+		names, err := p.lineNames()
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(pbxReply{Message: strings.Join(names, "\n")})
+		return
+	}
+	if !validComponent(req.Line) || strings.ToLower(req.Line) != req.Line {
+		fail(400, errors.New("choose a lowercase Line name (letters, digits, hyphens or underscores)"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	// Serialize enrollment, binding rotation and request replay for each Line.
+	// The fixed set of locks bounds allocation for unknown Line names.
+	h := sha256.Sum256([]byte(req.Line))
+	lock := p.lines[binary.BigEndian.Uint32(h[:4])%uint32(len(p.lines))]
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		fail(408, ctx.Err())
+		return
+	}
+	dir := filepath.Join(p.home, "lines", req.Line)
+	var line pbxLine
+	// A long shutdown can trip the clock during initial enrollment. Resolve the
+	// clock against the signed, provisioned descriptor even before publication.
+	if admin && (req.Op == "clock" || req.Op == "resume-clock") {
+		resp, err := p.lineClock(dir, req.Op == "resume-clock")
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
+	err := wizardLoad(pbxRegistry(dir), &line)
+	if os.IsNotExist(err) && admin && req.Op == "create" {
+		msg, err := p.createLine(ctx, req.Line, dir)
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(pbxReply{Message: msg})
+		return
+	}
+	if err != nil {
+		if os.IsNotExist(err) {
+			fail(404, errors.New("unknown or unfinished local Line"))
+		} else {
+			fail(409, err)
+		}
+		return
+	}
+	if line.Name != req.Line || !pbxHex(line.ID, 16) || !pbxHex(line.Descriptor, 32) || !pbxHex(line.Credential, 32) || line.Extensions == nil {
+		fail(409, errors.New("invalid local Line registry"))
+		return
+	}
+	id, _ := hex.DecodeString(line.ID)
+	_, digest, _, found := p.engine.LineDescriptor(id)
+	if !found || fmt.Sprintf("%x", digest) != line.Descriptor {
+		fail(409, errors.New("registered Line is missing from the verified PBX store"))
+		return
+	}
+	var resp pbxReply
+	if admin {
+		resp, err = p.adminOperation(ctx, dir, &line, req)
+	} else {
+		b := line.Extensions[req.Ext]
+		if req.LineID != line.ID || !validComponent(req.Ext) || req.Revision == 0 || req.Revision != b.Revision || !pbxEqual(b.TokenHash, pbxTokenHash(token)) {
+			fail(403, errors.New("session is stale or outside its Extension binding"))
+			return
+		}
+		resp.Message, err = pbxOperation(ctx, dir, line, req)
+	}
+	if err != nil {
+		fail(409, err)
+		return
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+func (p *pbxService) lineClock(dir string, resume bool) (pbxReply, error) {
+	raw, err := wizardRead(filepath.Join(dir, "line.desc.cbor"))
+	if err != nil {
+		return pbxReply{}, err
+	}
+	desc, digest, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw)
+	if err != nil {
+		return pbxReply{}, err
+	}
+	_, stored, _, found := p.engine.LineDescriptor(desc.LineID)
+	if !found || stored != digest || desc.RelayOrigin.SessionBinding != ldrcrypto.SessionBindingLocalPBX || !bytes.Equal(desc.RelayOrigin.TLSPin, p.pin[:]) {
+		return pbxReply{}, errors.New("descriptor does not match a provisioned PBX Line")
+	}
+	guard, ok := p.engine.ClockGuardFor(desc.LineID)
+	if !ok {
+		return pbxReply{}, errors.New("Line clock unavailable")
+	}
+	status := guard.Status()
+	if resume {
+		status, err = p.engine.ConfirmClockResume(desc.LineID)
+		if err != nil {
+			return pbxReply{}, err
+		}
+	}
+	data, err := json.Marshal(status)
+	return pbxReply{LineID: hex.EncodeToString(desc.LineID), Message: string(data)}, err
+}
+
+// Unfinished bootstraps have no published registry and do not appear in the list.
+func (p *pbxService) lineNames() ([]string, error) {
+	base := filepath.Join(p.home, "lines")
+	entries, err := os.ReadDir(base)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		var line pbxLine
+		if err := wizardLoad(pbxRegistry(filepath.Join(base, entry.Name())), &line); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if line.Name != entry.Name() || !pbxHex(line.ID, 16) {
+			return nil, errors.New("invalid local Line registry")
+		}
+		names = append(names, line.Name)
+	}
+	return names, nil
+}
+
+func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLine, r pbxRequest) (pbxReply, error) {
+	out := pbxReply{LineID: line.ID}
+	switch r.Op {
+	case "create", "info":
+		var names []string
+		for n := range line.Extensions {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		out.Message = fmt.Sprintf("Local Line %s · %s\nExtensions: %s", line.Name, line.ID, strings.Join(names, ", "))
+		return out, nil
+
+	}
+	if !validComponent(r.Ext) || strings.ToLower(r.Ext) != r.Ext {
+		return out, errors.New("choose a lowercase Extension name (letters, digits, hyphens or underscores)")
+	}
+	if r.Op == "add" {
+		msg, err := pbxAdd(ctx, dir, line, r.Ext)
+		out.Message = msg
+		return out, err
+	}
+	b, ok := line.Extensions[r.Ext]
+	if !ok {
+		return out, errors.New("register the Extension first")
+	}
+	switch r.Op {
+	case "unbind":
+		if b.TokenHash != "" {
+			// Fence both the old handle and any bind prepared against it.
+			if b.Revision < ^uint64(0) {
+				b.Revision++
+			}
+			b.TokenHash = ""
+			line.Extensions[r.Ext] = b
+			if err := writeState(pbxRegistry(dir), line); err != nil {
+				return out, err
+			}
+		}
+		out.Message = "Session unbound"
+		return out, nil
+	case "binding":
+		out.Revision = b.Revision
+		return out, nil
+	case "bind":
+		if r.LineID != line.ID || !pbxHex(r.TokenHash, 32) || r.Revision == 0 {
+			return out, errors.New("invalid session binding")
+		}
+		if r.Revision == b.Revision && pbxEqual(b.TokenHash, r.TokenHash) {
+			out.Message = "Session bound"
+			return out, nil
+		}
+		if r.Revision != b.Revision+1 {
+			return out, errors.New("binding changed; choose a new session file")
+		}
+		line.Extensions[r.Ext] = pbxBinding{Revision: r.Revision, TokenHash: r.TokenHash}
+		out.Message = "Session bound"
+		return out, writeState(pbxRegistry(dir), line)
+	default:
+		return out, errors.New("unknown PBX administrator operation")
+	}
+}
+
+func pbxRPC(ctx context.Context, path, token string, req *pbxRequest) (pbxReply, error) {
+	var out pbxReply
+	method := http.MethodGet
+	var body io.Reader
+	if req != nil {
+		method = http.MethodPost
+		data, err := json.Marshal(req)
+		if err != nil {
+			return out, err
+		}
+		body = bytes.NewReader(data)
+	}
+	r, err := http.NewRequestWithContext(ctx, method, "http://pbx"+path, body)
+	if err != nil {
+		return out, err
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return pbxipc.Dial(ctx, pbxipc.API) }}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("PBX redirects are forbidden") }}
+	res, err := client.Do(r)
+	if err != nil {
+		return out, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (8<<20)+1))
+	if err != nil {
+		return out, err
+	}
+	if len(raw) > 8<<20 {
+		return out, errors.New("PBX response exceeds the display limit")
+	}
+	if err = json.Unmarshal(raw, &out); err != nil {
+		return out, err
+	}
+	if res.StatusCode != 200 {
+		return out, fmt.Errorf("PBX: %s", out.Error)
+	}
+	return out, nil
+}

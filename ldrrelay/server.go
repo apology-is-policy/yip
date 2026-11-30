@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apology-is-policy/yip/internal/pbxipc"
 	"github.com/apology-is-policy/yip/ldrcore"
 	"github.com/apology-is-policy/yip/ldrcrypto"
 	"github.com/apology-is-policy/yip/ldrstore"
@@ -29,7 +30,13 @@ type carrierKind int
 const (
 	carrierDirect   carrierKind = iota // default for direct TLS 1.3 listeners
 	carrierWSTunnel                    // set ONLY via trusted WS tunnel inner http.Server ConnContext
+	carrierLocalPBX                    // set by the account-private Unix listener
 )
+
+// WithLocalPBXCarrier is for the account-private, peer-checked TLS listener.
+func WithLocalPBXCarrier(ctx context.Context) context.Context {
+	return context.WithValue(ctx, carrierCtxKey{}, carrierLocalPBX)
+}
 
 type carrierCtxKey struct{}
 
@@ -238,6 +245,10 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !exists:
 		rejectStatus, rejectCode = http.StatusNotFound, "wrong_line"
+	case desc.RelayOrigin.SessionBinding == ldrcrypto.SessionBindingLocalPBX:
+		if carrier != carrierLocalPBX {
+			rejectStatus, rejectCode = http.StatusMisdirectedRequest, "wrong_carrier"
+		}
 	case desc.RelayOrigin.SessionBinding == ldrcrypto.SessionBindingTLS13Exporter:
 		if carrier != carrierDirect {
 			rejectStatus, rejectCode = http.StatusMisdirectedRequest, "wrong_carrier"
@@ -1020,6 +1031,8 @@ func ProbeOrigin(ctx context.Context, origin ldrcrypto.RelayOrigin) error {
 	switch origin.SessionBinding {
 	case ldrcrypto.SessionBindingWSTLS13Exporter:
 		outer, err = ClientOuterTLSConfig(origin)
+	case ldrcrypto.SessionBindingLocalPBX:
+		// dialOriginTLS uses the account socket instead of resolving an address.
 	case ldrcrypto.SessionBindingTLS13Exporter:
 		addr, err = resolveOriginDialAddr(origin.URL)
 	default:
@@ -1039,7 +1052,17 @@ func ProbeOrigin(ctx context.Context, origin ldrcrypto.RelayOrigin) error {
 
 func dialOriginTLS(dialCtx context.Context, origin ldrcrypto.RelayOrigin, innerTLSCfg, outerTLSCfg *tls.Config, dialAddr string) (*tls.Conn, error) {
 	var tc *tls.Conn
-	if origin.SessionBinding == ldrcrypto.SessionBindingWSTLS13Exporter {
+	if origin.SessionBinding == ldrcrypto.SessionBindingLocalPBX {
+		c, err := pbxipc.Dial(dialCtx, pbxipc.Engine)
+		if err != nil {
+			return nil, err
+		}
+		tc = tls.Client(c, innerTLSCfg)
+		if err = tc.HandshakeContext(dialCtx); err != nil {
+			c.Close()
+			return nil, err
+		}
+	} else if origin.SessionBinding == ldrcrypto.SessionBindingWSTLS13Exporter {
 		tunnelCtx, cancel := context.WithTimeout(dialCtx, wsDefaultHandshakeTTL)
 		defer cancel()
 		wsConn, err := DialWSTunnel(tunnelCtx, origin.URL, outerTLSCfg)
@@ -1080,6 +1103,9 @@ func DialSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byt
 	var dialAddr string
 
 	switch origin.SessionBinding {
+	case ldrcrypto.SessionBindingLocalPBX:
+		innerTLSCfg.NextProtos = []string{"http/1.1"}
+		reqBaseURL = ldrcrypto.LocalPBXURL
 	case ldrcrypto.SessionBindingTLS13Exporter:
 		innerTLSCfg.NextProtos = []string{"h2", "http/1.1"}
 		dialAddr, err = resolveOriginDialAddr(origin.URL)
