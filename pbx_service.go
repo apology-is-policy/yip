@@ -40,11 +40,12 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
-	Message  string     `json:"message,omitempty"`
-	Error    string     `json:"error,omitempty"`
-	Health   *pbxHealth `json:"health,omitempty"`
-	LineID   string     `json:"line_id,omitempty"`
-	Revision uint64     `json:"revision,omitempty"`
+	Message  string      `json:"message,omitempty"`
+	Error    string      `json:"error,omitempty"`
+	Health   *pbxHealth  `json:"health,omitempty"`
+	LineID   string      `json:"line_id,omitempty"`
+	Revision uint64      `json:"revision,omitempty"`
+	Notices  []pbxNotice `json:"notices,omitempty"`
 }
 type pbxService struct {
 	home, admin string
@@ -178,7 +179,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -290,7 +291,11 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(403, errors.New("session is stale or outside its Extension binding"))
 			return
 		}
-		resp.Message, err = pbxOperation(ctx, dir, line, req)
+		if req.Op == "check" {
+			resp.Message = "Bound to " + line.Name + " as " + req.Ext
+		} else {
+			resp.Message, err = pbxOperation(ctx, dir, line, req, &resp)
+		}
 	}
 	if err != nil {
 		fail(409, err)

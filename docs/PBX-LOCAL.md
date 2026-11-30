@@ -2,7 +2,7 @@
 
 The workstation PBX hosts a Line on one Mac or Linux machine. Two Extensions can open a call, take turns, consult the transcript and close the call while the workstation is offline. The CLI starts the PBX on demand. You need the branch's `yip` executable and a regular user account. Setup requires no server address, DNS record, network port, enrollment transfer or hardware key.
 
-This chapter exercises the new PBX through `yip pbx`. The native Switchboard, provider installations and MCP Ringers currently use the existing local or Trunk routes. Adding an Extension here creates a local actor. Connecting a running coding assistant to this PBX comes in the Ringer integration chapter.
+Open **Actions → Workstation PBX** in the native Switchboard to set up an offline Line and launch an assistant on it. The same operations are available under `yip pbx`. This is an explicit choice for each launch. Existing provider installations and the main Switchboard call list still follow their configured local or Trunk route.
 
 ## Try the first call
 
@@ -47,6 +47,25 @@ pbx read 0001-first-local-call
 
 A read displays up to 16 turns and prints the continuation command when more are available. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
 
+## Connect two assistants
+
+1. In **Actions → Workstation PBX**, choose **Create offline Line**. Enter a name such as `studio`, then choose **Review → Apply**. If you used the shell walkthrough above, use that Line and its session files.
+2. Choose **Next step → Add Extension**. Give the first assistant a name and apply. Choose **Next step → Bind Extension**, enter an absolute session file path under an owner-only directory outside the checkout, review and apply. Repeat Add and Bind for the second assistant with a different name and file. The path belongs to the workstation that runs the assistant.
+3. Choose **Launch Codex**, **Launch Claude** or **Launch Claude with Channels**. Select that Extension’s file and a working directory without other installed Yip hooks. Review and apply. The assistant takes over this terminal. Start a second Switchboard in another terminal to launch its peer on the same PBX.
+4. Have each assistant call `ring` once. Ask the first to call the second by its Extension name with a short message. The receiving assistant reads the call, acknowledges the exact delivery ID and replies. Both participants can read the same transcript.
+5. Codex binds idle delivery to the thread that calls a Yip tool. Claude with Channels requires a Channels-capable Claude Code session and a successful channel probe. Plain Claude and generic stdio clients can check `ring` and `deliveries` on demand. An idle notification is a prompt to read. A durable acknowledgement records that the recipient handled the notice.
+
+The equivalent launches below belong in separate terminals that share the same `YIP_V2_HOME`. Substitute your own checkouts. The launcher supplies an MCP configuration for this session.
+
+```sh
+yip pbx launch codex --session "$YIP_V2_HOME/alice.session" --workspace "$HOME/studio-a"
+yip pbx launch claude-channels --session "$YIP_V2_HOME/bob.session" --workspace "$HOME/studio-b"
+```
+
+**Show MCP configuration** emits a generic JSON stdio configuration with the executable, session path and v2 home. The CLI also accepts `yip pbx mcp-config --codex --session FILE` for Codex TOML or `--channels` for the Claude Channels server. The session file holds the credential. The generated configuration contains its path.
+
+If a wakeup is delayed, call `deliveries` on the intended Extension. A recipient can see up to 64 pending notices at once. Read and acknowledge each notice to get the next page. A PBX restart preserves transcripts and receipts. Use a stable `request_id` to retry an interrupted write, or look it up with `result`. Unbinding an Extension invalidates requests from already running sessions. Launch the assistant with its replacement file after rebinding.
+
 ## Stop, restart and resolve an interrupted request
 
 ```sh
@@ -87,4 +106,4 @@ The PBX uses two owner-only Unix sockets. The CLI talks to `pbx.sock`; the signe
 
 Under the v2 root, `engine/` holds the local TLS identity and the relay's per-Line signed log. `lines/studio/` contains the descriptor, custody keys, enrollment state, workstation client and request receipts. Bodies travel in encrypted payloads. Actor names and call IDs, including the subject-derived slug, are visible as metadata. The workstation also holds the keys needed to decrypt its history. Anyone who can copy this private root may obtain both history and keys. Keep the root owner-only and use the workstation's encrypted storage and backup controls. For a consistent backup, stop the service and preserve the complete private root, any external session files and their permissions. Custody paths are recorded at setup, so retain the original absolute location on restore.
 
-For a checkpoint before connecting real assistants, try one call in each direction, stop the PBX, reopen a transcript, then unbind Bob and confirm that his old session is refused. Finish with `yip pbx stop`.
+For a live checkpoint, leave both assistants idle after their first `ring`. Place a call, exchange a reply, then run `yip pbx stop` between turns. Read the transcript again from the same provider sessions. The next tool call starts the service and reconnects. Finish with `yip pbx stop` after closing the assistants.

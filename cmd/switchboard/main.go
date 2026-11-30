@@ -175,6 +175,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			args, body, err := a.arguments(values)
 			if err != nil {
 				actionStatus(err.Error(), false, true)
+			} else if strings.HasPrefix(a.command, "pbx launch ") {
+				return args
 			} else if a.command == "@wizard-serve" {
 				return append([]string{"ldr", "wizard", "serve"}, args[1:]...)
 			} else if a.command == "@serve" {

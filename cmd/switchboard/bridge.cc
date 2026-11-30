@@ -287,6 +287,7 @@ enum View {
     JoinLine,
     WorkspaceSettings,
     Trunk,
+    WorkstationPBX,
     ViewCount
 };
 struct WindowSpec {
@@ -376,7 +377,11 @@ const WindowSpec windows[] = {
     {"Bring this Line onto a Trunk", 94, 36,
      "Pair this workstation in Join a line first. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
      "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
-     "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."}};
+     "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."},
+    {"Workstation PBX", 88, 32,
+     "An offline Line lives on this workstation. Create the Line, add each Extension, and bind each one to its own private session file outside the checkout. "
+     "Launch an assistant with that file from a checkout without existing Yip hooks. The board hands this terminal to the assistant; use a second terminal for the other Extension. "
+     "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0;
@@ -431,6 +436,11 @@ void choose_action(View v, int index) {
                         next.label.find("folder") != std::string::npos)
                         next.value = previous.value;
         }
+    }
+    if (v == WorkstationPBX && w.action >= 0 && w.action != index) {
+        for (auto &next : actions[index].fields)
+            for (const auto &previous : actions[w.action].fields)
+                if (next.label == previous.label) next.value = previous.value;
     }
     if (v == Trunk) {
         trunk_names.clear();
@@ -782,7 +792,7 @@ void config_form(View v) {
                     choose_action(v, i);
             ImGui::EndCombo();
         }
-        if (options.size() > 1 && ImGui::BeginCombo(v == SetupRelay || v == InviteStation || v == JoinLine ? "Step" : "Action", actions[active_form].label.c_str())) {
+        if (options.size() > 1 && ImGui::BeginCombo(v == SetupRelay || v == InviteStation || v == JoinLine || v == WorkstationPBX ? "Step" : "Action", actions[active_form].label.c_str())) {
             for (int i : options)
                 if (actions[i].group == actions[active_form].group &&
                     ImGui::Selectable(actions[i].label.c_str(), active_form == i))
@@ -800,6 +810,15 @@ void config_form(View v) {
             v == InviteStation ? "Use a separate private folder for each workstation you invite." :
             "Keep the private workstation folder on this device.";
         ImGui::TextWrapped("%s", guide);
+    }
+    if (v == WorkstationPBX) {
+        if (action.label.find("Launch ") == 0) {
+            ImGui::TextWrapped("Apply hands this terminal to the assistant. Choose a checkout without existing Yip hooks. Open another board for the second Extension.");
+            if (action.label == "Launch Claude with Channels")
+                ImGui::TextWrapped("Enables the Yip development channel for idle wakeups.");
+        } else if (action.label == "Bind Extension") {
+            ImGui::TextWrapped("Choose a private file outside the checkout. A new file replaces the previous session for this Extension.");
+        } else ImGui::TextWrapped("Create a Line, add an Extension, then bind it before launching.");
     }
     if (action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation))
         ImGui::TextWrapped("Use the folder from Initialize line. Leave it empty for ~/.yip-ldr/setup.");
@@ -917,9 +936,12 @@ void config_form(View v) {
                 ImGui::TextWrapped("%s", line.c_str());
         }
         ImGui::PopStyleColor();
-        if (result_state == 0 && (v == SetupRelay || v == InviteStation || v == JoinLine)) {
+        if (result_state == 0 && (v == SetupRelay || v == InviteStation || v == JoinLine || v == WorkstationPBX)) {
             const char *next_label = nullptr;
-            if (v == SetupRelay) {
+            if (v == WorkstationPBX) {
+                if (action.label == "Create offline Line") next_label = "Add Extension";
+                else if (action.label == "Add Extension") next_label = "Bind Extension";
+            } else if (v == SetupRelay) {
                 auto it = std::find(options.begin(), options.end(), active_form);
                 if (it != options.end() && it - options.begin() < 4)
                     next_label = actions[*(it + 1)].label.c_str();
@@ -1418,7 +1440,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Actions")) {
-            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
+            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, WorkstationPBX, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
                 if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
                     if (v == AddAgent || v == Trunk) launch_form(v, windows[v].title);
                     else present(v);

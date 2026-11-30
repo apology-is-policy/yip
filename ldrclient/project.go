@@ -729,7 +729,17 @@ func (c *Client) DeliverableNotices() []LocalNotice {
 
 // AckNotice durably marks a local notice acknowledged before publishing Acked
 // in memory. Refuses while outbox/cursor durability is uncertain.
-func (c *Client) AckNotice(id string) error {
+func (c *Client) AckNotice(id string) error { return c.ackNotice("", id) }
+
+// AckActorNotice checks the recipient and current grant even on a repeated receipt.
+func (c *Client) AckActorNotice(actor, id string) error {
+	if actor == "" {
+		return errors.New("empty delivery recipient")
+	}
+	return c.ackNotice(actor, id)
+}
+
+func (c *Client) ackNotice(actor, id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.outboxUncertain {
@@ -744,6 +754,12 @@ func (c *Client) AckNotice(id string) error {
 	n, ok := c.cursors.Notices[id]
 	if !ok {
 		return fmt.Errorf("ldrclient: unknown notice %q", id)
+	}
+	if actor != "" {
+		a := c.state.Line.Actors[actor]
+		if n.Actor != actor || n.Gen != c.ckGen || c.credKeys == nil || a == nil || !a.Live || a.Cred != ldrrelay.CredToken(c.credKeys.CredID) || uint64(a.BindingGen) != n.BindingGen {
+			return errors.New("notice is outside the current actor binding")
+		}
 	}
 	if n.Acked {
 		return nil
