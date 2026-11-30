@@ -2,6 +2,7 @@ package ldrrelay
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -97,6 +98,8 @@ type lineRuntime struct {
 	quota             map[string]int
 	registers         *ldrcore.Registers
 	regData           map[string]storedRegister
+	registerCursor    RegisterCursor
+	lineChanged       chan struct{}
 	pairings          map[string]*pairSlot
 	clock             *ClockGuard
 	recoveredTornTail bool
@@ -114,6 +117,7 @@ func (rt *lineRuntime) handleStoreErrorLocked(err error) {
 	}
 	rt.quarantined = true
 	rt.quarantineReason = err.Error()
+	rt.signalLineLocked()
 }
 
 // RelayEngine is the production multi-line LDR sequencer backed by ldrstore.Store,
@@ -339,6 +343,8 @@ func (e *RelayEngine) loadAndVerifyLine(lineID []byte) (*lineRuntime, error) {
 		clock:             NewClockGuard(snap.TimeFloor, e.clockCfg, e.nowFn),
 		recoveredTornTail: snap.RecoveredTornTail,
 	}
+
+	rand.Read(rt.registerCursor.Epoch[:])
 
 	// Replay every committed frame from seq 1..N verifying:
 	//  - consecutive coordinates and prev_head linkage,
@@ -653,6 +659,7 @@ func (e *RelayEngine) ReconcileLine(lineID []byte) error {
 	rt.recoveredTornTail = rt.recoveredTornTail || fresh.recoveredTornTail
 	rt.quarantined = false
 	rt.quarantineReason = ""
+	rt.signalLineLocked()
 	return nil
 }
 
@@ -1009,6 +1016,7 @@ func (e *RelayEngine) Submit(lineID []byte, authPrincipal ldrcrypto.Principal, i
 		}
 		rt.clock.AdvanceFloor(t)
 		rt.state = next
+		rt.signalLineLocked()
 		rt.frames = append(rt.frames, fr)
 		rt.heads[nextSeq] = newHead
 		rt.times[nextSeq] = t
@@ -1088,6 +1096,7 @@ func (e *RelayEngine) submitLineInitLocked(rt *lineRuntime, env ldrcrypto.Signed
 	}
 	rt.clock.AdvanceFloor(t)
 	rt.state = next
+	rt.signalLineLocked()
 	rt.frames = append(rt.frames, fr)
 	rt.heads[1] = newHead
 	rt.times[1] = t
@@ -1221,6 +1230,7 @@ func (e *RelayEngine) AnchorRequest(lineID []byte, authPrincipal ldrcrypto.Princ
 		}
 		rt.clock.AdvanceFloor(t)
 		rt.state = next
+		rt.signalLineLocked()
 		rt.frames = append(rt.frames, fr)
 		rt.heads[nextSeq] = newHead
 		rt.times[nextSeq] = t

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/apology-is-policy/yip/ldrcore"
 	"github.com/apology-is-policy/yip/ldrcrypto"
@@ -250,6 +252,11 @@ func TestAdvisoryRegistersPublishListAndSection9Rules(t *testing.T) {
 		t.Fatalf("expected commitment_mismatch, got rep=%+v err=%v", putRep, err)
 	}
 
+	// This read establishes both cursors before the valid publication.
+	before, err := credSess.WaitLine(ctx, 6, RegisterCursor{}, 0)
+	if err != nil || before.Status != "resnapshot" || before.Registers.Revision != 0 {
+		t.Fatalf("initial register cursor: %+v %v", before, err)
+	}
 	// Valid publish counter=1 succeeds.
 	putRep, err = credSess.PutRegister(ctx, env0, pkg0)
 	if err != nil || putRep.Class != "ok" {
@@ -262,6 +269,10 @@ func TestAdvisoryRegistersPublishListAndSection9Rules(t *testing.T) {
 		t.Fatalf("expected stale_counter on replay, got rep=%+v err=%v", putRep, err)
 	}
 
+	updated, err := credSess.WaitLine(ctx, 6, before.Registers, MaxLineWait)
+	if err != nil || updated.Status != "changed" || updated.Seq != 6 || updated.Registers.Revision != 1 {
+		t.Fatalf("register-only wake: %+v %v", updated, err)
+	}
 	// Advancing to counter=2 succeeds, and ListRegisters returns it as non-historical.
 	env2, pkg2 := buildReg("presence", "inc-1", 1, 1, 2, `{"busy":"testing"}`)
 	putRep, err = credSess.PutRegister(ctx, env2, pkg2)
@@ -286,11 +297,31 @@ func TestAdvisoryRegistersPublishListAndSection9Rules(t *testing.T) {
 		PayloadCommit: ldrcrypto.EmptyPayloadCommit(),
 		Fields:        ldrcrypto.Map{{Key: "cred_id", Value: credID[:]}},
 	})
+	watch, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, credPrin, credSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	current, err := watch.WaitLine(ctx, 6, updated.Registers, 0)
+	if err != nil || current.Registers.Revision != 2 {
+		t.Fatalf("cursor before revocation: %+v %v", current, err)
+	}
+	stopped := make(chan error, 1)
+	go func() { _, err := watch.WaitLine(ctx, 6, current.Registers, MaxLineWait); stopped <- err }()
+	awaitLineWait(t, fx, true)
 	rep, err = opSess.Submit(ctx, revRaw, nil, nil)
 	if err != nil || rep.Outcome.Kind != ldrcore.Committed {
 		t.Fatalf("credential_revoke: rep=%+v err=%v", rep, err)
 	}
 
+	select {
+	case err := <-stopped:
+		if err == nil || !strings.Contains(err.Error(), "not_authorized") {
+			t.Fatalf("revoked waiter: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("revocation left credential waiting")
+	}
 	env3, pkg3 := buildReg("presence", "inc-1", 1, 1, 3, `{"busy":"after-revoke"}`)
 	putRep, err = credSess.PutRegister(ctx, env3, pkg3)
 	if err != nil || putRep.Class != ldrcore.ClassUnresolved || putRep.Code != "revoked" {

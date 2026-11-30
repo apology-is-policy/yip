@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,6 +526,10 @@ func newLDRBridgeFixture(t *testing.T) *ldrBridgeFixture {
 }
 
 func newLDRBridgeFixtureWithLineIDLen(t *testing.T, lineIDLen int) *ldrBridgeFixture {
+	return newLDRBridgeFixtureWithHandler(t, lineIDLen, nil)
+}
+
+func newLDRBridgeFixtureWithHandler(t *testing.T, lineIDLen int, wrap func(http.Handler) http.Handler) *ldrBridgeFixture {
 	t.Helper()
 	origActiveLine := activeLine
 	origYipHome := os.Getenv("YIP_HOME")
@@ -564,7 +569,11 @@ func newLDRBridgeFixtureWithLineIDLen(t *testing.T, lineIDLen int) *ldrBridgeFix
 		t.Fatal(err)
 	}
 	rs := ldrrelay.NewRelayServer(eng)
-	hs := &http.Server{Handler: rs}
+	var handler http.Handler = rs
+	if wrap != nil {
+		handler = wrap(rs)
+	}
+	hs := &http.Server{Handler: handler}
 	go func() { _ = hs.Serve(tlsLn) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -930,8 +939,37 @@ func TestLDRBridgeAckDeliveryPersistsLDRFirstAndConvergesOnRetry(t *testing.T) {
 	}
 }
 
+type omitLineWaitCapability struct{ http.ResponseWriter }
+
+func (w omitLineWaitCapability) WriteHeader(code int) {
+	w.Header().Del("Yip-Wait-Line")
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func TestLDRBridgeSharedDirectoryWaitAllowsCoresidentReply(t *testing.T) {
-	fx := newLDRBridgeFixture(t)
+	for _, mode := range []string{"notified", "previous-relay"} {
+		t.Run(mode, func(t *testing.T) { sharedDirectoryWait(t, mode == "notified") })
+	}
+}
+
+func sharedDirectoryWait(t *testing.T, notified bool) {
+	var waits, logs atomic.Int32
+	sleeping := make(chan struct{}, 1)
+	fx := newLDRBridgeFixtureWithHandler(t, 16, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/session/auth") && !notified:
+				w = omitLineWaitCapability{w}
+			case strings.HasSuffix(r.URL.Path, "/wait"):
+				if waits.Add(1) == 2 {
+					sleeping <- struct{}{}
+				}
+			case strings.HasSuffix(r.URL.Path, "/log"):
+				logs.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	sharedCK, _ := ldrclient.GenerateCredentialKeys(ldrcrypto.AlgEd25519)
 	g, rid, rdig := fx.enroll(t, "ns-shared", sharedCK, 4, 0x63)
 	fx.activateEpoch(t, "ep-shared-1")
@@ -971,8 +1009,20 @@ func TestLDRBridgeSharedDirectoryWaitAllowsCoresidentReply(t *testing.T) {
 		waitCh <- waitRes{out: out, err: werr}
 	}()
 
-	// Give agent "a"'s wait goroutine time to complete its initial poll and enter sleep.
-	time.Sleep(150 * time.Millisecond)
+	if notified {
+		select {
+		case <-sleeping:
+		case <-time.After(3 * time.Second):
+			t.Fatal("wait never subscribed")
+		}
+		before := logs.Load()
+		time.Sleep(350 * time.Millisecond)
+		if logs.Load() != before {
+			t.Fatal("idle wait still fetched the log")
+		}
+	} else {
+		time.Sleep(350 * time.Millisecond)
+	}
 
 	// Co-resident peer "b" sharing sharedClientDir must be able to inspect ring, run Stop hook, and reply!
 	ringOut, err := srvB.call("ring", nil)
@@ -1004,6 +1054,9 @@ func TestLDRBridgeSharedDirectoryWaitAllowsCoresidentReply(t *testing.T) {
 		t.Fatal("a wait did not wake promptly after co-resident b replied")
 	}
 
+	if !notified && waits.Load() != 0 {
+		t.Fatal("older relay received a wait request")
+	}
 	tr, err := srvA.call("read", map[string]any{"call": callID})
 	if err != nil || !strings.Contains(tr, "pong from co-resident b") {
 		t.Fatalf("a read after wait: out=%q err=%v", tr, err)
