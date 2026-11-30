@@ -24,12 +24,37 @@ const pbxLabel = "PBX · "
 
 var extensionName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
+func validateExtensionIdentity(line, agent string) error {
+	if line == "" {
+		return fmt.Errorf("choose a Line")
+	}
+	if agent == "" {
+		return fmt.Errorf("enter an Extension name in ‘Name others will call’, for example alice")
+	}
+	if name, ok := strings.CutPrefix(line, pbxLabel); ok {
+		if !extensionName.MatchString(name) || name != strings.ToLower(name) {
+			return fmt.Errorf("choose a valid workstation PBX Line from the Line menu")
+		}
+		if extensionName.MatchString(agent) && agent != strings.ToLower(agent) {
+			return fmt.Errorf("PBX Extension names use lowercase. Enter %q in ‘Name others will call’.", strings.ToLower(agent))
+		}
+		if !extensionName.MatchString(agent) {
+			return fmt.Errorf("use 1–128 characters for the Extension name. Start with a lowercase letter or digit. Hyphens and underscores are also allowed after the first character")
+		}
+		return nil
+	}
+	if !extensionName.MatchString(line) || !extensionName.MatchString(agent) {
+		return fmt.Errorf("enter a line and an extension name using letters, digits, hyphens or underscores")
+	}
+	return nil
+}
+
 func agentArguments(v []string) ([]string, string, error) {
 	line, agent := strings.TrimSpace(v[C.EXT_LINE]), strings.TrimSpace(v[C.EXT_NAME])
+	if err := validateExtensionIdentity(line, agent); err != nil {
+		return nil, "", err
+	}
 	if name, ok := strings.CutPrefix(line, pbxLabel); ok {
-		if !extensionName.MatchString(name) || !extensionName.MatchString(agent) || name != strings.ToLower(name) || agent != strings.ToLower(agent) {
-			return nil, "", fmt.Errorf("enter a lowercase PBX Line and Extension name")
-		}
 		provider := v[C.EXT_ASSISTANT]
 		switch provider {
 		case "claude":
@@ -49,9 +74,6 @@ func agentArguments(v []string) ([]string, string, error) {
 			return nil, "", fmt.Errorf("enter the workspace path")
 		}
 		return []string{"pbx", "ext", "setup", name, agent, "--provider", provider}, "", nil
-	}
-	if !extensionName.MatchString(line) || !extensionName.MatchString(agent) {
-		return nil, "", fmt.Errorf("enter a line and an extension name using letters, digits, hyphens or underscores")
 	}
 	runtime := v[C.EXT_ASSISTANT]
 	switch runtime {

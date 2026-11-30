@@ -559,15 +559,9 @@ void extension_form() {
             focus_extension_name = false;
         }
         extension_control(f[EXT_NAME], "Name others will call");
-        if (ImGui::Button("Next (F9)") || shortcut) {
-            if (f[EXT_LINE].value[0] && f[EXT_NAME].value[0]) {
-                extension_page = ExtensionPage::Workspace;
-                w.result.clear();
-            } else {
-                w.result = "Choose a line and enter the name others will call.";
-                w.result_state = 2;
-            }
-        }
+        if (pbx_label(f[EXT_LINE].value.data()))
+            ImGui::TextWrapped("Use a lowercase call name, for example alice or desk-2.");
+        if (ImGui::Button("Next (F9)") || shortcut) extension_submit(EXT_NEXT);
         break;
     }
     case ExtensionPage::Workspace: {
@@ -1251,6 +1245,10 @@ extern "C" void board_result(const char *text, int state) {
         trunk_pending = state == 0 && extension_task == EXT_INSPECT && w.result.find("\nPending plan ") != std::string::npos;
     if ((result_owner == WorkspaceSettings || result_owner == Trunk) && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
     if (result_owner == AddAgent && !busy) {
+        if (extension_task == EXT_NEXT) {
+            extension_page = state == 0 ? ExtensionPage::Workspace : ExtensionPage::Assistant;
+            focus_extension_name = state != 0;
+        }
         if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
             extension_page = ExtensionPage::Workspace;
             if (state == 0 && extension_task == EXT_REVIEW) extension_page = ExtensionPage::Review;
