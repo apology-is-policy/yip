@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -284,8 +285,13 @@ func TestLDRBridgeTwoWorkstationsMCPHooksLiveDeliveryAndHostLocalResources(t *te
 	}
 
 	useBob()
-	if _, err := AttachLDRLine(bobClientDir, "codex", "bob-codex"); err != nil {
-		t.Fatalf("AttachLDRLine(bob): %v", err)
+	if err := SaveMembers(Members{Line: activeLine, Members: map[string]string{"/bob-work": "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	bobMap := map[string]string{"codex": "bob-codex"}
+	plan, _ := trunkReviewForTest(t, bobClientDir, bobMap)
+	if err := runTrunk(ctx, bobClientDir, bobMap, plan, io.Discard, nil); err != nil {
+		t.Fatal(err)
 	}
 	// Register a live delivery endpoint for Bob (Codex runtime) to test live wakeup over LDR!
 	bobThread := "11111111-2222-3333-4444-555555555555"
@@ -352,11 +358,11 @@ func TestLDRBridgeTwoWorkstationsMCPHooksLiveDeliveryAndHostLocalResources(t *te
 		if err != nil || !ok {
 			t.Fatalf("attachment: ok=%v err=%v", ok, err)
 		}
-		files := []string{endpointPath("codex"), ldrCursorsPath(), filepath.Join(bobClientDir, "cursors.cbor"), filepath.Join(bobClientDir, "outbox.cbor")}
+		files := []string{endpointPath("codex"), att.cursorPath(), filepath.Join(bobClientDir, "cursors.cbor"), filepath.Join(bobClientDir, "outbox.cbor")}
 		read := func(path string) []byte {
 			t.Helper()
 			data, err := os.ReadFile(path)
-			if os.IsNotExist(err) && path == ldrCursorsPath() {
+			if os.IsNotExist(err) && path == att.cursorPath() {
 				return nil // An unread call may have no local read cursor yet.
 			}
 			if err != nil {

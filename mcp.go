@@ -582,6 +582,14 @@ func (s *server) call(name string, a map[string]any) (string, error) {
 		}
 		return "channel probe acknowledged for this session", acknowledgeChannel(s.me, s.channel, argStr(a, "id"))
 	}
+	switch name {
+	case "call", "say", "bye", "note", "dispute", "measure", "attach", "call_status", "roadmap_post", "roadmap_at", "roadmap_clear", "broadcast_read", "broadcast_reply":
+		release, err := trunkWriterGuard()
+		if err != nil {
+			return "", err
+		}
+		defer release()
+	}
 	if out, handled, err := ldrToolCall(s.me, name, a); handled {
 		return out, err
 	}
@@ -909,6 +917,11 @@ func (s *server) doWait(a map[string]any) (string, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(250 * time.Millisecond)
+		if _, active, err := loadLDRAttachment(); err != nil {
+			return "", err
+		} else if active {
+			return "This local call is archived. Ring again for calls on the relay.", nil
+		}
 		turns, _ = Turns(c)
 		if len(turns) > start {
 			return fmt.Sprintf("%s replied -- %s is now at turn %d and the floor is yours. Read it.",

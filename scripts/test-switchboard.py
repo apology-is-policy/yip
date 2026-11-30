@@ -210,7 +210,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
 
                 for title, field in [('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),
-                                     ('Join a line', 'Pairing ticket from operator')]:
+                                     ('Join a line', 'Pairing ticket from operator'),
+                                     ('Bring this Line onto a Trunk', 'Enrolled client directory')]:
                     click_label('Actions')
                     wait_for(lambda: any(title in row for row in terminal_rows(output,160,44)),
                              f'{title} menu entry')
@@ -219,6 +220,26 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                              f'{title} first step')
                     (evidence/(title.replace(' ', '-')+'.txt')).write_text(
                         '\n'.join(terminal_rows(output,160,44)))
+                    if title == 'Bring this Line onto a Trunk':
+                        click_label('Status')
+                        wait_for(lambda: extension_text('Local routing'), 'Trunk status before cutover')
+                        if len(sys.argv) > 3:
+                            # The Go fixture owns this enrolled, disposable loopback client.
+                            click_label(field, row_offset=1)
+                            os.write(master, os.fsencode(sys.argv[3]))
+                            drain(.3)
+                            os.write(master, b'\x1b[20~')
+                            wait_for(lambda: extension_text('Connect Line (F10)'), 'verified Trunk plan')
+                            assert not (root/'line/ldr.json').exists()
+                            (evidence/'trunk-review.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                            os.write(master, b'\x1b[21~')
+                            wait_for(lambda: (root/'line/ldr.json').is_file(), 'complete routing manifest')
+                            wait_for(lambda: extension_text('Routing generation 1'), 'Trunk commit result')
+                            manifest = json.loads((root/'line/ldr.json').read_text())
+                            assert manifest['actors']['pty-extension'] == 'pty-extension'
+                            archived_id = next((root/'line/calls').glob('*/notes/*.md')).parents[1].name
+                            assert 'UI fixture café界' in cli('trunk','archive','--call',archived_id)
+                            cli('ldr','detach')
                     if title == 'Join a line':
                         click_label(field, row_offset=1)
                         os.write(master, b'yip-pair://secret-check')

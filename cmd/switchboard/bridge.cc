@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <map>
 #include <sstream>
 #include <cstdio>
 #include <string>
@@ -285,6 +286,7 @@ enum View {
     InviteStation,
     JoinLine,
     WorkspaceSettings,
+    Trunk,
     ViewCount
 };
 struct WindowSpec {
@@ -370,7 +372,11 @@ const WindowSpec windows[] = {
      "Choose a registered extension on the active line. Inspect shows its saved settings and checkout. "
      "Local instructions preserve tracked guidance. Team instructions can be committed. Copy gives you the text to place yourself. "
      "Git exclusions are shared by linked worktrees. Review shows every block before you apply it. "
-     "Global Codex profiles have no checkout. Inspect a profile to get its instructions."}};
+     "Global Codex profiles have no checkout. Inspect a profile to get its instructions."},
+    {"Bring this Line onto a Trunk", 94, 36,
+     "Pair this workstation in Join a line first. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
+     "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
+     "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0;
@@ -407,7 +413,9 @@ enum class ExtensionPage { Assistant, Workspace, Review, Installed };
 ExtensionPage extension_page = ExtensionPage::Assistant;
 int extension_task = 0;
 bool focus_extension_name = false, advance_extension = false;
-int settings_shortcut = 0;
+int settings_shortcut = 0, trunk_shortcut = 0;
+bool trunk_pending = false;
+std::map<std::string, std::array<char, 160>> trunk_names;
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -423,6 +431,12 @@ void choose_action(View v, int index) {
                         next.label.find("folder") != std::string::npos)
                         next.value = previous.value;
         }
+    }
+    if (v == Trunk) {
+        trunk_names.clear();
+        trunk_pending = false;
+        trunk_shortcut = 0;
+        for (auto &f : actions[index].fields) f.value.fill(0);
     }
     if (v == WorkspaceSettings) {
         settings_shortcut = 0;
@@ -670,6 +684,76 @@ void workspace_settings_form() {
         ImGui::PopStyleColor();
     }
 }
+void trunk_form() {
+    auto &w = desk[Trunk];
+    auto &f = actions[w.action].fields;
+    const int shortcut = trunk_shortcut;
+    trunk_shortcut = 0;
+    if (live_line != f[0].value.data()) {
+        ImGui::TextWrapped("The active Line changed. Reopen this window from Manage Lines for the new Line.");
+        if (ImGui::Button("Use active Line")) choose_action(Trunk, w.action);
+        return;
+    }
+    ImGui::TextColored(fore_yellow, "Local Line · %s", f[0].value.data());
+    divider();
+    if (busy && result_owner == Trunk) { ImGui::TextWrapped("%s", w.result.c_str()); return; }
+    if (w.reviewing) {
+        if (ImGui::BeginChild("##trunk-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 3)), false))
+            ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::EndChild();
+        if (ImGui::Button("Back")) { w.reviewing = false; w.result.clear(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Connect Line (F10)") || shortcut == 10) extension_submit(EXT_APPLY, Trunk);
+        return;
+    }
+    const float body_height = std::max(3.f, ImGui::GetContentRegionAvail().y - 3);
+    bool fits = true;
+    if (ImGui::BeginChild("##trunk-body", ImVec2(0, body_height), false)) {
+        extension_control(f[1], "Enrolled client directory");
+        ImGui::TextColored(fore_yellow, "Relay names");
+        ImGui::TextWrapped("Use each Extension's current name or enter another name on the relay.");
+        std::string mappings;
+        for (const auto &name : known_extensions) {
+            auto entry = trunk_names.emplace(name, std::array<char,160>{});
+            auto &value = entry.first->second;
+            if (entry.second) std::snprintf(value.data(), value.size(), "%s", name.c_str());
+            ImGui::PushID(name.c_str());
+            ImGui::SetNextItemWidth(27);
+            ImGui::InputText("##actor", value.data(), value.size());
+            ImGui::SameLine();
+            ImGui::TextColored(fore_blue, "← %s", name.c_str());
+            ImGui::PopID();
+            if (value[0] && name != value.data()) {
+                const std::string actor(value.data());
+                if (actor.find_first_of(" \t\r\n=") != std::string::npos) fits = false;
+                mappings += name + "=" + actor + " ";
+            }
+        }
+        fits = fits && mappings.size() < f[2].value.size();
+        if (fits) std::snprintf(f[2].value.data(),f[2].value.size(),"%s",mappings.c_str());
+        else ImGui::TextColored(fore_red,"Check the relay names or use the CLI for a larger mapping.");
+        if (ImGui::CollapsingHeader("Read local history")) {
+            extension_control(f[3], "Archived call ID (empty lists files)");
+            if (ImGui::Button("Open local archive")) extension_submit(TRUNK_ARCHIVE, Trunk);
+        }
+        if (trunk_pending) {
+            ImGui::TextWrapped("Resume the reviewed mappings or end preparation and keep local routing. Declared relay actors stay registered.");
+            if (ImGui::Button("Resume pending plan")) extension_submit(TRUNK_RESUME, Trunk);
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel preparation")) extension_submit(TRUNK_CANCEL, Trunk);
+        }
+        if (!w.result.empty()) {
+            divider();
+            ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+            ImGui::TextWrapped("%s", w.result.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+    ImGui::EndChild();
+    if (ImGui::Button("Status")) extension_submit(EXT_INSPECT, Trunk);
+    ImGui::SameLine();
+    if ((ImGui::Button("Review Trunk (F9)") || shortcut == 9) && fits) extension_submit(EXT_REVIEW, Trunk);
+}
 void config_form(View v) {
     auto &w = desk[v];
     std::vector<int> options;
@@ -686,6 +770,7 @@ void config_form(View v) {
         choose_action(v, options.front());
     if (v == AddAgent) { extension_form(); return; }
     if (v == WorkspaceSettings) { workspace_settings_form(); return; }
+    if (v == Trunk) { trunk_form(); return; }
     const int &active_form = w.action;
     bool &reviewing = w.reviewing;
     auto &result = w.result;
@@ -950,6 +1035,7 @@ void pane_body(View v) {
             status_lines("Connect a workstation to bring a local line onto the relay.", " ", true);
         line_picker(v, relay_lines);
         divider();
+        if (ImGui::Button("Bring this Line onto a Trunk")) launch_form(Trunk, windows[Trunk].title);
         if (ImGui::Button("Connect to a Relay"))
             present(Connect);
         if (std::find(relay_lines.begin(), relay_lines.end(), live_line) != relay_lines.end() &&
@@ -990,6 +1076,7 @@ void pane_body(View v) {
         line_picker(v, known_lines);
         divider();
         toolbar({{"Create a Line", CreateLine}, {"Manage Agents", ManageAgents}, {"Relays", Relays}});
+        if (ImGui::Button("Bring this Line onto a Trunk")) launch_form(Trunk, windows[Trunk].title);
         return;
     }
     if (v == ManageAgents) {
@@ -1075,6 +1162,7 @@ extern "C" void board_field(const char *label, int kind) {
 extern "C" void board_extension_shortcut(int key) {
     const auto &g = *ImGui::GetCurrentContext();
     if (busy || !g.NavWindow || g.OpenPopupStack.Size) return;
+    if (desk[Trunk].open && g.NavWindow->RootWindow == ImGui::FindWindowByName(" Bring this Line onto a Trunk")) { trunk_shortcut = key; return; }
     if (desk[WorkspaceSettings].open && g.NavWindow->RootWindow == ImGui::FindWindowByName(" Extension settings")) {
         settings_shortcut = key;
         return;
@@ -1112,7 +1200,9 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
-    if (result_owner == WorkspaceSettings && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
+    if (result_owner == Trunk && !busy)
+        trunk_pending = state == 0 && extension_task == EXT_INSPECT && w.result.find("\nPending plan ") != std::string::npos;
+    if ((result_owner == WorkspaceSettings || result_owner == Trunk) && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
     if (result_owner == AddAgent && !busy) {
         if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
             extension_page = ExtensionPage::Workspace;
@@ -1328,9 +1418,9 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Actions")) {
-            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, SetupRelay, InviteStation, JoinLine, Connect, Compose})
+            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
                 if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
-                    if (v == AddAgent) launch_form(v, windows[v].title);
+                    if (v == AddAgent || v == Trunk) launch_form(v, windows[v].title);
                     else present(v);
                 }
             ImGui::EndMenu();

@@ -12,6 +12,10 @@ import (
 // A persistent inode carries the OS lock. Never unlink it: a second process
 // could otherwise lock a replacement inode while the first still owns this one.
 func fileGuard(path string) (func(), error) {
+	return fileGuardMode(path, syscall.LOCK_EX)
+}
+
+func fileGuardMode(path string, mode int) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -19,7 +23,7 @@ func fileGuard(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err = syscall.Flock(int(f.Fd()), mode); err != nil {
 		f.Close()
 		return nil, err
 	}

@@ -114,6 +114,7 @@ var actions = []boardAction{
 	form("Enroll workstation", "Revoke credential", "ldr join revoke", adminDir, operatorKey, field("Credential ID", "--cred-id")),
 	form("Create a Line", "Create a Line", "switchboard --create-line", field("Line name", "")),
 	form("Add Extension", "Add Extension", "@agent", lineField, field("Assistant", ""), field("Extension name", ""), field("Workspace", ""), optional("Folder", ""), optional("Profile name", ""), field("Claude wakeup", ""), toggle("Use shared Claude settings", ""), toggle("Register a seat explicitly", ""), field("Project instructions", ""), toggle("Show local files in Git", "")),
+	form("Bring this Line onto a Trunk", "Bring this Line onto a Trunk", "@trunk", lineField, clientDir, optional("Actor mappings", ""), optional("Archived call ID", "")),
 	form("Manage Lines", "View another line", "@line", lineField),
 	form("Extension settings", "Extension settings", "@workspace", lineField, field("Extension", "--as"), field("Project instructions", ""), field("Git visibility", "")),
 	form("Manage Agents", "Remove agent", "uninstall", lineField, field("Agent name", "--as"), profileField),
@@ -215,6 +216,12 @@ func registerActions() {
 func (a boardAction) arguments(values []string) (args []string, body string, err error) {
 	if len(values) != len(a.fields) {
 		return nil, "", fmt.Errorf("invalid field count")
+	}
+	if a.command == "@trunk" {
+		if !extensionName.MatchString(values[0]) {
+			return nil, "", fmt.Errorf("select a local Line first")
+		}
+		return []string{"trunk", "--line", values[0]}, "", nil
 	}
 	if a.command == "@workspace" {
 		return settingsArguments(values)

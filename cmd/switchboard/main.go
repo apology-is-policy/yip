@@ -210,6 +210,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					var err error
 					if a.command == "@agent" {
 						msg, reviewID, err = runExtension(actCtx, yip, dir, args, values, extTask, priorReview)
+					} else if a.command == "@trunk" {
+						msg, reviewID, err = runTrunkAction(actCtx, yip, dir, values, extTask, priorReview)
 					} else if a.command == "@workspace" {
 						msg, reviewID, err = runWorkspaceSettings(actCtx, yip, dir, args, extTask, priorReview)
 					} else {

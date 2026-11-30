@@ -13,7 +13,7 @@ void board_field(const char *label, int kind);
 int board_take_action(void);
 /* Field order of the Add Extension form in actions.go. */
 enum { EXT_LINE, EXT_ASSISTANT, EXT_NAME, EXT_WORKSPACE, EXT_FOLDER, EXT_PROFILE, EXT_WAKEUP, EXT_SHARED_SETTINGS, EXT_SEAT, EXT_INSTRUCTIONS, EXT_SHOW_LOCAL };
-enum { EXT_REVIEW = 1, EXT_APPLY, EXT_DOCTOR, EXT_INSPECT };
+enum { EXT_REVIEW = 1, EXT_APPLY, EXT_DOCTOR, EXT_INSPECT, TRUNK_ARCHIVE, TRUNK_RESUME, TRUNK_CANCEL };
 int board_extension_task(void);
 void board_extension_shortcut(int key);
 int board_take_cancel(void);

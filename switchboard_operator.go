@@ -11,6 +11,11 @@ import (
 // The human Switchboard addresses a particular call and dispute. Its author
 // label has the same local attribution semantics as the original terminal UI.
 func switchboardOperator(action string, args []string) (string, error) {
+	release, gerr := trunkWriterGuard()
+	if gerr != nil {
+		return "", gerr
+	}
+	defer release()
 	if _, attached, err := loadLDRAttachment(); err != nil {
 		return "", err
 	} else if attached {
