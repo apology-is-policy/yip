@@ -570,6 +570,13 @@ func check() error {
 	if err := clickLabel("Next", 0); err != nil {
 		return err
 	}
+	if idx := int(C.board_take_action()); idx < 0 || actions[idx].command != "@agent" || C.board_extension_task() != C.EXT_NEXT {
+		return fmt.Errorf("Next did not submit the Extension identity")
+	}
+	if err := validateExtensionIdentity(C.GoString(C.board_value(C.EXT_LINE)), C.GoString(C.board_value(C.EXT_NAME))); err != nil {
+		return err
+	}
+	actionStatus("", false, false)
 	if grid := draw(idle); !strings.Contains(grid, "This folder") || !strings.Contains(grid, "Advanced Claude settings") {
 		return fmt.Errorf("missing default extension workspace\n%s", grid)
 	}
