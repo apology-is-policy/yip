@@ -6,6 +6,8 @@
 #include <map>
 #include <sstream>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -259,6 +261,9 @@ struct Field {
     std::string label;
     bool checkbox, secret, checked = false;
     std::array<char, 4096> value{};
+    bool touched = false;
+    int checked_kind = NAME_NONE;
+    std::string checked_name, warning;
     Field(const char *name, int kind) : label(name), checkbox(kind == 1), secret(kind == 2) {}
 };
 struct Action {
@@ -384,7 +389,7 @@ const WindowSpec windows[] = {
      "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
-    int action = -1, result_state = 0;
+    int action = -1, result_state = 0, footer_rows = 1;
     std::string result;
     PaneLayout layout{};
 };
@@ -456,7 +461,7 @@ void choose_action(View v, int index) {
         extension_page = ExtensionPage::Assistant;
         focus_extension_name = true;
         advance_extension = false;
-        for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; }
+        for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; f.touched = false; }
     }
     w.action = index;
     w.reviewing = false;
@@ -513,7 +518,33 @@ void choice(Field &f, const std::vector<std::string> &items) {
     }
 }
 
-void extension_control(Field &f, const char *label, const std::vector<std::string> &options = {}) {
+// The gap belongs to the following field. Painting in the reserved cell after
+// InputText returns lets a correction clear the warning on the same keystroke.
+ImVec2 field_gap() {
+    const auto position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(0, 1));
+    return position;
+}
+void field_warning(Field &f, int kind, ImVec2 position) {
+    if (kind == NAME_NONE) return;
+    if (ImGui::IsItemEdited()) f.touched = true;
+    if (f.checked_kind != kind || f.checked_name != f.value.data()) {
+        f.checked_kind = kind;
+        f.checked_name = f.value.data();
+        char *message = board_name_warning(f.value.data(), kind);
+        f.warning = message ? message : "";
+        std::free(message);
+    }
+    if (f.touched && !f.warning.empty()) {
+        auto *draw = ImGui::GetWindowDrawList();
+        draw->AddText(position, fore_red, f.warning.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", f.warning.c_str());
+    }
+}
+
+void extension_control(Field &f, const char *label, const std::vector<std::string> &options = {},
+                       int name_kind = NAME_NONE) {
+    const auto gap = field_gap();
     ImGui::PushID(label);
     ImGui::TextColored(fore_blue, "%s", label);
     ImGui::SetNextItemWidth(std::max(8.f, ImGui::GetContentRegionAvail().x - 3));
@@ -521,6 +552,7 @@ void extension_control(Field &f, const char *label, const std::vector<std::strin
         ImGui::InputText("##value", f.value.data(), f.value.size());
     else
         choice(f, options);
+    field_warning(f, name_kind, gap);
     ImGui::PopID();
 }
 
@@ -532,8 +564,81 @@ void extension_submit(int task, View view = AddAgent) {
     submitted = last_action = w.action;
 }
 
+// Controls are collected while laying out the scrollable form, then drawn
+// in its parent window. Their hit targets stay put when the form scrolls.
+struct DialogFooter {
+    struct Button {
+        std::string label;
+        std::function<void()> activate;
+        bool shortcut;
+    };
+    std::vector<Button> buttons;
+    void add(const char *label, std::function<void()> activate, bool shortcut = false) {
+        buttons.push_back({label, std::move(activate), shortcut});
+    }
+    void task(const char *label, int task_id, View view, bool shortcut = false) {
+        add(label, [=] { extension_submit(task_id, view); }, shortcut);
+    }
+    void open(const char *label, View view) { add(label, [view] { present(view); }); }
+    void form(const char *label, View view, const char *action) {
+        add(label, [=] { launch_form(view, action); });
+    }
+    int draw(float x, float bottom, float width, int reserved_rows) {
+        constexpr float gap = 1;
+        auto button_width = [](const char *label) {
+            // Vendored ImTUI sizes a button to its text in terminal cells.
+            return ImGui::CalcTextSize(label).x;
+        };
+        // A wrapped row has a blank cell above and below. When there are too
+        // few rows, keep every remaining action reachable from the last row.
+        std::vector<size_t> starts{0};
+        float used = 0;
+        size_t fit = 0;
+        for (; fit < buttons.size(); ++fit) {
+            const float size = button_width(buttons[fit].label.c_str());
+            if (size > width) break;
+            if (used && used + size > width) {
+                starts.push_back(fit);
+                used = 0;
+            }
+            used += size + gap;
+        }
+        const int rows = std::min(reserved_rows, static_cast<int>(starts.size()));
+        starts.push_back(fit);
+        int pressed = -1;
+        for (int row = 0; row < rows; ++row) {
+            const size_t first = starts[row], end = starts[row + 1];
+            const bool overflow = row == rows - 1 && end < buttons.size();
+            const float limit = overflow ? width - button_width("More...") - gap : width;
+            used = 0;
+            size_t i = first;
+            const float y = bottom - 2 * (rows - 1 - row);
+            for (; i < end; ++i) {
+                const float size = button_width(buttons[i].label.c_str());
+                if (used + size > limit) break;
+                ImGui::SetCursorScreenPos(ImVec2(x + used, y));
+                if (ImGui::Button(buttons[i].label.c_str())) pressed = static_cast<int>(i);
+                used += size + gap;
+            }
+            if (overflow) {
+                ImGui::SetCursorScreenPos(ImVec2(x + used, y));
+                if (ImGui::Button("More...")) ImGui::OpenPopup("##more-actions");
+                if (ImGui::BeginPopup("##more-actions")) {
+                    for (; i < buttons.size(); ++i)
+                        if (ImGui::MenuItem(buttons[i].label.c_str())) pressed = static_cast<int>(i);
+                    ImGui::EndPopup();
+                }
+            }
+        }
+        for (size_t i = 0; i < buttons.size(); ++i)
+            if (buttons[i].shortcut) pressed = static_cast<int>(i);
+        if (pressed >= 0) buttons[pressed].activate();
+        return static_cast<int>(starts.size()) - 1;
+    }
+};
+
 bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
-void extension_form() {
+void extension_form(DialogFooter &footer) {
     auto &w = desk[AddAgent];
     auto &f = actions[w.action].fields;
     const bool shortcut = advance_extension;
@@ -541,7 +646,7 @@ void extension_form() {
     const bool new_tree = std::string(f[EXT_WORKSPACE].value.data()) == "New worktree";
     if (busy && result_owner == AddAgent) {
         ImGui::TextWrapped("%s", w.result.c_str());
-        if (ImGui::Button("Cancel")) cancel_requested = true;
+        footer.add("Cancel", [] { cancel_requested = true; });
         return;
     }
     switch (extension_page) {
@@ -558,10 +663,15 @@ void extension_form() {
             ImGui::SetKeyboardFocusHere();
             focus_extension_name = false;
         }
-        extension_control(f[EXT_NAME], "Name others will call");
-        if (pbx_label(f[EXT_LINE].value.data()))
-            ImGui::TextWrapped("Use a lowercase call name, for example alice or desk-2.");
-        if (ImGui::Button("Next (F9)") || shortcut) extension_submit(EXT_NEXT);
+        auto &name = f[EXT_NAME];
+        extension_control(name, "Name others will call", {},
+                          pbx_label(f[EXT_LINE].value.data()) ? NAME_PBX : NAME_PROJECT_EXTENSION);
+        footer.add("Next (F9)", [&name] {
+            if (!name.warning.empty()) {
+                name.touched = true;
+                focus_extension_name = true;
+            } else extension_submit(EXT_NEXT);
+        }, shortcut);
         break;
     }
     case ExtensionPage::Workspace: {
@@ -604,40 +714,31 @@ void extension_form() {
             ImGui::Checkbox("Register as a seat", &f[EXT_SEAT].checked);
             ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
         }
-        if (ImGui::Button("Back")) { extension_page = ExtensionPage::Assistant; w.result.clear(); }
-        ImGui::SameLine();
-        if ((ImGui::Button("Review (F9)") || shortcut) && !busy) extension_submit(EXT_REVIEW);
+        footer.add("Back", [&w] { extension_page = ExtensionPage::Assistant; w.result.clear(); });
+        footer.task("Review (F9)", EXT_REVIEW, AddAgent, shortcut);
         break;
     }
     case ExtensionPage::Review:
         ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review installation");
         divider();
-        if (ImGui::BeginChild("##extension-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 2)), false)) {
-            ImGui::TextWrapped("%s", w.result.c_str());
-        }
-        ImGui::EndChild();
-        if (ImGui::Button("Back")) { extension_page = ExtensionPage::Workspace; w.result.clear(); }
-        ImGui::SameLine();
-        if ((ImGui::Button(new_tree ? "Create worktree (F10)" : "Apply (F10)") || shortcut) && !busy) extension_submit(EXT_APPLY);
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Back", [&w] { extension_page = ExtensionPage::Workspace; w.result.clear(); });
+        footer.task(new_tree ? "Create worktree (F10)" : "Apply (F10)", EXT_APPLY, AddAgent, shortcut);
         return;
     case ExtensionPage::Installed:
         ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
         divider();
-        if (pbx_label(f[EXT_LINE].value.data())) {
-            if (ImGui::Button("Launch assistant") && !busy) extension_submit(EXT_LAUNCH);
-        } else if (ImGui::Button("Run Doctor") && !busy) extension_submit(EXT_DOCTOR);
+        if (pbx_label(f[EXT_LINE].value.data()))
+            footer.task("Launch assistant", EXT_LAUNCH, AddAgent);
+        else footer.task("Run Doctor", EXT_DOCTOR, AddAgent);
         if (!pbx_label(live_line) && live_line == f[EXT_LINE].value.data()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Extension settings") && !busy) {
+            footer.add("Extension settings", [&f] {
                 launch_form(WorkspaceSettings, "Extension settings");
                 auto &name = actions[desk[WorkspaceSettings].action].fields[1].value;
                 std::snprintf(name.data(), name.size(), "%s", f[EXT_NAME].value.data());
-            }
+            });
         }
-        if (ImGui::Button("Add another Extension") && !busy) {
-            choose_action(AddAgent, w.action);
-            return;
-        }
+        footer.add("Add another Extension", [&w] { choose_action(AddAgent, w.action); });
         if (ImGui::CollapsingHeader("Instructions to copy"))
             ImGui::TextWrapped("Use your bound Yip MCP tools. Ring at session start, read each notice at its source, "
                                "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
@@ -651,7 +752,7 @@ void extension_form() {
         ImGui::PopStyleColor();
     }
 }
-void workspace_settings_form() {
+void workspace_settings_form(DialogFooter &footer) {
     auto &w = desk[WorkspaceSettings];
     auto &f = actions[w.action].fields;
     const int shortcut = settings_shortcut;
@@ -663,12 +764,9 @@ void workspace_settings_form() {
     if (w.reviewing) {
         ImGui::TextColored(fore_yellow, "Review settings for %s", f[1].value.data());
         divider();
-        if (ImGui::BeginChild("##settings-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 2)), false))
-            ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::EndChild();
-        if (ImGui::Button("Back")) { w.reviewing = false; w.result.clear(); }
-        ImGui::SameLine();
-        if (ImGui::Button("Apply settings (F10)") || shortcut == 10) extension_submit(EXT_APPLY, WorkspaceSettings);
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
+        footer.task("Apply settings (F10)", EXT_APPLY, WorkspaceSettings, shortcut == 10);
         return;
     }
     if (live_line != f[0].value.data()) {
@@ -690,9 +788,8 @@ void workspace_settings_form() {
     extension_control(f[2], "Project instructions", {"Keep current", "Local to this checkout", "Shared with the team", "Copy instructions myself"});
     extension_control(f[3], "Machine-local files", {"Keep current", "Show in Git", "Exclude eligible files"});
     if (names.front() != f[1].value.data()) {
-        if (ImGui::Button("Inspect saved settings")) extension_submit(EXT_INSPECT, WorkspaceSettings);
-        ImGui::SameLine();
-        if (ImGui::Button("Review changes (F9)") || shortcut == 9) extension_submit(EXT_REVIEW, WorkspaceSettings);
+        footer.task("Inspect saved settings", EXT_INSPECT, WorkspaceSettings);
+        footer.task("Review changes (F9)", EXT_REVIEW, WorkspaceSettings, shortcut == 9);
     }
     if (!w.result.empty()) {
         divider();
@@ -701,77 +798,69 @@ void workspace_settings_form() {
         ImGui::PopStyleColor();
     }
 }
-void trunk_form() {
+void trunk_form(DialogFooter &footer) {
     auto &w = desk[Trunk];
     auto &f = actions[w.action].fields;
     const int shortcut = trunk_shortcut;
     trunk_shortcut = 0;
     if (live_line != f[0].value.data()) {
         ImGui::TextWrapped("The active Line changed. Reopen this window from Manage Lines for the new Line.");
-        if (ImGui::Button("Use active Line")) choose_action(Trunk, w.action);
+        footer.add("Use active Line", [&w] { choose_action(Trunk, w.action); });
         return;
     }
     ImGui::TextColored(fore_yellow, "Local Line · %s", f[0].value.data());
     divider();
     if (busy && result_owner == Trunk) { ImGui::TextWrapped("%s", w.result.c_str()); return; }
     if (w.reviewing) {
-        if (ImGui::BeginChild("##trunk-plan", ImVec2(0, std::max(2.f, ImGui::GetContentRegionAvail().y - 3)), false))
-            ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::EndChild();
-        if (ImGui::Button("Back")) { w.reviewing = false; w.result.clear(); }
-        ImGui::SameLine();
-        if (ImGui::Button("Connect Line (F10)") || shortcut == 10) extension_submit(EXT_APPLY, Trunk);
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
+        footer.task("Connect Line (F10)", EXT_APPLY, Trunk, shortcut == 10);
         return;
     }
-    const float body_height = std::max(3.f, ImGui::GetContentRegionAvail().y - 3);
     bool fits = true;
-    if (ImGui::BeginChild("##trunk-body", ImVec2(0, body_height), false)) {
-        extension_control(f[1], "Enrolled client directory");
-        ImGui::TextColored(fore_yellow, "Relay names");
-        ImGui::TextWrapped("Use each Extension's current name or enter another name on the relay.");
-        std::string mappings;
-        for (const auto &name : known_extensions) {
-            auto entry = trunk_names.emplace(name, std::array<char,160>{});
-            auto &value = entry.first->second;
-            if (entry.second) std::snprintf(value.data(), value.size(), "%s", name.c_str());
-            ImGui::PushID(name.c_str());
-            ImGui::SetNextItemWidth(27);
-            ImGui::InputText("##actor", value.data(), value.size());
-            ImGui::SameLine();
-            ImGui::TextColored(fore_blue, "← %s", name.c_str());
-            ImGui::PopID();
-            if (value[0] && name != value.data()) {
-                const std::string actor(value.data());
-                if (actor.find_first_of(" \t\r\n=") != std::string::npos) fits = false;
-                mappings += name + "=" + actor + " ";
-            }
-        }
-        fits = fits && mappings.size() < f[2].value.size();
-        if (fits) std::snprintf(f[2].value.data(),f[2].value.size(),"%s",mappings.c_str());
-        else ImGui::TextColored(fore_red,"Check the relay names or use the CLI for a larger mapping.");
-        if (ImGui::CollapsingHeader("Read local history")) {
-            extension_control(f[3], "Archived call ID (empty lists files)");
-            if (ImGui::Button("Open local archive")) extension_submit(TRUNK_ARCHIVE, Trunk);
-        }
-        if (trunk_pending) {
-            ImGui::TextWrapped("Resume the reviewed mappings or end preparation and keep local routing. Declared relay actors stay registered.");
-            if (ImGui::Button("Resume pending plan")) extension_submit(TRUNK_RESUME, Trunk);
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel preparation")) extension_submit(TRUNK_CANCEL, Trunk);
-        }
-        if (!w.result.empty()) {
-            divider();
-            ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
-            ImGui::TextWrapped("%s", w.result.c_str());
-            ImGui::PopStyleColor();
+    extension_control(f[1], "Enrolled client directory");
+    ImGui::TextColored(fore_yellow, "Relay names");
+    ImGui::TextWrapped("Use each Extension's current name or enter another name on the relay.");
+    std::string mappings;
+    for (const auto &name : known_extensions) {
+        auto entry = trunk_names.emplace(name, std::array<char,160>{});
+        auto &value = entry.first->second;
+        if (entry.second) std::snprintf(value.data(), value.size(), "%s", name.c_str());
+        field_gap();
+        ImGui::PushID(name.c_str());
+        ImGui::SetNextItemWidth(27);
+        ImGui::InputText("##actor", value.data(), value.size());
+        ImGui::SameLine();
+        ImGui::TextColored(fore_blue, "← %s", name.c_str());
+        ImGui::PopID();
+        if (value[0] && name != value.data()) {
+            const std::string actor(value.data());
+            if (actor.find_first_of(" \t\r\n=") != std::string::npos) fits = false;
+            mappings += name + "=" + actor + " ";
         }
     }
-    ImGui::EndChild();
-    if (ImGui::Button("Status")) extension_submit(EXT_INSPECT, Trunk);
-    ImGui::SameLine();
-    if ((ImGui::Button("Review Trunk (F9)") || shortcut == 9) && fits) extension_submit(EXT_REVIEW, Trunk);
+    fits = fits && mappings.size() < f[2].value.size();
+    if (fits) std::snprintf(f[2].value.data(),f[2].value.size(),"%s",mappings.c_str());
+    else ImGui::TextColored(fore_red,"Check the relay names or use the CLI for a larger mapping.");
+    if (ImGui::CollapsingHeader("Read local history")) {
+        extension_control(f[3], "Archived call ID (empty lists files)");
+        footer.task("Open local archive", TRUNK_ARCHIVE, Trunk);
+    }
+    if (trunk_pending) {
+        ImGui::TextWrapped("Resume the reviewed mappings or end preparation and keep local routing. Declared relay actors stay registered.");
+        footer.task("Resume pending plan", TRUNK_RESUME, Trunk);
+        footer.task("Cancel preparation", TRUNK_CANCEL, Trunk);
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+    footer.task("Status", EXT_INSPECT, Trunk);
+    if (fits) footer.task("Review Trunk (F9)", EXT_REVIEW, Trunk, shortcut == 9);
 }
-void config_form(View v) {
+void config_form(View v, DialogFooter &footer) {
     auto &w = desk[v];
     std::vector<int> options;
     std::vector<int> groups;
@@ -786,20 +875,22 @@ void config_form(View v) {
         return;
     if (std::find(options.begin(), options.end(), w.action) == options.end())
         choose_action(v, options.front());
-    if (v == AddAgent) { extension_form(); return; }
-    if (v == WorkspaceSettings) { workspace_settings_form(); return; }
-    if (v == Trunk) { trunk_form(); return; }
+    if (v == AddAgent) { extension_form(footer); return; }
+    if (v == WorkspaceSettings) { workspace_settings_form(footer); return; }
+    if (v == Trunk) { trunk_form(footer); return; }
     const int &active_form = w.action;
     bool &reviewing = w.reviewing;
     auto &result = w.result;
     auto &result_state = w.result_state;
     if (result_state != 1 && !reviewing) {
+        if (groups.size() > 1) field_gap();
         if (groups.size() > 1 && ImGui::BeginCombo("Section", actions[active_form].group.c_str())) {
             for (int i : groups)
                 if (ImGui::Selectable(actions[i].group.c_str()))
                     choose_action(v, i);
             ImGui::EndCombo();
         }
+        if (options.size() > 1) field_gap();
         if (options.size() > 1 && ImGui::BeginCombo(v == SetupRelay || v == InviteStation || v == JoinLine || v == WorkstationPBX ? "Step" : "Action", actions[active_form].label.c_str())) {
             for (int i : options)
                 if (actions[i].group == actions[active_form].group &&
@@ -865,6 +956,7 @@ void config_form(View v) {
         ImGui::TextWrapped("Apply closes this board and runs the relay in the foreground. Ctrl-C stops the relay.");
     ImGui::PushID(active_form);
     bool show_extra = true;
+    Field *invalid_name = nullptr;
     for (auto &field : action.fields) {
         if (!reviewing && result_state != 1) {
             if (action.label == "Prepare keys and sign line" && field.label.find("First root key") == 0)
@@ -882,8 +974,10 @@ void config_form(View v) {
                                : field.secret ? (field.value[0] ? "[redacted]" : "(none)")
                                               : field.value.data());
         } else if (field.checkbox) {
+            field_gap();
             ImGui::Checkbox(field.label.c_str(), &field.checked);
         } else {
+            const auto gap = field_gap();
             const char *label = field.label.c_str();
             ImGui::TextColored(fore_blue, "%s", label);
             ImGui::SetNextItemWidth(std::max(8.0f, ImGui::GetContentRegionAvail().x - 3));
@@ -910,6 +1004,13 @@ void config_form(View v) {
                 choice(field, known_lines);
             else
                 ImGui::InputText("##value", field.value.data(), field.value.size());
+            int kind = NAME_NONE;
+            if (v == CreateLine && field.label == "Line name")
+                kind = action.label == "Project Line" ? NAME_PROJECT_LINE : NAME_PBX;
+            if (v == WorkstationPBX && (field.label == "PBX Line" || field.label == "Extension name"))
+                kind = NAME_PBX;
+            field_warning(field, kind, gap);
+            if (kind != NAME_NONE && !field.warning.empty() && !invalid_name) invalid_name = &field;
         }
         ImGui::PopID();
     }
@@ -917,21 +1018,22 @@ void config_form(View v) {
     if (busy && result_owner != v)
         ImGui::TextDisabled("Another operation is running");
     else if (result_state == 1 && result_owner == v) {
-        if (ImGui::Button("Cancel"))
-            cancel_requested = true;
+        footer.add("Cancel", [] { cancel_requested = true; });
     } else if (result_state != 1) {
         if (reviewing) {
-            if (ImGui::Button("Apply") && !busy) {
-                last_action = active_form;
+            footer.add("Back", [&w] { w.reviewing = false; });
+            footer.add("Apply", [v, &w] {
+                if (busy) return;
+                submitted = last_action = w.action;
                 result_owner = v;
-                submitted = active_form;
-                reviewing = false;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Back"))
-                reviewing = false;
-        } else if (ImGui::Button("Review"))
-            reviewing = true;
+                w.reviewing = false;
+            });
+        } else {
+            footer.add("Review", [&w, invalid_name] {
+                if (invalid_name) invalid_name->touched = true;
+                else w.reviewing = true;
+            });
+        }
     }
     if (!result.empty()) {
         divider();
@@ -977,22 +1079,8 @@ void config_form(View v) {
                 else if (action.label == "Declare workstation actor")
                     next_label = "Connect local seat";
             }
-            if (next_label && ImGui::Button("Next step"))
-                launch_form(v, next_label);
+            if (next_label) footer.form("Next step", v, next_label);
         }
-    }
-}
-// Wrap toolbars by available cells, leaving their right gutter clear.
-void toolbar(const std::vector<std::pair<const char *, View>> &items) {
-    bool first = true;
-    for (const auto &item : items) {
-        const float end = ImGui::GetItemRectMax().x;
-        if (!first && end + ImGui::CalcTextSize(item.first).x + 5 <
-                          ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x)
-            ImGui::SameLine();
-        if (ImGui::Button(item.first))
-            present(item.second);
-        first = false;
     }
 }
 void line_picker(View owner, const std::vector<std::string> &lines) {
@@ -1023,7 +1111,7 @@ void guide_section(const char *title, const char *body) {
     ImGui::TextColored(fore_blue, "%s", title);
     ImGui::TextWrapped("%s", body);
 }
-void pane_body(View v) {
+void pane_body(View v, DialogFooter &footer) {
     if (v == Help) {
         ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
         divider();
@@ -1067,12 +1155,10 @@ void pane_body(View v) {
             status_lines("Connect a workstation to bring a local line onto the relay.", " ", true);
         line_picker(v, relay_lines);
         divider();
-        if (ImGui::Button("Bring this Line onto a Trunk")) launch_form(Trunk, windows[Trunk].title);
-        if (ImGui::Button("Connect to a Relay"))
-            present(Connect);
-        if (std::find(relay_lines.begin(), relay_lines.end(), live_line) != relay_lines.end() &&
-            ImGui::Button("Detach this line"))
-            launch_form(Connect, "Detach local line");
+        footer.form("Bring this Line onto a Trunk", Trunk, windows[Trunk].title);
+        footer.open("Connect to a Relay", Connect);
+        if (std::find(relay_lines.begin(), relay_lines.end(), live_line) != relay_lines.end())
+            footer.form("Detach this line", Connect, "Detach local line");
         if (columns)
             ImGui::TableNextColumn();
         else
@@ -1081,17 +1167,19 @@ void pane_body(View v) {
         status_lines(extra_text[Relays], extra_inks[Relays], true);
         if (columns)
             ImGui::EndTable();
-        divider();
-        toolbar({{"Set up a relay", SetupRelay}, {"Invite a workstation", InviteStation}, {"Join a line", JoinLine}});
-        toolbar({{"Client operations", ClientTools},
-                 {"Relay operator", Operator},
-                 {"Line topology", Topology}});
+        footer.open("Set up a relay", SetupRelay);
+        footer.open("Invite a workstation", InviteStation);
+        footer.open("Join a line", JoinLine);
+        footer.open("Client operations", ClientTools);
+        footer.open("Relay operator", Operator);
+        footer.open("Line topology", Topology);
         return;
     }
-    if (v == Topology)
-        toolbar({{"Manage Agents", ManageAgents}, {"Relays", Relays}});
-    if (v == Broadcasts)
-        toolbar({{"Compose broadcast", Compose}});
+    if (v == Topology) {
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+    }
+    if (v == Broadcasts) footer.open("Compose broadcast", Compose);
     if (v <= Roadmaps) {
         if (v == Roadmaps)
             roadmap_width = std::max(20, int(ImGui::GetContentRegionAvail().x) - 4);
@@ -1101,8 +1189,11 @@ void pane_body(View v) {
             status_lines(extra_text[v], extra_inks[v], true);
         return;
     }
-    if (v == Configuration)
-        toolbar({{"Manage Lines", ManageLines}, {"Manage Agents", ManageAgents}, {"Relays", Relays}});
+    if (v == Configuration) {
+        footer.open("Manage Lines", ManageLines);
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+    }
     if (v == ManageLines) {
         ImGui::TextColored(fore_yellow, "Active line · %s", live_line.c_str());
         line_picker(v, known_lines);
@@ -1110,34 +1201,30 @@ void pane_body(View v) {
             ImGui::TextColored(fore_yellow, "Workstation PBX Lines");
             line_picker(v, pbx_lines);
         }
-        divider();
-        toolbar({{"Create a Line", CreateLine}, {"Manage Agents", ManageAgents}, {"Relays", Relays}});
-        if (ImGui::Button("Bring this Line onto a Trunk")) launch_form(Trunk, windows[Trunk].title);
+        footer.open("Create a Line", CreateLine);
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+        footer.form("Bring this Line onto a Trunk", Trunk, windows[Trunk].title);
         return;
     }
     if (v == ManageAgents) {
         ImGui::TextColored(fore_yellow, "Agents on %s", live_line.c_str());
-        if (ImGui::Button("Add Extension"))
-            launch_form(AddAgent, "Add Extension");
+        footer.form("Add Extension", AddAgent, "Add Extension");
         if (pbx_label(live_line)) {
             status_lines(live_topology, topology_colors, true);
-            if (!launchable_extensions.empty()) { divider(); config_form(v); }
+            if (!launchable_extensions.empty()) { divider(); config_form(v, footer); }
             return;
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Extension settings")) launch_form(WorkspaceSettings, "Extension settings");
-        ImGui::SameLine();
-        if (ImGui::Button("Relay actors"))
-            launch_form(ClientTools, "List actors");
+        footer.form("Extension settings", WorkspaceSettings, "Extension settings");
+        footer.form("Relay actors", ClientTools, "List actors");
         status_lines(live_topology, topology_colors, true);
         divider();
         if (!ImGui::CollapsingHeader("Remove a local agent"))
             return;
     }
-    config_form(v);
+    config_form(v, footer);
     if (v == CreateLine && !desk[v].result.empty() && desk[v].result_state == 0) {
-        if (ImGui::Button("Add Extension"))
-            launch_form(AddAgent, "Add Extension");
+        footer.form("Add Extension", AddAgent, "Add Extension");
     }
 }
 void draw_views(int width, int height) {
@@ -1162,24 +1249,31 @@ void draw_views(int width, int height) {
         if (expanded) {
             const auto origin = ImGui::GetWindowPos(), bounds = ImGui::GetWindowSize();
             ImGui::SetCursorPos(ImVec2(3, 2));
-            const int footer = v == Help ? 1 : 3;
+            DialogFooter footer;
+            // Leave a blank row on each side of the navigation strip.
+            const int footer_rows = std::min(w.footer_rows, std::max(1, (int(bounds.y) - 6) / 3));
+            const int bottom = v == Help ? 1 : 2 + 2 * footer_rows;
             const float inner_width = std::max(1.f, bounds.x - 7);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(1, 0));
             if (ImGui::BeginChild(
-                    "##body", ImVec2(inner_width, std::max(1.f, bounds.y - 2 - footer)), false,
+                    "##body", ImVec2(inner_width, std::max(1.f, bounds.y - 2 - bottom)), false,
                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_AlwaysUseWindowPadding)) {
                 ImGui::Indent(1);
                 ImGui::PushTextWrapPos(inner_width - 2);
                 if (w.focus && v == Help)
                     ImGui::SetScrollY(0);
-                pane_body(v);
+                pane_body(v, footer);
                 ImGui::PopTextWrapPos();
                 ImGui::Unindent(1);
             }
             ImGui::EndChild();
             ImGui::PopStyleVar();
             if (v != Help) {
-                ImGui::SetCursorScreenPos(ImVec2(origin.x + bounds.x - 8, origin.y + bounds.y - 2));
+                const float y = origin.y + bounds.y - 3;
+                const float x = origin.x + 2;
+                const float help_x = origin.x + bounds.x - 8;
+                w.footer_rows = footer.draw(x, y, help_x - x - 1, footer_rows);
+                ImGui::SetCursorScreenPos(ImVec2(help_x, y));
                 if (ImGui::Button(" ? ")) {
                     help_topic = v;
                     present(Help);

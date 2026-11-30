@@ -24,27 +24,58 @@ const pbxLabel = "PBX · "
 
 var extensionName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
+var projectLineName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// nameWarning is shared by the editing field and the final Extension check.
+func nameWarning(name string, kind int) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "Enter a name."
+	}
+	if kind == int(C.NAME_PROJECT_LINE) {
+		if len(name) > 48 || !projectLineName.MatchString(name) {
+			return "Use up to 48 lowercase letters or digits with single internal hyphens."
+		}
+		return ""
+	}
+	if len(name) > 128 {
+		return "Use at most 128 characters."
+	}
+	if !extensionName.MatchString(name) {
+		if !extensionName.MatchString(name[:1]) {
+			return "Start with a letter or digit."
+		}
+		return "Use only letters, digits, - or _."
+	}
+	if kind == int(C.NAME_PBX) && name != strings.ToLower(name) {
+		if len(name) <= 20 {
+			return fmt.Sprintf("Use lowercase. Try %q.", strings.ToLower(name))
+		}
+		return "Use lowercase letters."
+	}
+	return ""
+}
+
+//export board_name_warning
+func board_name_warning(name *C.char, kind C.int) *C.char {
+	if message := nameWarning(C.GoString(name), int(kind)); message != "" {
+		return C.CString(message)
+	}
+	return nil
+}
+
 func validateExtensionIdentity(line, agent string) error {
-	if line == "" {
-		return fmt.Errorf("choose a Line")
-	}
-	if agent == "" {
-		return fmt.Errorf("enter an Extension name in ‘Name others will call’, for example alice")
-	}
+	kind := int(C.NAME_PROJECT_EXTENSION)
 	if name, ok := strings.CutPrefix(line, pbxLabel); ok {
-		if !extensionName.MatchString(name) || name != strings.ToLower(name) {
+		kind = int(C.NAME_PBX)
+		if name != strings.TrimSpace(name) || nameWarning(name, kind) != "" {
 			return fmt.Errorf("choose a valid workstation PBX Line from the Line menu")
 		}
-		if extensionName.MatchString(agent) && agent != strings.ToLower(agent) {
-			return fmt.Errorf("PBX Extension names use lowercase. Enter %q in ‘Name others will call’.", strings.ToLower(agent))
-		}
-		if !extensionName.MatchString(agent) {
-			return fmt.Errorf("use 1–128 characters for the Extension name. Start with a lowercase letter or digit. Hyphens and underscores are also allowed after the first character")
-		}
-		return nil
+	} else if !extensionName.MatchString(line) {
+		return fmt.Errorf("choose a project Line")
 	}
-	if !extensionName.MatchString(line) || !extensionName.MatchString(agent) {
-		return fmt.Errorf("enter a line and an extension name using letters, digits, hyphens or underscores")
+	if message := nameWarning(agent, kind); message != "" {
+		return fmt.Errorf("Name others will call: %s", message)
 	}
 	return nil
 }
