@@ -32,6 +32,9 @@ type pbxLine struct {
 type pbxBinding struct {
 	Revision  uint64 `json:"revision"`
 	TokenHash string `json:"token_hash,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
 	Op        string `json:"op"`
@@ -47,6 +50,9 @@ type pbxRequest struct {
 	RequestID string `json:"request_id,omitempty"`
 	After     int    `json:"after_turn,omitempty"`
 	NoticeID  string `json:"notice_id,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Expect    string `json:"expect,omitempty"`
 }
 
 func pbxMember(dir string) string   { return filepath.Join(dir, "client") }

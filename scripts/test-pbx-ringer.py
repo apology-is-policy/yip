@@ -43,13 +43,15 @@ os.execve(cmd, [cmd, *argv], dict(os.environ, **env))
 
 
 class Peer:
-    def __init__(self, stack, name, mode, root, env):
+    def __init__(self, stack, name, mode, root, env, *, managed=False):
         self.mode = mode
         self.inbox = queue.Queue()
         self.notices = []
         self.number = 0
+        launch = (['ext', 'launch', 'studio', name] if managed else
+                  ['launch', mode, '--session', root/name, '--workspace', env['TRIAL_CHECKOUT']])
         self.proc = subprocess.Popen(
-            [binary, 'pbx', 'launch', mode, '--session', root/name, '--workspace', env['TRIAL_CHECKOUT']],
+            [binary, 'pbx', *launch],
             cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         stack.callback(self.close)
         def collect():
@@ -164,18 +166,56 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
         assert daemon.poll() is None and time.monotonic() < deadline, 'PBX startup'
         time.sleep(.05)
     run('line', 'create', 'studio')
-    for name in ('alice', 'bob'):
-        run('ext', 'add', 'studio', name)
-        run('ext', 'bind', 'studio', name, '--out', root/name)
+    run('ext', 'add', 'studio', 'alice')
+    run('ext', 'bind', 'studio', 'alice', '--out', root/'alice')
+
+    def rejected(*args):
+        result = subprocess.run([binary, 'pbx', *args], env=env, cwd=root,
+                                text=True, capture_output=True, timeout=30)
+        assert result.returncode != 0, args
+        return result.stderr
+
+    setup = ['ext', 'setup', 'studio', 'bob', '--provider', 'claude-channels', '--workspace', checkout]
+    plan = run(*setup, '--preview').splitlines()[0].split()[1]
+    other_setup = ['ext', 'setup', 'studio', 'bob', '--provider', 'codex', '--workspace', checkout]
+    earlier = run(*other_setup, '--preview').splitlines()[0].split()[1]
+    assert 'bob' not in run('line', 'info', 'studio')
+    assert 'changed' in rejected(*setup, '--expect', '0'*64)
+    run(*setup, '--expect', plan)
+    run(*setup, '--expect', plan)
+    assert 'changed' in rejected(*other_setup, '--expect', earlier)
+    managed_file = next((root/'v2'/'lines'/'studio'/'sessions'/'bob').glob('*.session'))
+    original = managed_file.read_bytes()
+    try:
+        managed_file.write_bytes((root/'alice').read_bytes())
+        assert 'does not match' in rejected('ext','launch','studio','bob')
+    finally:
+        managed_file.write_bytes(original)
+    assert not list(checkout.iterdir())
+    assert 'already has a private session' in rejected('ext', 'setup', 'studio', 'alice',
+        '--provider', 'codex', '--workspace', checkout, '--preview')
+
+    def observe(call):
+        query = json.dumps({'Selected': call}) + '\n'
+        result = subprocess.run([binary, 'switchboard', '--snapshot-stream'], env=dict(env, YIP_SWITCHBOARD_PBX='studio'),
+            cwd=root, input=query*2, capture_output=True, text=True, check=True)
+        first, second = map(json.loads, result.stdout.splitlines())
+        assert first == second  # cached refresh has the same route and transcript
+        assert first['Line'] == 'PBX · studio' and not first['Error'], first['Error']
+        return first
 
     alice = Peer(stack, 'alice', 'codex', root, env)
-    bob = Peer(stack, 'bob', 'claude-channels', root, env)
+    bob = Peer(stack, 'bob', 'claude-channels', root, env, managed=True)
     alice.tool('hold', fail=True, resource='mac')
     write_id = secrets.token_hex(16)
     args = dict(peer='bob', subject='Local agents', body='Amber glass', request_id=write_id)
     opened = alice.tool('call', **args)
     cid = opened.split()[1]
     event = bob.notice('PBX CALL_OPEN ' + cid)
+    snapshot = observe(cid)
+    assert snapshot['TranscriptID'] == cid and 'Amber glass' in snapshot['Transcript']
+    assert snapshot['Calls'][0]['Route'] == 'Workstation PBX' and snapshot['Calls'][0]['Floor'] == 'bob'
+    assert any('claude-channels' in row for row in snapshot['Topology'])
     assert 'Amber glass' in bob.tool('read', call=cid)
     assert event in bob.tool('deliveries')
     assert 'outside' in alice.tool('delivery_ack', id=event, fail=True)
@@ -191,6 +231,13 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     reply = queued_notice(spool, 'PBX CALL_TURN ' + cid)
     transcript = alice.tool('read', call=cid)
     assert transcript.count('Amber glass') == 2 and 'Amber glass received' in transcript
+    another = alice.tool('call', peer='bob', subject='Separate conversation', body='Indigo sky').split()[1]
+    second = observe(another)
+    assert second['TranscriptID'] == another and 'Indigo sky' in second['Transcript'] and 'Amber glass' not in second['Transcript']
+    first = observe(cid)
+    assert 'Amber glass received' in first['Transcript'] and 'Indigo sky' not in first['Transcript']
+    assert first['LaunchableExtensions'] == ['bob']
+    assert reply in alice.tool('deliveries')
     alice.tool('delivery_ack', id=reply)
     assert alice.tool('result', request_id=write_id) == opened
     alice.close()

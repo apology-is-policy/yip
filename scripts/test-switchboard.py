@@ -24,6 +24,10 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
     env = dict(os.environ, HOME=str(root), YIP_ROOT=str(root/'line'), YIP_HOME=str(root/'home'),
                YIP_V2_HOME=str(root/'v2'), YIP_LINE='isolated-ui-fixture', TERM='xterm-256color')
     env.pop('NO_COLOR', None)
+    env.pop('YIP_SWITCHBOARD_PBX', None)
+    programs = root/'test-programs'
+    programs.mkdir()
+    env['PATH'] = str(programs) + os.pathsep + env['PATH']
     def cli(*args, body=None):
         return subprocess.run([binary, *args], input=body, text=True, env=env,
                               cwd=root, check=True, capture_output=True).stdout
@@ -209,11 +213,11 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 os.write(master,b'\x1b')
                 drain(.3)
 
-                for title, field in [('Workstation PBX', 'PBX Line'),
-                                     ('Set up a relay', 'Public HTTPS URL'),
+                for title, field in [('Set up a relay', 'Public HTTPS URL'),
                                      ('Invite a workstation', 'Workstation name'),
                                      ('Join a line', 'Pairing ticket from operator'),
-                                     ('Bring this Line onto a Trunk', 'Enrolled client directory')]:
+                                     ('Bring this Line onto a Trunk', 'Enrolled client directory'),
+                                     ('Workstation PBX', 'PBX Line')]:
                     click_label('Actions')
                     wait_for(lambda: any(title in row for row in terminal_rows(output,160,44)),
                              f'{title} menu entry')
@@ -236,6 +240,77 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         wait_for(lambda: extension_text('Extension name'), 'add PBX Extension')
                         assert extension_text('fixture-pbx')
                         assert 'fixture-pbx' in cli('pbx', 'line', 'list')
+                        # Use the ordinary F8 wizard on the selected PBX Line.
+                        os.write(master, b'\x1b[19~')
+                        wait_for(lambda: extension_text('Name others will call'), 'PBX wizard name')
+                        drain(.2)
+                        os.write(master, b'desk')
+                        wait_for(lambda: extension_text('desk'), 'PBX Extension name')
+                        os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Where will this assistant work?'), 'PBX workspace')
+                        os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Apply (F10)'), 'PBX review')
+                        assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
+                        os.write(master, b'\x1b[21~')
+                        wait_for(lambda: extension_text('Launch assistant'), 'managed Extension ready')
+                        assert (root/'.mcp.json').read_bytes() == registration
+                        cli('pbx', 'ext', 'add', 'fixture-pbx', 'caller')
+                        cli('pbx', 'ext', 'bind', 'fixture-pbx', 'caller', '--out', str(root/'caller'))
+                        cli('pbx', 'call', 'desk', 'Morning check', '--session', str(root/'caller'),
+                            body='The copper bell rang twice.')
+                        for _ in range(12):
+                            os.write(master, b'\x1b')
+                            drain(.14)
+                        wait_for(lambda: extension_text('The copper bell rang twice.'), 'PBX main transcript')
+                        assert extension_text('Morning check') and extension_text('caller')
+                        (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Manage Lines'), 'Manage Lines menu')
+                        click_label('Manage Lines')
+                        wait_for(lambda: extension_text('Workstation PBX Lines'), 'line picker')
+                        click_label('isolated-ui-fixture')
+                        wait_for(lambda: extension_text('Active line · isolated-ui-fixture'), 'return to local Line')
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Create a Line'), 'create menu')
+                        click_label('Create a Line')
+                        wait_for(lambda: extension_text('Workstation PBX Line') and extension_text('Line name'), 'default new Line route')
+                        click_label('Line name', row_offset=1)
+                        os.write(master,b'isolated-ui-fixture')
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'review namesake')
+                        click_label('Apply')
+                        wait_for(lambda: extension_text('Local Line isolated-ui-fixture'), 'created PBX namesake')
+                        assert 'isolated-ui-fixture' in cli('pbx','line','list').splitlines()
+                        for _ in range(8):
+                            os.write(master, b'\x1b')
+                            drain(.14)
+                        wait_for(lambda: extension_text('PBX · isolated-ui-fixture') and extension_text('No calls on this line'), 'namesake isolation')
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Manage Lines'), 'line menu')
+                        click_label('Manage Lines')
+                        wait_for(lambda: extension_text('PBX · fixture-pbx'), 'return to PBX selection')
+                        click_label('PBX · fixture-pbx')
+                        wait_for(lambda: extension_text('Active line · PBX · fixture-pbx'), 'original PBX Line')
+                        click_label('Manage Agents')
+                        wait_for(lambda: extension_text('Registered Extension'), 'saved PBX launch')
+                        assert extension_text('desk')
+                        # This provider records just the handoff path and exits.
+                        # The PTY wrapper below also checks terminal restoration.
+                        provider = programs/'claude'
+                        provider.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+cfg=json.loads(sys.argv[2])['mcpServers']['yip']
+session=Path(cfg['args'][cfg['args'].index('--session')+1])
+assert sys.argv[1]=='--mcp-config' and json.loads(session.read_text())['extension']=='desk'
+Path(os.environ['HOME'],'launched').write_text(os.getcwd())
+""")
+                        provider.chmod(0o700)
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'saved launch review')
+                        click_label('Apply')
+                        wait_for(lambda: (root/'launched').exists(), 'provider handoff')
+                        assert os.path.samefile((root/'launched').read_text(),root)
                     if title == 'Bring this Line onto a Trunk':
                         click_label('Status')
                         wait_for(lambda: extension_text('Local routing'), 'Trunk status before cutover')
@@ -279,7 +354,6 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         bundle = root/'.yip-ldr/relay-host/share/host.yip'
                         wait_for(bundle.exists, 'host identity bundle')
                         assert json.loads(bundle.read_text())['url'] == 'https://localhost:8443'
-                os.write(master,b'q')
             else:
                 os.kill(int(pidfile.read_text()),signal.SIGTERM)
             drain(.5)
