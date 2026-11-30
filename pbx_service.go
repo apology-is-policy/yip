@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,12 +41,17 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
-	Message  string      `json:"message,omitempty"`
-	Error    string      `json:"error,omitempty"`
-	Health   *pbxHealth  `json:"health,omitempty"`
-	LineID   string      `json:"line_id,omitempty"`
-	Revision uint64      `json:"revision,omitempty"`
-	Notices  []pbxNotice `json:"notices,omitempty"`
+	Message     string               `json:"message,omitempty"`
+	Error       string               `json:"error,omitempty"`
+	Health      *pbxHealth           `json:"health,omitempty"`
+	LineID      string               `json:"line_id,omitempty"`
+	Revision    uint64               `json:"revision,omitempty"`
+	Board       *switchboardSnapshot `json:"board,omitempty"`
+	Tag         string               `json:"tag,omitempty"`
+	Provider    string               `json:"provider,omitempty"`
+	Workspace   string               `json:"workspace,omitempty"`
+	SessionFile string               `json:"session_file,omitempty"`
+	Notices     []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
 	home, admin string
@@ -179,7 +185,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -216,7 +222,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if admin && req.Op == "list" {
-		names, err := p.lineNames()
+		names, err := pbxLineNames(p.home)
 		if err != nil {
 			fail(409, err)
 			return
@@ -236,11 +242,12 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lock := p.lines[binary.BigEndian.Uint32(h[:4])%uint32(len(p.lines))]
 	select {
 	case lock <- struct{}{}:
-		defer func() { <-lock }()
 	case <-ctx.Done():
 		fail(408, ctx.Err())
 		return
 	}
+	unlock := sync.OnceFunc(func() { <-lock })
+	defer unlock()
 	dir := filepath.Join(p.home, "lines", req.Line)
 	var line pbxLine
 	// A long shutdown can trip the clock during initial enrollment. Resolve the
@@ -297,6 +304,9 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.Message, err = pbxOperation(ctx, dir, line, req, &resp)
 		}
 	}
+	// All reply data is owned by this request. A slow board must not hold
+	// the Line while its transcript is being written to the socket.
+	unlock()
 	if err != nil {
 		fail(409, err)
 		return
@@ -333,8 +343,8 @@ func (p *pbxService) lineClock(dir string, resume bool) (pbxReply, error) {
 }
 
 // Unfinished bootstraps have no published registry and do not appear in the list.
-func (p *pbxService) lineNames() ([]string, error) {
-	base := filepath.Join(p.home, "lines")
+func pbxLineNames(home string) ([]string, error) {
+	base := filepath.Join(home, "lines")
 	entries, err := os.ReadDir(base)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -364,6 +374,8 @@ func (p *pbxService) lineNames() ([]string, error) {
 func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLine, r pbxRequest) (pbxReply, error) {
 	out := pbxReply{LineID: line.ID}
 	switch r.Op {
+	case "observe":
+		return pbxObserve(ctx, dir, *line, r)
 	case "create", "info":
 		var names []string
 		for n := range line.Extensions {
@@ -376,6 +388,9 @@ func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLi
 	}
 	if !validComponent(r.Ext) || strings.ToLower(r.Ext) != r.Ext {
 		return out, errors.New("choose a lowercase Extension name (letters, digits, hyphens or underscores)")
+	}
+	if r.Op == "review-setup" || r.Op == "apply-setup" || r.Op == "launch-info" {
+		return pbxExtensionSetup(ctx, dir, line, r)
 	}
 	if r.Op == "add" {
 		msg, err := pbxAdd(ctx, dir, line, r.Ext)
@@ -393,7 +408,7 @@ func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLi
 			if b.Revision < ^uint64(0) {
 				b.Revision++
 			}
-			b.TokenHash = ""
+			b.TokenHash, b.Provider, b.Workspace, b.SetupPlan = "", "", "", ""
 			line.Extensions[r.Ext] = b
 			if err := writeState(pbxRegistry(dir), line); err != nil {
 				return out, err
@@ -450,6 +465,12 @@ func pbxRPC(ctx context.Context, path, token string, req *pbxRequest) (pbxReply,
 		return out, err
 	}
 	defer res.Body.Close()
+	// A selected transcript can exceed the single-tool display limit. This
+	// stream comes from our authenticated local administrator observation.
+	if res.StatusCode == 200 && path == "/v2/admin" && req != nil && req.Op == "observe" {
+		err := json.NewDecoder(res.Body).Decode(&out)
+		return out, err
+	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (8<<20)+1))
 	if err != nil {
 		return out, err

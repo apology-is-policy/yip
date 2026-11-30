@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -33,6 +34,15 @@ func launchSwitchboard(args []string) error {
 	}
 	if activeLine != "" {
 		if err := os.Setenv("YIP_LINE", activeLine); err != nil {
+			return err
+		}
+	}
+	args, pbxName := takeFlag(args, "--pbx", os.Getenv("YIP_SWITCHBOARD_PBX"))
+	if pbxName != "" {
+		if !validComponent(pbxName) || strings.ToLower(pbxName) != pbxName {
+			return fmt.Errorf("invalid PBX Line name")
+		}
+		if err := os.Setenv("YIP_SWITCHBOARD_PBX", pbxName); err != nil {
 			return err
 		}
 	}

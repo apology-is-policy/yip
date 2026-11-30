@@ -23,6 +23,8 @@ const pbxHelp = `yip pbx start | status | stop
 yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
+yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace DIR (--preview | --expect PLAN)
+yip pbx ext launch LINE EXT
 yip pbx mcp | mcp-config [--codex | --channels] --session FILE
 yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
 yip pbx ring | read CALL [--since TURN] | result REQUEST_ID
@@ -151,6 +153,24 @@ func pbxStart(ctx context.Context, home string) (*pbxHealth, error) {
 		}
 	}
 }
+
+// Publish a session without overwriting any existing credential file.
+func newPBXSession(path, line, id, ext string, rev uint64) (pbxSession, error) {
+	s := pbxSession{Version: pbxProtocol, Line: line, LineID: id, Ext: ext, Revision: rev}
+	token, err := pbxSecret(32)
+	if err != nil {
+		return s, err
+	}
+	s.Token = token
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return s, err
+	}
+	if err = pbxipc.EnsureFileParent(path); err != nil {
+		return s, err
+	}
+	return s, ldrclient.WriteNewPrivateFile(path, append(data, '\n'))
+}
 func pbxBindCLI(ctx context.Context, admin string, r pbxRequest, path string) (string, error) {
 	if path == "" {
 		return "", errors.New("choose a private session file with --out")
@@ -162,22 +182,11 @@ func pbxBindCLI(ctx context.Context, admin string, r pbxRequest, path string) (s
 	}
 	s, err := readPBXSession(path)
 	if os.IsNotExist(err) {
-		secret, err := pbxSecret(32)
-		if err != nil {
-			return "", err
-		}
 		if info.Revision == ^uint64(0) {
 			return "", errors.New("Extension binding generation exhausted")
 		}
-		s = pbxSession{Version: pbxProtocol, Line: r.Line, LineID: info.LineID, Ext: r.Ext, Revision: info.Revision + 1, Token: secret}
-		data, err := json.MarshalIndent(s, "", "  ")
+		s, err = newPBXSession(path, r.Line, info.LineID, r.Ext, info.Revision+1)
 		if err != nil {
-			return "", err
-		}
-		if err = pbxipc.EnsureFileParent(path); err != nil {
-			return "", err
-		}
-		if err = ldrclient.WriteNewPrivateFile(path, append(data, '\n')); err != nil {
 			return "", err
 		}
 	} else if err != nil {
@@ -249,6 +258,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	op := args[0]
 	rest := args[1:]
+	if op == "ext" && (first(rest) == "setup" || first(rest) == "launch") {
+		return pbxSetupCLI(ctx, home, rest, out)
+	}
 	if op == "launch" {
 		return launchPBXAssistant(ctx, home, rest)
 	}

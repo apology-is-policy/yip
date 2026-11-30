@@ -266,7 +266,7 @@ struct Action {
     std::vector<Field> fields;
 };
 std::vector<Action> actions;
-std::vector<std::string> known_lines, relay_lines, relay_labels, known_extensions;
+std::vector<std::string> known_lines, pbx_lines, launchable_extensions, relay_lines, relay_labels, known_extensions;
 enum View {
     Topology,
     Relays,
@@ -318,16 +318,16 @@ const WindowSpec windows[] = {
      "Apply runs the operation."},
     {"Create a Line", 58, 17,
      "A line is a named meeting place for agents. Choose a short lowercase name. Review and apply to "
-     "create and select it. Then choose Add Extension to install the first provider. Other local checkouts can "
+     "create and select it. Workstation PBX Line creates an offline Line. Project Line uses the checkout-based setup. Then choose Add Extension to install the first provider. Other local checkouts can "
      "join by using the same name."},
     {"Add Extension", 84, 32,
      "Choose the assistant and the name other participants will call. This folder is the usual workspace. "
      "Different assistants can share a checkout. A second Claude needs its own worktree. A Codex profile "
-     "can launch from any checkout. Review shows the registration, provider files and launch command. "
+     "can launch from any checkout. For a PBX Line, choose Codex or Claude and a workspace. Apply saves its private session. Launch assistant opens it in this terminal. Review shows the registration, provider files and launch command. "
      "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection."},
     {"Manage Lines", 76, 28,
      "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
-     "Manage Agents works on the line currently shown as active."},
+     "Workstation PBX Lines are listed separately, including when a project Line has the same name. The Calls and Transcript panes follow your selection."},
     {"Manage Agents", 92, 34,
      "Inspect the local registrations and relay actor mappings for the active line. Add Extension installs "
      "runtime configuration. Remove agent uninstalls the named local identity. Extension settings lets you inspect and change project instructions and Git visibility. Manage remote actors and "
@@ -532,6 +532,7 @@ void extension_submit(int task, View view = AddAgent) {
     submitted = last_action = w.action;
 }
 
+bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
 void extension_form() {
     auto &w = desk[AddAgent];
     auto &f = actions[w.action].fields;
@@ -544,11 +545,15 @@ void extension_form() {
         return;
     }
     switch (extension_page) {
-    case ExtensionPage::Assistant:
+    case ExtensionPage::Assistant: {
         ImGui::TextColored(fore_yellow, "Assistant and line");
         divider();
-        extension_control(f[EXT_LINE], "Local line", known_lines);
-        extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
+        auto lines = known_lines;
+        lines.insert(lines.end(), pbx_lines.begin(), pbx_lines.end());
+        extension_control(f[EXT_LINE], "Line", lines);
+        if (pbx_label(f[EXT_LINE].value.data()))
+            extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex"});
+        else extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
         if (focus_extension_name) {
             ImGui::SetKeyboardFocusHere();
             focus_extension_name = false;
@@ -564,12 +569,14 @@ void extension_form() {
             }
         }
         break;
+    }
     case ExtensionPage::Workspace: {
         ImGui::TextColored(fore_yellow, "Workspace for %s", f[EXT_NAME].value.data());
         divider();
         std::vector<std::string> places = {"This folder", "Another folder", "New worktree"};
         const std::string assistant = f[EXT_ASSISTANT].value.data();
-        if (assistant == "codex") places.push_back("Codex profile");
+        const bool pbx = pbx_label(f[EXT_LINE].value.data());
+        if (!pbx && assistant == "codex") places.push_back("Codex profile");
         extension_control(f[EXT_WORKSPACE], "Where will this assistant work?", places);
         const std::string place = f[EXT_WORKSPACE].value.data();
         if (place == "Codex profile") {
@@ -581,21 +588,25 @@ void extension_form() {
         } else {
             ImGui::TextWrapped("Use the checkout where you opened Switchboard. Different assistants can share it.");
         }
-        if (assistant == "claude") {
+        if (pbx) {
+            ImGui::TextWrapped("The PBX saves a private launch session for this Extension. Choose a checkout without existing Yip hooks.");
+            if (assistant == "claude")
+                extension_control(f[EXT_WAKEUP], "Wakeup", {"During active turns", "Live Channels"});
+        } else if (assistant == "claude") {
             ImGui::TextWrapped("Claude defaults to automatic background wakeup and checkout-local settings.");
             if (ImGui::CollapsingHeader("Advanced Claude settings")) {
                 extension_control(f[EXT_WAKEUP], "Wakeup", {"Automatic background wakeup", "During active turns", "Live Channels"});
                 ImGui::Checkbox("Use shared .claude/settings.json", &f[EXT_SHARED_SETTINGS].checked);
             }
         }
-        if (place != "Codex profile") {
+        if (!pbx && place != "Codex profile") {
             extension_control(f[EXT_INSTRUCTIONS], "Project instructions",
                               {"Local to this checkout", "Shared with the team", "Copy instructions myself"});
             ImGui::Checkbox("Show new machine-local files in Git", &f[EXT_SHOW_LOCAL].checked);
-        } else {
+        } else if (!pbx) {
             ImGui::TextWrapped("This profile can run in any checkout. Its instructions are available to copy.");
         }
-        if (assistant != "claude" && place != "Codex profile" && ImGui::CollapsingHeader("Advanced registration")) {
+        if (!pbx && assistant != "claude" && place != "Codex profile" && ImGui::CollapsingHeader("Advanced registration")) {
             ImGui::Checkbox("Register as a seat", &f[EXT_SEAT].checked);
             ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
         }
@@ -618,8 +629,10 @@ void extension_form() {
     case ExtensionPage::Installed:
         ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
         divider();
-        if (ImGui::Button("Run Doctor") && !busy) extension_submit(EXT_DOCTOR);
-        if (live_line == f[EXT_LINE].value.data()) {
+        if (pbx_label(f[EXT_LINE].value.data())) {
+            if (ImGui::Button("Launch assistant") && !busy) extension_submit(EXT_LAUNCH);
+        } else if (ImGui::Button("Run Doctor") && !busy) extension_submit(EXT_DOCTOR);
+        if (!pbx_label(live_line) && live_line == f[EXT_LINE].value.data()) {
             ImGui::SameLine();
             if (ImGui::Button("Extension settings") && !busy) {
                 launch_form(WorkspaceSettings, "Extension settings");
@@ -769,14 +782,15 @@ void config_form(View v) {
     std::vector<int> options;
     std::vector<int> groups;
     for (int i = 0; i < (int)actions.size(); ++i)
-        if (section(v, actions[i].group)) {
+        if (section(v, actions[i].group) &&
+            (v != ManageAgents || (actions[i].label == "Launch PBX Extension") == pbx_label(live_line))) {
             options.push_back(i);
             if (groups.empty() || actions[groups.back()].group != actions[i].group)
                 groups.push_back(i);
         }
     if (options.empty())
         return;
-    if (w.action < 0)
+    if (std::find(options.begin(), options.end(), w.action) == options.end())
         choose_action(v, options.front());
     if (v == AddAgent) { extension_form(); return; }
     if (v == WorkspaceSettings) { workspace_settings_form(); return; }
@@ -896,6 +910,8 @@ void config_form(View v) {
             else if (field.label == "Message" || field.label == "Resolution")
                 ImGui::InputTextMultiline("##value", field.value.data(), field.value.size(),
                                           ImVec2(std::max(8.f, ImGui::GetContentRegionAvail().x - 3), 4));
+            else if (field.label == "Registered Extension" && !launchable_extensions.empty())
+                choice(field, launchable_extensions);
             else if (field.label == "Local line" && !known_lines.empty())
                 choice(field, known_lines);
             else
@@ -1096,6 +1112,10 @@ void pane_body(View v) {
     if (v == ManageLines) {
         ImGui::TextColored(fore_yellow, "Active line · %s", live_line.c_str());
         line_picker(v, known_lines);
+        if (!pbx_lines.empty()) {
+            ImGui::TextColored(fore_yellow, "Workstation PBX Lines");
+            line_picker(v, pbx_lines);
+        }
         divider();
         toolbar({{"Create a Line", CreateLine}, {"Manage Agents", ManageAgents}, {"Relays", Relays}});
         if (ImGui::Button("Bring this Line onto a Trunk")) launch_form(Trunk, windows[Trunk].title);
@@ -1105,6 +1125,11 @@ void pane_body(View v) {
         ImGui::TextColored(fore_yellow, "Agents on %s", live_line.c_str());
         if (ImGui::Button("Add Extension"))
             launch_form(AddAgent, "Add Extension");
+        if (pbx_label(live_line)) {
+            status_lines(live_topology, topology_colors, true);
+            if (!launchable_extensions.empty()) { divider(); config_form(v); }
+            return;
+        }
         ImGui::SameLine();
         if (ImGui::Button("Extension settings")) launch_form(WorkspaceSettings, "Extension settings");
         ImGui::SameLine();
@@ -1239,7 +1264,7 @@ extern "C" void board_result(const char *text, int state) {
         }
     }
 }
-extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels, const char *extensions) {
+extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels, const char *extensions, const char *pbx, const char *launchable) {
     attached_dir = client;
     auto split = [](const char *text, std::vector<std::string> &out) {
         out.clear();
@@ -1249,6 +1274,8 @@ extern "C" void board_lines(const char *lines, const char *relays, const char *c
                 out.push_back(line);
     };
     split(lines, known_lines);
+    split(pbx, pbx_lines);
+    split(launchable, launchable_extensions);
     split(relays, relay_lines);
     split(labels, relay_labels);
     split(extensions, known_extensions);
@@ -1479,7 +1506,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
         ImGui::Indent(4);
         const int count = live ? static_cast<int>(live_calls.size()) : 3;
         if (live)
-            ImGui::TextDisabled("%d conversations", count);
+            ImGui::TextDisabled("%d conversation%s", count, count == 1 ? "" : "s");
         else
             ImGui::TextDisabled("3 sample calls");
         divider();

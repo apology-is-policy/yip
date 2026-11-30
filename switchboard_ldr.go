@@ -47,14 +47,18 @@ func loadRelayViews(ctx context.Context, att LDRAttachment, selected string, pre
 		ep, err := readEndpoint(local)
 		r.endpoints = append(r.endpoints, current.actorFor(local)+" · "+endpointStatusFrom(local, ep, err))
 	}
+	return observedCallState(r)
+}
+
+func observedCallState(r *sbRelay) sbState {
 	st := sbState{relay: r}
-	for _, summary := range snapshot.Calls {
+	for _, summary := range r.Calls {
 		sc := &sbCall{
 			call:  &Call{ID: summary.ID, Subject: summary.Subject, From: summary.From, To: summary.To, Opened: fmtMS(summary.OpenedMS)},
 			floor: summary.Floor, status: summary.Status, closed: summary.Status == "resolved",
 			lastAt: fmtMS(summary.LastTimeMS),
 		}
-		if tr := snapshot.Transcript; tr != nil && tr.ID == summary.ID {
+		if tr := r.Transcript; tr != nil && tr.ID == summary.ID {
 			sc.entries = relayBoardEntries(tr)
 		}
 		st.calls = append(st.calls, sc)

@@ -67,7 +67,14 @@ func ObserveSwitchboard(ctx context.Context, dir, selected string, previous *Cal
 	if _, err = c.Sync(ctx, sess); err != nil {
 		return next, err
 	}
-	next.Status = c.Status()
+	return c.ObserveCheckpoint(ctx, sess, selected, previous, views)
+}
+
+// ObserveCheckpoint reads a previously synchronized client through its open session.
+func (c *Client) ObserveCheckpoint(ctx context.Context, sess *ldrrelay.SessionClient, selected string, previous *CallObservation, views ObservationViews) (CallObservation, error) {
+	desc, _, _, _ := c.Descriptor()
+	next := CallObservation{Status: c.Status(), Origin: desc.RelayOrigin, Stage: "Reading verified calls"}
+	var err error
 	reuse := previous != nil && !previous.VerifiedAt.IsZero() && previous.Status.LineID == next.Status.LineID &&
 		previous.Status.CredID == next.Status.CredID && previous.Status.CheckpointHd == next.Status.CheckpointHd &&
 		slices.Equal(previous.Status.HasEpochKeys, next.Status.HasEpochKeys)

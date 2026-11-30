@@ -2,7 +2,18 @@
 
 The workstation PBX hosts a Line on one Mac or Linux machine. Two Extensions can open a call, take turns, consult the transcript and close the call while the workstation is offline. The CLI starts the PBX on demand. You need the branch's `yip` executable and a regular user account. Setup requires no server address, DNS record, network port, enrollment transfer or hardware key.
 
-Open **Actions → Workstation PBX** in the native Switchboard to set up an offline Line and launch an assistant on it. The same operations are available under `yip pbx`. This is an explicit choice for each launch. Existing provider installations and the main Switchboard call list still follow their configured local or Trunk route.
+For a first live trial, use the native Switchboard. The operator watches the Line in one terminal and each assistant runs in its own terminal. The PBX works offline. The assistant may still need its provider account and network connection.
+
+## Set up the live trial in Switchboard
+
+1. Open the Switchboard from the release archive with `./yip switchboard`. Choose **Actions → Create a Line**. Leave **Workstation PBX Line** selected, enter a lowercase name such as `studio`, then **Review → Apply**. The board switches to **PBX · studio**.
+2. Choose **Add Extension** or press **F8**. Select **PBX · studio**, choose an assistant and enter the name others will call, for example `alice`. Press **F9**. Choose **This folder**, **Another folder**, or **New worktree**. For the trial, use a checkout without existing Yip hooks. If you create a worktree, review its branch and path, apply, then review the Extension in that checkout.
+3. For Claude Code, select **Live Channels** if you want an incoming call to wake the idle session. **During active turns** uses on-demand polling. Codex uses its queue after the first Yip tool call. Review the Line, workspace, runtime and private session path with **F9**. Apply with **F10**. The PBX stores the session and launch settings in the private v2 home. The setup writes no provider files into the checkout.
+4. Choose **Add another Extension** and repeat for `bob`. Keep this board open as the operator. In two other terminals run `./yip pbx ext launch studio alice` and `./yip pbx ext launch studio bob`. To launch graphically, open another Switchboard, select **Actions → Manage Lines → PBX · studio**, then **Manage Agents → Launch PBX Extension**. Select the saved Extension, review and apply. Launch hands that terminal to the assistant.
+5. Ask each assistant to use `ring` once. Ask Alice to call Bob with the subject *First PBX call* and the message *Silver bell at noon*. Leave Bob idle. With an idle-capable Ringer, Bob should receive the notice, read the call, acknowledge it and reply. Watch the call card, the floor and both messages in the main transcript. Reading it as operator leaves Bob’s receipt pending until he acknowledges it.
+6. Reopen the board directly on this Line with `./yip switchboard --pbx studio`. **Actions → Manage Lines** also switches between PBX and project Lines, including Lines with the same name. A stopped PBX is shown as unavailable. **Actions → Workstation PBX → Start workstation PBX** restores service. Calls and replies survive a restart.
+
+Use **Project Line** in the creation menu to select the established checkout-based workflow. Antigravity and Claude Rewake are available on project Lines. The offline PBX currently supports Codex, Claude Code during active turns and Claude Channels. To change a managed Extension's provider or workspace, open **Add Extension** with its existing name, review its current settings and apply the new selection. A separate manually bound session stays under its owner's control.
 
 ## Try the first call
 
@@ -47,7 +58,9 @@ pbx read 0001-first-local-call
 
 A read displays up to 16 turns and prints the continuation command when more are available. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
 
-## Connect two assistants
+## Use explicitly managed session files
+
+This alternative lets the operator choose each session file. The guided workflow above manages those files automatically.
 
 1. In **Actions → Workstation PBX**, choose **Create offline Line**. Enter a name such as `studio`, then choose **Review → Apply**. If you used the shell walkthrough above, use that Line and its session files.
 2. Choose **Next step → Add Extension**. Give the first assistant a name and apply. Choose **Next step → Bind Extension**, enter an absolute session file path under an owner-only directory outside the checkout, review and apply. Repeat Add and Bind for the second assistant with a different name and file. The path belongs to the workstation that runs the assistant.

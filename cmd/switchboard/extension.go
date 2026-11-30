@@ -20,10 +20,36 @@ const (
 	extDoctor = int(C.EXT_DOCTOR)
 )
 
+const pbxLabel = "PBX · "
+
 var extensionName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 func agentArguments(v []string) ([]string, string, error) {
 	line, agent := strings.TrimSpace(v[C.EXT_LINE]), strings.TrimSpace(v[C.EXT_NAME])
+	if name, ok := strings.CutPrefix(line, pbxLabel); ok {
+		if !extensionName.MatchString(name) || !extensionName.MatchString(agent) || name != strings.ToLower(name) || agent != strings.ToLower(agent) {
+			return nil, "", fmt.Errorf("enter a lowercase PBX Line and Extension name")
+		}
+		provider := v[C.EXT_ASSISTANT]
+		switch provider {
+		case "claude":
+			if v[C.EXT_WAKEUP] == "Live Channels" {
+				provider = "claude-channels"
+			}
+		case "codex":
+		default:
+			return nil, "", fmt.Errorf("choose a PBX Ringer")
+		}
+		switch v[C.EXT_WORKSPACE] {
+		case "This folder", "Another folder", "New worktree":
+		default:
+			return nil, "", fmt.Errorf("choose an existing workspace or new worktree")
+		}
+		if v[C.EXT_WORKSPACE] != "This folder" && strings.TrimSpace(v[C.EXT_FOLDER]) == "" {
+			return nil, "", fmt.Errorf("enter the workspace path")
+		}
+		return []string{"pbx", "ext", "setup", name, agent, "--provider", provider}, "", nil
+	}
 	if !extensionName.MatchString(line) || !extensionName.MatchString(agent) {
 		return nil, "", fmt.Errorf("enter a line and an extension name using letters, digits, hyphens or underscores")
 	}
@@ -160,6 +186,25 @@ func runExtension(ctx context.Context, yip, dir string, args, values []string, t
 	}
 	if st, err := os.Stat(target); err != nil || !st.IsDir() {
 		return "", "", fmt.Errorf("choose an existing folder: %s", target)
+	}
+	if args[0] == "pbx" {
+		args = append(args, "--workspace", target)
+		switch task {
+		case extReview:
+			msg, err := runAction(ctx, yip, dir, append(args, "--preview"), "")
+			if err != nil {
+				return msg, "", err
+			}
+			return parseReviewedPlan(msg, "")
+		case extApply:
+			if reviewed == "" {
+				return "", "", fmt.Errorf("review the Extension first")
+			}
+			msg, err := runAction(ctx, yip, dir, append(args, "--expect", reviewed), "")
+			return msg, "", err
+		default:
+			return "", "", fmt.Errorf("unknown PBX Extension action")
+		}
 	}
 	switch task {
 	case extReview:

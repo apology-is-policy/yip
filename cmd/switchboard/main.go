@@ -175,14 +175,22 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			args, body, err := a.arguments(values)
 			if err != nil {
 				actionStatus(err.Error(), false, true)
+			} else if a.command == "@launch-pbx" && os.Getenv("YIP_SWITCHBOARD_PBX") != "" {
+				return []string{"pbx", "ext", "launch", os.Getenv("YIP_SWITCHBOARD_PBX"), values[0]}
+			} else if a.command == "@launch-pbx" {
+				actionStatus("Select a workstation PBX Line first.", false, true)
+			} else if a.command == "@agent" && extTask == int(C.EXT_LAUNCH) && args[0] == "pbx" {
+				return []string{"pbx", "ext", "launch", args[3], args[4]}
 			} else if strings.HasPrefix(a.command, "pbx launch ") {
 				return args
 			} else if a.command == "@wizard-serve" {
 				return append([]string{"ldr", "wizard", "serve"}, args[1:]...)
 			} else if a.command == "@serve" {
 				return append([]string{"relay", "serve"}, args[1:]...)
-			} else if a.command == "@line" && os.Getenv("YIP_ROOT") != "" {
+			} else if a.command == "@line" && os.Getenv("YIP_ROOT") != "" && !strings.HasPrefix(values[0], pbxLabel) && os.Getenv("YIP_SWITCHBOARD_PBX") == "" {
 				actionStatus("YIP_ROOT fixes this session to one directory.", false, true)
+			} else if os.Getenv("YIP_SWITCHBOARD_PBX") != "" && !availableOnPBX(a) {
+				actionStatus("This action uses a project Line. Select it in Manage Lines first.", false, true)
 			} else {
 				if stopObserver != nil {
 					stopObserver()
@@ -204,7 +212,17 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 						return
 					}
 					if a.command == "@line" {
-						err := os.Setenv("YIP_LINE", values[0])
+						var err error
+						if name, ok := strings.CutPrefix(values[0], pbxLabel); ok {
+							if _, err = runAction(actCtx, yip, dir, []string{"pbx", "line", "info", name}, ""); err == nil {
+								err = os.Setenv("YIP_SWITCHBOARD_PBX", name)
+							}
+						} else {
+							err = os.Setenv("YIP_LINE", values[0])
+							if err == nil {
+								err = os.Unsetenv("YIP_SWITCHBOARD_PBX")
+							}
+						}
 						finished <- completion{message: "Selected line " + values[0], err: err}
 						return
 					}
@@ -234,7 +252,16 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					}
 					if err == nil && a.command == "switchboard --create-line" {
 						err = os.Setenv("YIP_LINE", strings.TrimSpace(values[0]))
+						if err == nil {
+							err = os.Unsetenv("YIP_SWITCHBOARD_PBX")
+						}
 						msg = "Created line " + values[0] + ". Add its first agent."
+					}
+					if err == nil && a.command == "pbx line create" {
+						err = os.Setenv("YIP_SWITCHBOARD_PBX", args[3])
+					}
+					if err == nil && a.command == "@agent" && args[0] == "pbx" && extTask == extApply && values[C.EXT_WORKSPACE] != "New worktree" {
+						err = os.Setenv("YIP_SWITCHBOARD_PBX", args[3])
 					}
 					if msg == "" && err == nil {
 						msg = a.label + " completed"
@@ -275,7 +302,12 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				r.message = strings.TrimSpace(r.message + "\n" + r.err.Error())
 			}
 			actionStatus(r.message, false, r.err != nil || r.canceled)
-			current = boardSnapshot{Line: os.Getenv("YIP_LINE"), Error: "Refreshing line…"}
+			projectLine := os.Getenv("YIP_LINE")
+			current = boardSnapshot{Line: projectLine, Lines: []string{projectLine}, Error: "Refreshing line…"}
+			if name := os.Getenv("YIP_SWITCHBOARD_PBX"); name != "" {
+				current.Line = pbxLabel + name
+				current.PBXLines = []string{current.Line}
+			}
 			selected.Store(applySnapshot(current, ""))
 			startObserver()
 		case <-ticker.C:
@@ -354,6 +386,18 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 	}
 }
 
+// Project-scoped commands must never fall through to an underlying local Line
+// while an operator is viewing its namesake on the workstation PBX.
+func availableOnPBX(a boardAction) bool {
+	switch a.command {
+	case "@line", "@agent", "switchboard --create-line", "@wizard-serve", "@serve", "@monitor":
+		return true
+	}
+	if a.command == "ldr attach" || a.command == "ldr detach" {
+		return false
+	}
+	return strings.HasPrefix(a.command, "pbx ") || strings.HasPrefix(a.command, "ldr ")
+}
 func start() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

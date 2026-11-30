@@ -23,12 +23,12 @@ type callSnapshot struct {
 }
 
 type boardSnapshot struct {
-	Lines, RelayLines, RelayLabels, Extensions       []string
-	Line, ClientDir, Error, TranscriptID, Transcript string
-	Calls                                            []callSnapshot
-	Overview, Topology, Health, Broadcasts, Roadmaps []string
-	HealthInks, BroadcastInks, RoadmapInks           string
-	TranscriptInks, OverviewInks, TopologyInks       string
+	Lines, PBXLines, RelayLines, RelayLabels, Extensions, LaunchableExtensions []string
+	Line, ClientDir, Error, TranscriptID, Transcript                           string
+	Calls                                                                      []callSnapshot
+	Overview, Topology, Health, Broadcasts, Roadmaps                           []string
+	HealthInks, BroadcastInks, RoadmapInks                                     string
+	TranscriptInks, OverviewInks, TopologyInks                                 string
 }
 
 func snapshots(ctx context.Context, yip, dir string, selected *atomic.Value, views *atomic.Uint32) <-chan boardSnapshot {
@@ -144,7 +144,7 @@ func applySnapshot(next boardSnapshot, selected string) string {
 		}
 	}()
 
-	C.board_lines(copyString(strings.Join(next.Lines, "\n")), copyString(strings.Join(next.RelayLines, "\n")), copyString(next.ClientDir), copyString(terminalCells(strings.Join(next.RelayLabels, "\n"))), copyString(strings.Join(next.Extensions, "\n")))
+	C.board_lines(copyString(strings.Join(next.Lines, "\n")), copyString(strings.Join(next.RelayLines, "\n")), copyString(next.ClientDir), copyString(terminalCells(strings.Join(next.RelayLabels, "\n"))), copyString(strings.Join(next.Extensions, "\n")), copyString(strings.Join(next.PBXLines, "\n")), copyString(strings.Join(next.LaunchableExtensions, "\n")))
 	C.board_snapshot(copyString(terminalCells(next.Line)), copyString(terminalCells(next.Error)),
 		copyString(next.TranscriptID), copyString(terminalCells(next.Transcript)),
 		copyString(terminalCells(strings.Join(next.Overview, "\n"))),

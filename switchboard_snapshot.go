@@ -11,24 +11,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
 
 type switchboardSnapshot struct {
-	ClientDir                                  string
-	Lines, RelayLines, RelayLabels, Extensions []string
-	Line                                       string
-	Error                                      string
-	TranscriptID                               string
-	Transcript                                 string
-	Calls                                      []switchboardCall
-	Overview                                   []string
-	Topology                                   []string
-	Health, Broadcasts, Roadmaps               []string
-	HealthInks, BroadcastInks, RoadmapInks     string
-	TranscriptInks, OverviewInks, TopologyInks string
+	ClientDir                                                                  string
+	Lines, PBXLines, RelayLines, RelayLabels, Extensions, LaunchableExtensions []string
+	Line                                                                       string
+	Error                                                                      string
+	TranscriptID                                                               string
+	Transcript                                                                 string
+	Calls                                                                      []switchboardCall
+	Overview                                                                   []string
+	Topology                                                                   []string
+	Health, Broadcasts, Roadmaps                                               []string
+	HealthInks, BroadcastInks, RoadmapInks                                     string
+	TranscriptInks, OverviewInks, TopologyInks                                 string
 }
 
 type switchboardCall struct {
@@ -36,8 +35,12 @@ type switchboardCall struct {
 }
 
 func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer) error {
-	if err := EnsureRoot(); err != nil {
-		return err
+	pbxName := os.Getenv("YIP_SWITCHBOARD_PBX")
+	var pbxReader pbxBoardReader
+	if pbxName == "" {
+		if err := EnsureRoot(); err != nil {
+			return err
+		}
 	}
 	loader := &sbLoader{}
 	state := sbState{}
@@ -65,6 +68,14 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			return err
 		}
 		selected := req.Selected
+		if pbxName != "" {
+			snap := pbxReader.read(ctx, pbxName, selected)
+			boardLineChoices(&snap)
+			if err := responses.Encode(snap); err != nil {
+				return err
+			}
+			continue
+		}
 		att, remote, err := loadLDRAttachment()
 		if att.ClientDir != lastDir {
 			state = sbState{}
@@ -89,16 +100,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		}
 		snap.ClientDir = att.ClientDir
 		snap.Extensions = LineNames()
-		snap.Lines = []string{activeLine}
-		if os.Getenv("YIP_ROOT") == "" {
-			entries, _ := os.ReadDir(filepath.Join(yipHome(), "lines"))
-			for _, entry := range entries {
-				if entry.IsDir() && entry.Name() != activeLine {
-					snap.Lines = append(snap.Lines, entry.Name())
-				}
-			}
-			slices.Sort(snap.Lines)
-		}
+		boardLineChoices(&snap)
 
 		if req.Health {
 			for _, id := range snap.Lines {
@@ -160,63 +162,8 @@ func makeSwitchboardSnapshot(state sbState, selected string, views ldrclient.Obs
 	if state.relay != nil {
 		route = "Long-distance call"
 	}
-	for i, call := range state.calls {
-		participants := call.call.From + " ⇄ " + call.call.To
-		kind := route
-		floor := call.floor
-		if call.closed || call.status == "resolved" || call.status == "archived" {
-			floor = ""
-		}
-		if call.broadcast != nil {
-			participants = fmt.Sprintf("%s → %d recipients", call.broadcast.By, len(call.broadcast.Recipients))
-			kind = "Broadcast · " + call.broadcast.Kind
-		}
-		snapshot.Calls = append(snapshot.Calls, switchboardCall{
-			ID: call.call.ID, Subject: terminalText(call.call.Subject), Status: call.status, Floor: floor, Participants: participants, Route: kind, Progress: call.progress(),
-		})
-		if call.call.ID == selected {
-			view.sel = i
-		}
-	}
 	p := switchboardPalette()
-	if call := view.selectedConversation(); call != nil {
-		var transcript, inks strings.Builder
-		if call.broadcast != nil {
-			rows, tones := snapshotLines(broadcastTranscript(call, 160, p), p)
-			transcript.WriteString(strings.Join(rows, "\n"))
-			inks.WriteString(tones)
-		} else {
-			for i, entry := range call.entries {
-				if i > 0 {
-					transcript.WriteString("\n\n")
-					inks.WriteByte('d')
-				}
-				header := terminalText(entry.from + " · " + entry.kind)
-				if entry.n > 0 {
-					header += fmt.Sprintf(" #%d", entry.n)
-				}
-				if stamp := strings.TrimSpace(shortTime(entry.at)); stamp != "" {
-					header += " · " + stamp
-				}
-				ink := byte('b')
-				switch {
-				case entry.kind == "BARGE":
-					ink = 'r'
-				case entry.kind == "HUMAN" || entry.kind == "STATE":
-					ink = 'y'
-				case entry.kind == "TURN" && entry.from == call.call.To:
-					ink = 'g'
-				}
-				body := terminalText(entry.body)
-				transcript.WriteString(header + "\n" + body)
-				inks.WriteByte(ink)
-				inks.WriteString(strings.Repeat(" ", strings.Count(body, "\n")+1))
-			}
-		}
-		snapshot.TranscriptInks = inks.String()
-		snapshot.TranscriptID = call.call.ID
-		snapshot.Transcript = strings.TrimRight(transcript.String(), "\n")
-	}
+	fillBoardConversations(&snapshot, view, selected, route, p)
 	snapshot.Overview, snapshot.OverviewInks = snapshotLines(view.dashboard(33, p), p)
 	if state.relay == nil {
 		snapshot.Topology, snapshot.TopologyInks = localBoardTopology(state, nil)
@@ -302,6 +249,65 @@ func makeSwitchboardSnapshot(state sbState, selected string, views ldrclient.Obs
 	}
 
 	return snapshot
+}
+
+func fillBoardConversations(snapshot *switchboardSnapshot, view *view, selected, route string, p palette) {
+	for i, call := range view.st.calls {
+		participants := call.call.From + " ⇄ " + call.call.To
+		kind := route
+		floor := call.floor
+		if call.closed || call.status == "resolved" || call.status == "archived" {
+			floor = ""
+		}
+		if call.broadcast != nil {
+			participants = fmt.Sprintf("%s → %d recipients", call.broadcast.By, len(call.broadcast.Recipients))
+			kind = "Broadcast · " + call.broadcast.Kind
+		}
+		snapshot.Calls = append(snapshot.Calls, switchboardCall{
+			ID: call.call.ID, Subject: terminalText(call.call.Subject), Status: call.status, Floor: floor, Participants: participants, Route: kind, Progress: call.progress(),
+		})
+		if call.call.ID == selected {
+			view.sel = i
+		}
+	}
+	if call := view.selectedConversation(); call != nil {
+		var transcript, inks strings.Builder
+		if call.broadcast != nil {
+			rows, tones := snapshotLines(broadcastTranscript(call, 160, p), p)
+			transcript.WriteString(strings.Join(rows, "\n"))
+			inks.WriteString(tones)
+		} else {
+			for i, entry := range call.entries {
+				if i > 0 {
+					transcript.WriteString("\n\n")
+					inks.WriteByte('d')
+				}
+				header := terminalText(entry.from + " · " + entry.kind)
+				if entry.n > 0 {
+					header += fmt.Sprintf(" #%d", entry.n)
+				}
+				if stamp := strings.TrimSpace(shortTime(entry.at)); stamp != "" {
+					header += " · " + stamp
+				}
+				ink := byte('b')
+				switch {
+				case entry.kind == "BARGE":
+					ink = 'r'
+				case entry.kind == "HUMAN" || entry.kind == "STATE":
+					ink = 'y'
+				case entry.kind == "TURN" && entry.from == call.call.To:
+					ink = 'g'
+				}
+				body := terminalText(entry.body)
+				transcript.WriteString(header + "\n" + body)
+				inks.WriteByte(ink)
+				inks.WriteString(strings.Repeat(" ", strings.Count(body, "\n")+1))
+			}
+		}
+		snapshot.TranscriptInks = inks.String()
+		snapshot.TranscriptID = call.call.ID
+		snapshot.Transcript = strings.TrimRight(transcript.String(), "\n")
+	}
 }
 
 // Preserve the status renderer’s semantic accents while sending only plain text over the stream.
