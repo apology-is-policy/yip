@@ -11,6 +11,8 @@ Use this manual to put a project line into service, admit colleagues, keep the r
 | Inspect the relay, change membership, or respond to loss | [Operate the relay](#operate-the-relay), [Keys and departures](#keys-and-departures), [Backup and recovery](#backup-and-recovery) |
 | Diagnose a failed step | [Fault isolation](#fault-isolation) |
 
+For a Pi with two workstations or a foreground RHEL installation entirely under your login account, follow the [two-configuration trial guide](RELAY-TRIAL.md).
+
 ## Guided setup in Switchboard
 
 Open **Actions → Set up a relay**. Use the same version of Yip on the host, the operator workstation and each joining workstation. For each private folder, enter a new path on persistent local storage. Yip creates it with mode `0700`. The relay service account owns the host folder. Your personal operator account owns the setup folder. Only files explicitly named for transfer belong in the exchange channel.
