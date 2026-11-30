@@ -154,7 +154,7 @@ func pbxRingerConfig(out io.Writer, home, path, mode string) error {
 	}
 	if mode == serveCodex {
 		bin, args, root := cfg.tomlValues()
-		_, err = fmt.Fprintf(out, "[mcp_servers.yip]\ncommand = %s\nargs = %s\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = %s\n", bin, args, root)
+		_, err = fmt.Fprintf(out, "[mcp_servers.yip]\ncommand = %s\nargs = %s\n%s\n[mcp_servers.yip.env]\nYIP_V2_HOME = %s\n", bin, args, codexYipApproval, root)
 	} else {
 		var data []byte
 		data, err = cfg.claudeJSON()
@@ -212,13 +212,13 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	argv := []string{bin}
 	if mode == serveCodex {
 		cmd, mcpArgs, root := cfg.tomlValues()
-		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
+		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", `mcp_servers.yip.default_tools_approval_mode="approve"`, "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
 	} else {
 		data, err := cfg.claudeJSON()
 		if err != nil {
 			return err
 		}
-		argv = append(argv, "--mcp-config", string(data))
+		argv = append(argv, "--mcp-config", string(data), "--allowedTools", strings.Join(pbxClaudeToolRules(mode == serveChannels), ","))
 		if mode == serveChannels {
 			argv = append(argv, "--dangerously-load-development-channels", "server:yip")
 		}

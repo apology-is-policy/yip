@@ -61,11 +61,21 @@ func TestPBXCheckoutPlans(t *testing.T) {
 	if _, err := plan("codex", "writer"); err == nil {
 		t.Fatal("second Codex took over checkout")
 	}
+	installed := readWorkspaceText(t, filepath.Join(dir, ".codex", "config.toml"))
+	if strings.Count(installed, codexYipApproval) != 1 {
+		t.Fatal(installed)
+	}
+	touch(".codex/config.toml", strings.Replace(installed, codexYipApproval, "", 1))
+	upgrade := mustPlan("codex", "review")
+	apply(upgrade)
+	if next := mustPlan("codex", "review"); next.tag() != upgrade.tag() {
+		t.Fatal("unstable Codex permission upgrade")
+	}
 	touch("CLAUDE.md", "Claude instructions\n")
 	touch(".mcp.json", `{"mcpServers":{"tools":{"command":"other"}},"unrelated":10000000000000000001}`)
 	claude := mustPlan("claude-channels", "writer")
 	apply(claude)
-	if len(claude.files) != 3 || !strings.Contains(readWorkspaceText(t, filepath.Join(dir, "CLAUDE.local.md")), "@AGENTS.md") ||
+	if len(claude.files) != 4 || !strings.Contains(readWorkspaceText(t, filepath.Join(dir, "CLAUDE.local.md")), "@AGENTS.md") ||
 		!strings.Contains(readWorkspaceText(t, filepath.Join(dir, ".mcp.json")), "10000000000000000001") {
 		t.Fatal("Claude instructions or unrelated settings were lost")
 	}
@@ -91,5 +101,26 @@ func TestPBXCheckoutPlans(t *testing.T) {
 	touch("AGENTS.md", pbxInstructions+"\n")
 	if got := mustPlan("claude-channels", "writer"); !slices.ContainsFunc(got.files, func(p workspacePatch) bool { return filepath.Base(p.Path) == "AGENTS.md" && p.Before == p.After }) {
 		t.Fatal("duplicated existing instructions")
+	}
+}
+
+func TestPBXClaudePermissionMerge(t *testing.T) {
+	original := `{"permissions":{"ask":["mcp__yip__call"],"deny":["mcp__yip__say"],"allow":["Read"]},"enabledMcpjsonServers":["other"],"other":9007199254740993}`
+	got, err := pbxClaudePermissions(original, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"mcp__yip__call", "mcp__yip__say", "Read", "other", "9007199254740993", "mcp__yip__channel_ack", `"yip"`} {
+		if !strings.Contains(got, field) {
+			t.Fatalf("missing %s in %s", field, got)
+		}
+	}
+	if again, err := pbxClaudePermissions(got, true); err != nil || again != got {
+		t.Fatalf("second merge: %s %v", again, err)
+	}
+	for _, malformed := range []string{`{"permissions":{"allow":{}}}`, `{"enabledMcpjsonServers":null}`, `{"disabledMcpjsonServers":["yip"]}`, `{"permissions":null}`} {
+		if _, err := pbxClaudePermissions(malformed, false); err == nil {
+			t.Fatalf("accepted %s", malformed)
+		}
 	}
 }
