@@ -9,6 +9,24 @@ import (
 	"testing"
 )
 
+func TestPBXExtensionNames(t *testing.T) {
+	for _, tc := range []struct{ line, name, message string }{
+		{"PBX · test-line", "desk-2", ""},
+		{"PBX · test-line", "Alice", "Enter \"alice\""},
+		{"PBX · test-line", "", "Name others will call"},
+		{"PBX · test-line", "_desk", "Start with a lowercase letter or digit"},
+		{"PBX · test-line", "desk 2", "Extension name"},
+		{"PBX · test-line", strings.Repeat("a", 129), "1–128"},
+		{"PBX · Broken", "desk-2", "Line menu"},
+		{"project", "Alice", ""},
+	} {
+		err := validateExtensionIdentity(tc.line, tc.name)
+		if tc.message == "" && err != nil || tc.message != "" && (err == nil || !strings.Contains(err.Error(), tc.message)) {
+			t.Errorf("Line %q, Extension %q: %v", tc.line, tc.name, err)
+		}
+	}
+}
+
 func TestNewWorktreeReviewIsSeparateFromProviderInstallation(t *testing.T) {
 	repo := t.TempDir()
 	git := func(args ...string) {

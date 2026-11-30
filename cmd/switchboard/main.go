@@ -172,9 +172,19 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			extTask := int(C.board_extension_task())
 			priorReview := reviewedPlans[index]
 			delete(reviewedPlans, index)
-			args, body, err := a.arguments(values)
+			identityStep := a.command == "@agent" && extTask == int(C.EXT_NEXT)
+			var args []string
+			var body string
+			var err error
+			if identityStep {
+				err = validateExtensionIdentity(strings.TrimSpace(values[C.EXT_LINE]), strings.TrimSpace(values[C.EXT_NAME]))
+			} else {
+				args, body, err = a.arguments(values)
+			}
 			if err != nil {
 				actionStatus(err.Error(), false, true)
+			} else if identityStep {
+				actionStatus("", false, false)
 			} else if a.command == "@launch-pbx" && os.Getenv("YIP_SWITCHBOARD_PBX") != "" {
 				return []string{"pbx", "ext", "launch", os.Getenv("YIP_SWITCHBOARD_PBX"), values[0]}
 			} else if a.command == "@launch-pbx" {
