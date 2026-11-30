@@ -136,6 +136,7 @@ func (e *RelayEngine) PublishRegister(lineID []byte, sessPrincipal ldrcrypto.Pri
 		payload:      bytes.Clone(payload),
 		acceptedAtMS: uint64(nowMS),
 	}
+	rt.advanceRegisterLocked()
 	return RegisterPutReply{Class: "ok", AcceptedAtMS: uint64(nowMS)}
 }
 

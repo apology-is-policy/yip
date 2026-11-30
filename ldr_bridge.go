@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -847,8 +848,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 		callArg := argStr(a, "call")
 
 		// Dial one TLS 1.3 session without holding the exclusive client-directory
-		// lock across poll sleeps so co-resident peers, hooks, and delivery
-		// listeners sharing att.ClientDir can acquire it freely between polls.
+		// lock during a wait. Co-resident peers use a separate connection to send.
 		dialSess := func() (*ldrrelay.SessionClient, error) {
 			cl, err := ldrclient.OpenClientWait(waitCtx, att.ClientDir)
 			if err != nil {
@@ -870,6 +870,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 			}
 		}()
 
+		var verifiedSeq uint64
 		syncAndInspect := func(targetCID string) (cid, status, floor, peer string, turnCount int, err error) {
 			cl, err := ldrclient.OpenClientWait(waitCtx, att.ClientDir)
 			if err != nil {
@@ -893,6 +894,7 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 					return "", "", "", "", 0, serr
 				}
 			}
+			verifiedSeq = cl.Status().CheckpointSeq
 			if targetCID == "" {
 				cid, err = cl.ResolveCallID(actor, callArg)
 				if err != nil {
@@ -923,11 +925,42 @@ func ldrToolCall(me, name string, a map[string]any) (string, bool, error) {
 			return fmt.Sprintf("nothing to wait for -- the floor is already yours on %s (turn %d). Read it.", cid, start), true, nil
 		}
 		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			select {
-			case <-waitCtx.Done():
-				return "", true, waitCtx.Err()
-			case <-time.After(250 * time.Millisecond):
+		var registers ldrrelay.RegisterCursor
+		retriedWait := false
+		for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
+			delay := 250 * time.Millisecond // Compatibility with relays predating WaitLine.
+			if sess.SupportsLineWait() {
+				delay = 0
+				hint, waitErr := sess.WaitLine(waitCtx, verifiedSeq, registers, min(remaining, ldrrelay.MaxLineWait))
+				switch {
+				case waitErr == nil:
+					retriedWait = false
+					registers = hint.Registers
+					if hint.Status == "idle" && time.Until(deadline) >= time.Millisecond {
+						continue
+					}
+				case errors.Is(waitErr, ldrrelay.ErrLineWaitBusy):
+					delay = time.Second
+				default:
+					// Reauthenticate once after connection loss, then sync from disk.
+					var transportErr net.Error
+					if retriedWait || !(errors.As(waitErr, &transportErr) || errors.Is(waitErr, ldrrelay.ErrLineWaitSession) || errors.Is(waitErr, io.ErrUnexpectedEOF)) {
+						return "", true, waitErr
+					}
+					retriedWait = true
+					sess.Close()
+					sess, err = dialSess()
+					if err != nil {
+						return "", true, err
+					}
+				}
+			}
+			if delay > 0 {
+				select {
+				case <-waitCtx.Done():
+					return "", true, waitCtx.Err()
+				case <-time.After(min(delay, time.Until(deadline))):
+				}
 			}
 			_, curStatus, curFloor, _, curTurns, err := syncAndInspect(cid)
 			if err != nil {

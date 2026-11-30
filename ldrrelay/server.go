@@ -89,6 +89,7 @@ type RelayServer struct {
 	connClosed         map[net.Conn]chan struct{}
 	authSlots          chan struct{}
 	pairWaitSlots      chan struct{}
+	lineWaits          waitAdmission
 	pairMaxSlotWaiters int
 	perLine            int
 	overload           atomic.Uint64
@@ -287,6 +288,8 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 	bodyLimit := int64(maxHTTPBodyBytes)
 	if strings.HasPrefix(endpoint, "pair/") {
 		bodyLimit = maxPairHTTPBodyBytes
+	} else if endpoint == "wait" {
+		bodyLimit = 512
 	}
 	body, err := readBoundedBody(w, r, bodyLimit)
 	if err != nil {
@@ -306,6 +309,8 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 		s.handleQuery(w, lineID, cb, body, reqDigest)
 	case "anchor":
 		s.handleAnchor(w, lineID, cb, body, reqDigest)
+	case "wait":
+		s.handleLineWait(w, r, lineID, cb, body, reqDigest)
 	case "log":
 		s.handleLog(w, lineID, cb, body, reqDigest)
 	case "sidecar":
@@ -545,6 +550,7 @@ func (s *RelayServer) handleAuth(w http.ResponseWriter, lineID []byte, cb [32]by
 	}
 	s.mu.Unlock()
 
+	w.Header().Set(waitCapabilityHeader, "1")
 	writeCBOR(w, http.StatusOK, ldrcrypto.Map{
 		{Key: "class", Value: "authenticated"},
 		{Key: "generation", Value: curGen},
@@ -987,14 +993,15 @@ type SessionClient struct {
 	principal  ldrcrypto.Principal
 	signer     ldrcrypto.Signer
 
-	httpClient *http.Client
-	transport  *http.Transport
-	closeConn  func()
-	cb         [32]byte
-	sessionID  []byte
-	gen        uint64
-	nextReqID  uint64
-	mu         sync.Mutex
+	httpClient  *http.Client
+	transport   *http.Transport
+	closeConn   func()
+	cb          [32]byte
+	sessionID   []byte
+	gen         uint64
+	nextReqID   uint64
+	canWaitLine bool
+	mu          sync.Mutex
 }
 
 func formatHostForURL(host string) string {
@@ -1393,6 +1400,9 @@ func (c *SessionClient) postRawCBOR(ctx context.Context, endpoint string, raw []
 	if err != nil {
 		return nil, err
 	}
+	if endpoint == "session/auth" && resp.StatusCode == http.StatusOK {
+		c.canWaitLine = resp.Header.Get(waitCapabilityHeader) == "1"
+	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes+1))
 	if err != nil {
@@ -1400,6 +1410,9 @@ func (c *SessionClient) postRawCBOR(ctx context.Context, endpoint string, raw []
 	}
 	if len(respBytes) > maxHTTPBodyBytes {
 		return nil, errors.New("ldrrelay: response exceeds transport bound")
+	}
+	if endpoint == "wait" && resp.StatusCode == http.StatusUnauthorized {
+		return nil, ErrLineWaitSession
 	}
 	dec, err := ldrcrypto.UnmarshalCBOR(respBytes, ldrcrypto.Limits{MaxBytes: maxHTTPBodyBytes, MaxDepth: 16, MaxItems: 16384})
 	if err != nil {
