@@ -21,6 +21,7 @@ func TestPBXDaemonProcess(t *testing.T) {
 	if os.Getenv("YIP_TEST_PBX_DAEMON") != "1" {
 		t.Skip("subprocess fixture")
 	}
+	serverVersion = "compatible-test-daemon"
 	if err := pbxServe(context.Background(), os.Getenv("YIP_V2_HOME")); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +84,13 @@ func TestPBXOfflineCallsAndProcessRecovery(t *testing.T) {
 		t.Fatal(got)
 	}
 	start()
+	if _, err := pbxStart(ctx, home, "unsupported-test-feature"); err == nil || !strings.Contains(err.Error(), "unsupported-test-feature") {
+		t.Fatalf("missing capability: %v", err)
+	}
+	health, err := pbxStart(ctx, home, "extension-setup")
+	if err != nil || health.PID != proc.Process.Pid || health.Build == serverVersion {
+		t.Fatalf("expected the running compatible daemon: %+v, %v", health, err)
+	}
 	const name = "studio"
 	dir := filepath.Join(home, "lines", name)
 	run("", "line", "create", name)

@@ -67,7 +67,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	if op == "mcp-config" {
 		return pbxRingerConfig(out, home, path, mode)
 	}
-	if _, err = pbxStart(ctx, home); err != nil {
+	if _, err = pbxStart(ctx, home, "extension-calls", "extension-delivery"); err != nil {
 		return err
 	}
 	if _, err = s.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
@@ -191,7 +191,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = pbxStart(ctx, home); err != nil {
+	if _, err = pbxStart(ctx, home, "extension-calls", "extension-delivery"); err != nil {
 		return err
 	}
 	if _, err = session.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
@@ -276,7 +276,7 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		if e != nil {
 			return "", e
 		}
-		if _, e = pbxStart(ctx, home); e != nil {
+		if _, e = pbxStart(ctx, home, "extension-calls", "extension-delivery"); e != nil {
 			return "", e
 		}
 		rep, err = s.pbx.rpc(ctx, r)

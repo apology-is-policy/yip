@@ -419,10 +419,10 @@ bool section(View v, const std::string &group) {
     }
 }
 std::string attached_dir;
-enum class ExtensionPage { Assistant, Workspace, Review, Installed };
+enum class ExtensionPage { Assistant, Workspace, WorktreeReady, Review, Installed };
 ExtensionPage extension_page = ExtensionPage::Assistant;
 int extension_task = 0;
-bool focus_extension_name = false, advance_extension = false;
+bool focus_extension_name = false, advance_extension = false, created_worktree = false;
 int settings_shortcut = 0, trunk_shortcut = 0;
 bool trunk_pending = false;
 std::map<std::string, std::array<char, 160>> trunk_names;
@@ -461,6 +461,7 @@ void choose_action(View v, int index) {
         extension_page = ExtensionPage::Assistant;
         focus_extension_name = true;
         advance_extension = false;
+        created_worktree = false;
         for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; f.touched = false; }
     }
     w.action = index;
@@ -718,11 +719,27 @@ void extension_form(DialogFooter &footer) {
         footer.task("Review (F9)", EXT_REVIEW, AddAgent, shortcut);
         break;
     }
+    case ExtensionPage::WorktreeReady:
+        ImGui::TextColored(fore_green, "Worktree created");
+        ImGui::TextWrapped("Workspace for %s: %s", f[EXT_NAME].value.data(), f[EXT_FOLDER].value.data());
+        footer.add("Edit settings", [&w] {
+            created_worktree = false;
+            extension_page = ExtensionPage::Workspace;
+            w.result.clear();
+        });
+        footer.task("Retry Extension review (F9)", EXT_REVIEW, AddAgent, shortcut);
+        break;
     case ExtensionPage::Review:
-        ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review installation");
+        ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review Extension");
+        if (created_worktree)
+            ImGui::TextColored(fore_green, "Worktree created: %s", f[EXT_FOLDER].value.data());
         divider();
         ImGui::TextWrapped("%s", w.result.c_str());
-        footer.add("Back", [&w] { extension_page = ExtensionPage::Workspace; w.result.clear(); });
+        footer.add(created_worktree ? "Edit settings" : "Back", [&w] {
+            created_worktree = false;
+            extension_page = ExtensionPage::Workspace;
+            w.result.clear();
+        });
         footer.task(new_tree ? "Create worktree (F10)" : "Apply (F10)", EXT_APPLY, AddAgent, shortcut);
         return;
     case ExtensionPage::Installed:
@@ -1305,7 +1322,7 @@ extern "C" void board_extension_shortcut(int key) {
     auto *window = ImGui::FindWindowByName(" Add Extension");
     if (!desk[AddAgent].open || g.NavWindow->RootWindow != window)
         return;
-    advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace)) ||
+    advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace || extension_page == ExtensionPage::WorktreeReady)) ||
                         (key == 10 && extension_page == ExtensionPage::Review);
 }
 extern "C" int board_extension_task() { return extension_task; }
@@ -1344,13 +1361,16 @@ extern "C" void board_result(const char *text, int state) {
             focus_extension_name = state != 0;
         }
         if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
-            extension_page = ExtensionPage::Workspace;
+            extension_page = created_worktree ? ExtensionPage::WorktreeReady : ExtensionPage::Workspace;
             if (state == 0 && extension_task == EXT_REVIEW) extension_page = ExtensionPage::Review;
             if (state == 0 && extension_task == EXT_APPLY) {
                 auto &workspace = actions[w.action].fields[EXT_WORKSPACE].value;
                 if (std::string(workspace.data()) == "New worktree") {
                     std::snprintf(workspace.data(), workspace.size(), "Another folder");
-                    w.result += "\nWorktree ready. Review the installation in this checkout.";
+                    created_worktree = true;
+                    extension_page = ExtensionPage::WorktreeReady;
+                    w.result.clear();
+                    extension_submit(EXT_REVIEW);
                 } else extension_page = ExtensionPage::Installed;
             }
         }

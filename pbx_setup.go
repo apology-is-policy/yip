@@ -127,7 +127,7 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 		return errors.New(pbxHelp)
 	}
 	r.Line, r.Ext = args[0], args[1]
-	if _, err := pbxStart(ctx, home); err != nil {
+	if _, err := pbxStart(ctx, home, "extension-setup"); err != nil {
 		return err
 	}
 	admin, err := pbxAdminKey(home, false)

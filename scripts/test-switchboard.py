@@ -262,8 +262,42 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         assert 'Name others will call' in terminal_rows(output, 160, 44)[name_row]
                         os.write(master, b'\x1b[20~')
                         wait_for(lambda: extension_text('Where will this assistant work?'), 'PBX workspace')
+                        # Set up a linked checkout from the main checkout and keep the selected runtime.
+                        subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+                        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                                        'commit', '--allow-empty', '-qm', 'base'], cwd=root, env=env, check=True)
+                        click_label('Where will this assistant work?', row_offset=1)
+                        click_label('New worktree')
+                        wait_for(lambda: extension_text('New worktree path'), 'new worktree field')
+                        click_label('New worktree path', row_offset=1)
+                        os.write(master, b'desk-wt')
+                        click_label('Wakeup', row_offset=1)
+                        click_label('Live Channels')
                         os.write(master, b'\x1b[20~')
-                        wait_for(lambda: extension_text('Apply (F10)'), 'PBX review')
+                        wait_for(lambda: extension_text('Create worktree (F10)'), 'review worktree creation')
+                        worktree = root/'desk-wt'
+                        assert not worktree.exists()
+                        admin = root/'v2'/'admin.key'
+                        offline = root/'offline-admin'
+                        # The extra Trunk rehearsal also covers a transient post-creation review failure.
+                        if len(sys.argv) > 3:
+                            admin.rename(offline)
+                        try:
+                            os.write(master, b'\x1b[21~')
+                            if offline.exists():
+                                wait_for(lambda: extension_text('Retry Extension review') and extension_text('admin.key'),
+                                         'resume after review failure')
+                                assert (worktree/'.git').is_file()
+                                assert not extension_text('Where will this assistant work?')
+                        finally:
+                            if offline.exists():
+                                offline.rename(admin)
+                        if len(sys.argv) > 3:
+                            os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Apply (F10)') and extension_text('Worktree created:'), 'Extension review in new checkout')
+                        assert extension_text('claude-channels') and extension_text('desk-wt')
+                        assert not extension_text('Where will this assistant work?')
+                        (evidence/'worktree-extension-review.txt').write_text('\n'.join(terminal_rows(output,160,44)))
                         assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
                         os.write(master, b'\x1b[21~')
                         wait_for(lambda: extension_text('Launch assistant'), 'managed Extension ready')
@@ -317,6 +351,7 @@ from pathlib import Path
 cfg=json.loads(sys.argv[2])['mcpServers']['yip']
 session=Path(cfg['args'][cfg['args'].index('--session')+1])
 assert sys.argv[1]=='--mcp-config' and json.loads(session.read_text())['extension']=='desk'
+assert sys.argv[3:]==['--dangerously-load-development-channels','server:yip']
 Path(os.environ['HOME'],'launched').write_text(os.getcwd())
 """)
                         provider.chmod(0o700)
@@ -324,7 +359,7 @@ Path(os.environ['HOME'],'launched').write_text(os.getcwd())
                         wait_for(lambda: extension_text('Apply'), 'saved launch review')
                         click_label('Apply')
                         wait_for(lambda: (root/'launched').exists(), 'provider handoff')
-                        assert os.path.samefile((root/'launched').read_text(),root)
+                        assert os.path.samefile((root/'launched').read_text(),worktree)
                     if title == 'Bring this Line onto a Trunk':
                         click_label('Status')
                         wait_for(lambda: extension_text('Local routing'), 'Trunk status before cutover')
