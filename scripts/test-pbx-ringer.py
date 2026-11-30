@@ -28,14 +28,21 @@ if args[:1] == ['queue']:
     sys.exit(0)
 assert os.path.samefile(os.getcwd(), os.environ['TRIAL_CHECKOUT'])
 if Path(sys.argv[0]).name == 'codex':
-    assert args[::2] == ['-c', '-c', '-c']
+    assert args[::2] == ['-c'] * 4
     config = dict(s.split('=', 1) for s in args[1::2])
+    assert json.loads(config['mcp_servers.yip.default_tools_approval_mode']) == 'approve'
     cmd = json.loads(config['mcp_servers.yip.command'])
     argv = json.loads(config['mcp_servers.yip.args'])
     env = {'YIP_V2_HOME': json.loads(config['mcp_servers.yip.env.YIP_V2_HOME'])}
 else:
     assert args[0] == '--mcp-config'
-    assert args[2:] in ([], ['--dangerously-load-development-channels', 'server:yip'])
+    assert args[2] == '--allowedTools'
+    tools = args[3].split(',')
+    expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack'}
+    if '--dangerously-load-development-channels' in args:
+        expected.add('channel_ack')
+    assert set(tools) == {'mcp__yip__' + name for name in expected}
+    assert args[4:] in ([], ['--dangerously-load-development-channels', 'server:yip'])
     config = json.loads(args[1])['mcpServers']['yip']
     cmd, argv, env = config['command'], config['args'], config['env']
 os.execve(cmd, [cmd, *argv], dict(os.environ, **env))
@@ -193,6 +200,10 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
         managed_file.write_bytes(original)
     cfg = json.loads((checkout/'.mcp.json').read_text())['mcpServers']['yip']
     assert cfg['args'][3] == str(managed_file) and '--channels' in cfg['args']
+    settings = json.loads((checkout/'.claude'/'settings.local.json').read_text())
+    assert settings['enabledMcpjsonServers'] == ['yip']
+    assert 'mcp__yip__channel_ack' in settings['permissions']['allow']
+    assert all(rule.startswith('mcp__yip__') for rule in settings['permissions']['allow'])
     assert json.loads(original)['token'] not in (checkout/'.mcp.json').read_text()
     assert (checkout/'AGENTS.md').read_text().count('<!-- BEGIN YIP EXTENSION -->') == 1
     assert 'already has a private session' in rejected('ext', 'setup', 'studio', 'alice',

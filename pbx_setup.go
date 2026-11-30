@@ -160,6 +160,9 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 	if verb == "launch" {
 		return launchPBXAssistant(ctx, home, []string{rep.Provider, "--session", rep.SessionFile, "--workspace", rep.Workspace})
 	}
+	if launchOnly && r.Op == "review-setup" {
+		rep.Message += "\nLaunch assistant supplies Yip tool permissions for this session. Provider trust and policy still apply."
+	}
 	_, err = fmt.Fprintln(out, strings.TrimSpace(rep.Message))
 	return err
 }
@@ -207,6 +210,11 @@ func pbxCheckoutSetup(ctx context.Context, home, admin string, r pbxRequest, exp
 		fmt.Fprintf(out, "Plan %s.%s\n%s\nCheckout files (machine-specific MCP settings and shared instructions):\n", tag, plan.tag(), body)
 		for _, file := range plan.files {
 			fmt.Fprintln(out, file.Path)
+		}
+		if r.Provider == "codex" {
+			fmt.Fprintln(out, "Tool permissions: approve the Yip MCP server in this checkout. Trust the checkout in Codex on first launch.")
+		} else {
+			fmt.Fprintln(out, "Tool permissions: enable the yip project server and allow its individual PBX tools in local Claude settings. Existing Ask and Deny rules take precedence.")
 		}
 		if r.Provider == "claude-channels" {
 			fmt.Fprintln(out, "Plain claude loads the MCP. Use Launch assistant for live Channels.")

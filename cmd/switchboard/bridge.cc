@@ -695,7 +695,7 @@ void extension_form(DialogFooter &footer) {
         }
         if (pbx) {
             extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout", "Use launcher only"});
-            ImGui::TextWrapped(std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only" ? "Start this Extension from Switchboard." : "Start the assistant here to use Yip. Setup adds its MCP configuration and AGENTS.md instructions.");
+            ImGui::TextWrapped(std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only" ? "Launch from Switchboard to allow Yip tools for that session." : "Start the assistant here. Setup registers Yip, allows its MCP tools and adds instructions to AGENTS.md.");
             if (assistant == "claude")
                 extension_control(f[EXT_WAKEUP], "Wakeup", {"During active turns", "Live Channels"});
         } else if (assistant == "claude") {

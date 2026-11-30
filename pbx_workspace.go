@@ -94,10 +94,20 @@ func samePBXRegistration(old, next []string) bool {
 		filepath.Dir(old[3]) == filepath.Dir(next[3]) && old[4] == "--workspace" && old[5] == next[5]
 }
 
+const codexYipApproval = "default_tools_approval_mode = \"approve\"\n"
+
+func pbxClaudeToolRules(channels bool) []string {
+	var rules []string
+	for _, tool := range pbxTools(channels) {
+		rules = append(rules, "mcp__yip__"+tool.Name)
+	}
+	return rules
+}
+
 func pbxCheckoutTOML(cfg pbxMCPConfig) string {
 	cmd, args, home := cfg.tomlValues()
 	return "[mcp_servers.yip]\ncommand = " + cmd + "\nargs = " + args +
-		"\nenv_vars = [\"CODEX_HOME\"]\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = " + home + "\n"
+		"\n" + codexYipApproval + "env_vars = [\"CODEX_HOME\"]\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = " + home + "\n"
 }
 func pbxProjectCodex(content string, cfg pbxMCPConfig) (string, error) {
 	const begin = "# BEGIN YIP PBX MCP\n"
@@ -121,7 +131,9 @@ func pbxProjectCodex(content string, cfg pbxMCPConfig) (string, error) {
 				break
 			}
 		}
-		if pbxCheckoutTOML(old) != marked {
+		prior := pbxCheckoutTOML(old)
+		// Upgrade an intact checkout registration written before Yip tool approvals.
+		if prior != marked && strings.Replace(prior, codexYipApproval, "", 1) != marked {
 			return "", errors.New("the managed Codex registration was edited. Preserve your changes before updating the entry")
 		}
 
@@ -160,6 +172,70 @@ func pbxProjectClaude(content string, cfg pbxMCPConfig) (string, error) {
 	doc["mcpServers"], _ = json.Marshal(servers)
 	data, err := json.MarshalIndent(doc, "", "  ")
 	return string(data) + "\n", err
+}
+
+// Claude distinguishes approval to load a project server from permission to
+// call its tools. Merge both in the checkout's local settings, keeping raw
+// values in unrelated settings (including large JSON integers).
+func pbxClaudePermissions(content string, channels bool) (string, error) {
+	settings := map[string]json.RawMessage{}
+	if content != "" {
+		if err := json.Unmarshal([]byte(content), &settings); err != nil || settings == nil {
+			return "", errors.New("expected a JSON settings object")
+		}
+	}
+	stringList := func(m map[string]json.RawMessage, key string) ([]string, error) {
+		var items []string
+		if raw, ok := m[key]; ok {
+			if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+				return nil, fmt.Errorf("%s must be a list of strings", key)
+			}
+		}
+		return items, nil
+	}
+	disabled, err := stringList(settings, "disabledMcpjsonServers")
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(disabled, "yip") {
+		return "", errors.New("Yip is explicitly disabled in this checkout. Review disabledMcpjsonServers before registering it")
+	}
+	permissions := map[string]json.RawMessage{}
+	if raw, ok := settings["permissions"]; ok {
+		if err := json.Unmarshal(raw, &permissions); err != nil || permissions == nil {
+			return "", errors.New("permissions must be a settings object")
+		}
+	}
+	enabled, err := stringList(settings, "enabledMcpjsonServers")
+	if err != nil {
+		return "", err
+	}
+	allow, err := stringList(permissions, "allow")
+	if err != nil {
+		return "", err
+	}
+	needsEnable := !slices.Contains(enabled, "yip")
+	previous := len(allow)
+	if !slices.Contains(allow, "mcp__yip__*") && !slices.Contains(allow, "mcp__yip") {
+		for _, rule := range pbxClaudeToolRules(channels) {
+			if !slices.Contains(allow, rule) {
+				allow = append(allow, rule)
+			}
+		}
+	}
+	needsAllow := len(allow) != previous
+	if !needsEnable && !needsAllow {
+		return content, nil
+	}
+	if needsEnable {
+		settings["enabledMcpjsonServers"], _ = json.Marshal(append(enabled, "yip"))
+	}
+	if needsAllow {
+		permissions["allow"], _ = json.Marshal(allow)
+		settings["permissions"], _ = json.Marshal(permissions)
+	}
+	out, err := json.MarshalIndent(settings, "", "  ")
+	return string(out) + "\n", err
 }
 
 func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePlan, error) {
@@ -206,6 +282,16 @@ func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePl
 		return plan, err
 	}
 	if r.Provider != "codex" {
+		settingsPath := filepath.Join(root, ".claude", "settings.local.json")
+		settings, err := readWorkspaceFile(settingsPath)
+		if err != nil {
+			return plan, err
+		}
+		merged, err := pbxClaudePermissions(settings.text, mode == serveChannels)
+		if err != nil {
+			return plan, fmt.Errorf("%s: %w", settingsPath, err)
+		}
+		plan.add(settingsPath, settings, merged)
 		need, err := pbxClaudeImport(root)
 		if err != nil {
 			return plan, err
