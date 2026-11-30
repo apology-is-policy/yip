@@ -325,3 +325,46 @@ func boardLineChoices(snap *switchboardSnapshot) {
 		snap.PBXLines = append(snap.PBXLines, snap.Line)
 	}
 }
+
+// An open Bay pane reads the local service without starting it or contacting a CO.
+func fillBoardBays(ctx context.Context, snap *switchboardSnapshot) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	home, err := pbxipc.Home()
+	var key string
+	if err == nil {
+		key, err = pbxAdminKey(home, false)
+	}
+	var rep pbxReply
+	if err == nil {
+		rep, err = pbxRPC(ctx, "/v2/admin", key, &pbxRequest{Op: "bay_list"})
+	}
+	if err != nil {
+		msg := err.Error()
+		if pbxOffline(err) || os.IsNotExist(err) {
+			msg = "Start the workstation PBX to see its Bays."
+		} else if health, e := pbxProbe(ctx); e == nil && !slices.Contains(health.Capabilities, "host-bays") {
+			msg = "Restart the workstation PBX with this build to see its Bays."
+		}
+		snap.Bays = []string{terminalText(msg)}
+		snap.BayInks = "r"
+		return
+	}
+	snap.Bays = strings.Split(terminalText(rep.Message), "\n")
+	var inks strings.Builder
+	for _, row := range snap.Bays {
+		switch {
+		case !strings.HasPrefix(row, "  "):
+			inks.WriteByte('b')
+		case strings.HasPrefix(row, "  FREE"):
+			inks.WriteByte('g')
+		case strings.HasPrefix(row, "  EXPIRED"), strings.HasPrefix(row, "  UNAVAILABLE"):
+			inks.WriteByte('r')
+		case strings.HasPrefix(row, "  HELD") || strings.Contains(row, " · offered · "):
+			inks.WriteByte('y')
+		default:
+			inks.WriteByte(' ')
+		}
+	}
+	snap.BayInks = inks.String()
+}

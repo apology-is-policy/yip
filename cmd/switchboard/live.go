@@ -23,6 +23,8 @@ type callSnapshot struct {
 }
 
 type boardSnapshot struct {
+	Bays                                                                       []string
+	BayInks                                                                    string
 	Lines, PBXLines, RelayLines, RelayLabels, Extensions, LaunchableExtensions []string
 	Line, ClientDir, Error, TranscriptID, Transcript                           string
 	Calls                                                                      []callSnapshot
@@ -83,10 +85,10 @@ func readSnapshots(ctx context.Context, yip, dir string, selected *atomic.Value,
 		var next boardSnapshot
 		v := views.Load()
 		err = send.Encode(struct {
-			Selected                     string
-			Broadcasts, Roadmaps, Health bool
-			RoadmapWidth                 int
-		}{selected.Load().(string), v&1 != 0, v&2 != 0, v&4 != 0, int(v >> 8)})
+			Selected                           string
+			Broadcasts, Roadmaps, Health, Bays bool
+			RoadmapWidth                       int
+		}{selected.Load().(string), v&1 != 0, v&2 != 0, v&4 != 0, v&8 != 0, int(v >> 8)})
 		if err == nil {
 			err = receive.Decode(&next)
 		}
@@ -153,7 +155,7 @@ func applySnapshot(next boardSnapshot, selected string) string {
 	for i, group := range []struct {
 		rows []string
 		inks string
-	}{{next.Topology, next.TopologyInks}, {next.Health, next.HealthInks}, {next.Broadcasts, next.BroadcastInks}, {next.Roadmaps, next.RoadmapInks}} {
+	}{{next.Topology, next.TopologyInks}, {next.Health, next.HealthInks}, {next.Broadcasts, next.BroadcastInks}, {next.Roadmaps, next.RoadmapInks}, {next.Bays, next.BayInks}} {
 		C.board_extra(C.int(i), copyString(terminalCells(strings.Join(group.rows, "\n"))), copyString(group.inks))
 	}
 	index := 0

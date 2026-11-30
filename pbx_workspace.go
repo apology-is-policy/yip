@@ -98,7 +98,7 @@ const codexYipApproval = "default_tools_approval_mode = \"approve\"\n"
 
 func pbxClaudeToolRules(channels bool) []string {
 	var rules []string
-	for _, tool := range pbxTools(channels, true) {
+	for _, tool := range pbxTools(channels, true, true) {
 		rules = append(rules, "mcp__yip__"+tool.Name)
 	}
 	return rules

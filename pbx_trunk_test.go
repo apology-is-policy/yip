@@ -218,6 +218,32 @@ func TestPBXSharedTrunk(t *testing.T) {
 	if _, err := alice.rpc(ctx, pbxRequest{Op: "deliveries"}); err == nil {
 		t.Fatal("released cached notices during outage")
 	}
+	// Exercise the real session endpoints while the CO is unavailable.
+	// These local operations must not depend on sync or relay authorization.
+	bayReq := pbxRequest{Op: "hold", Bay: "workstation", Body: "Trunk outage build"}
+	held, err := alice.rpc(ctx, bayReq)
+	if err != nil || held.BayQueued || held.BayTicket == "" {
+		t.Fatalf("offline Bay hold: %+v %v", held, err)
+	}
+	queuedBay, err := bob.rpc(ctx, bayReq)
+	if err != nil || !queuedBay.BayQueued {
+		t.Fatalf("offline Bay queue: %+v %v", queuedBay, err)
+	}
+	if _, err := alice.rpc(ctx, pbxRequest{Op: "release", Bay: bayReq.Bay, Ticket: held.BayTicket}); err != nil {
+		t.Fatal(err)
+	}
+	bob.bays = true
+	offers, err := bob.rpc(ctx, pbxRequest{Op: "deliveries"})
+	if err != nil || len(offers.Notices) != 1 || offers.Notices[0].Kind != "bay_offer" || !strings.Contains(offers.Message, "unavailable") {
+		t.Fatalf("host offer during CO outage: %+v %v", offers, err)
+	}
+	if _, err = bob.rpc(ctx, pbxRequest{Op: "delivery_ack", NoticeID: offers.Notices[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	bayReq.Ticket = queuedBay.BayTicket
+	if next, err := bob.rpc(ctx, bayReq); err != nil || next.BayQueued || next.BayTicket != queuedBay.BayTicket {
+		t.Fatal(next, err)
+	}
 	run("line", "create", "solo")
 	offline.Store(false)
 	// The subscriber can be between jittered retries (capped at 10 s) when

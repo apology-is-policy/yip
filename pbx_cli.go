@@ -29,6 +29,10 @@ yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace D
 yip pbx ext launch LINE EXT
 yip pbx mcp | mcp-config [--codex | --channels] --session FILE
 yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
+yip pbx bay list [BAY] | add BAY DESCRIPTION | history BAY | recover BAY TICKET REASON
+yip pbx resources [BAY] | hold BAY REASON [--ticket ID] [--ttl SECONDS] [--wait SECONDS] [--pids CSV]
+yip pbx release BAY TICKET | renew BAY TICKET [--ttl SECONDS] [--pids CSV] | cancel_request BAY TICKET
+yip pbx queue_history BAY
 yip pbx ring | read CALL [--since TURN] [--since-note NOTE] | result REQUEST_ID
 yip pbx call PEER SUBJECT [--request-id ID] < message.txt
 yip pbx note CALL [--request-id ID] < note.txt
@@ -45,6 +49,7 @@ A new binding replaces the previous session for that Extension.
 `
 
 type pbxSession struct {
+	bays          bool
 	collaboration bool
 	trunk         bool
 	Version       int    `json:"version"`
@@ -325,10 +330,18 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	var r pbxRequest
 	var session, path string
-	admin := op == "line" || op == "ext"
+	admin := op == "line" || op == "ext" || op == "bay"
 	if admin {
 		rest, path = takeFlag(rest, "--out", "")
 		switch {
+		case op == "bay" && path == "" && len(rest) > 0:
+			r.Op = "bay_" + rest[0]
+			if !bayAdminOp(r.Op) {
+				return errors.New(pbxHelp)
+			}
+			if err = parsePBXBay(&r, rest[1:]); err != nil {
+				return err
+			}
 		case op == "line" && first(rest) == "broadcast" && path == "":
 			r.Op = "create-broadcast"
 			rest, r.Kind = takeFlag(rest, "--kind", "")
@@ -435,6 +448,10 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 				return errors.New("use read CALL [--since nonnegative-turn-number]")
 			}
 			r.Call = rest[0]
+		} else if bayExtensionOp(op) {
+			if err = parsePBXBay(&r, rest); err != nil {
+				return err
+			}
 		} else if isPBXCollaborationOp(op) {
 			if err = parsePBXCollaboration(&r, rest, in); err != nil {
 				return err
@@ -454,6 +471,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	if isPBXCollaborationOp(r.Op) || r.Op == "create-broadcast" || r.AfterNote > 0 {
 		capability = "extension-collaboration"
+	}
+	if bayAdminOp(r.Op) || bayExtensionOp(r.Op) {
+		capability = "host-bays"
 	}
 	if _, err = pbxStart(ctx, home, capability); err != nil {
 		return err
@@ -477,7 +497,7 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 		fmt.Fprintln(out, reply.Message)
 		return nil
 	}
-	reply, err := pbxRPC(ctx, "/v2/extension", session, &r)
+	reply, err := pbxExtensionRPC(ctx, session, r)
 	if err != nil {
 		return err
 	}
