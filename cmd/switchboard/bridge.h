@@ -14,6 +14,8 @@ int board_take_action(void);
 /* Field order of the Add Extension form in actions.go. */
 enum { EXT_LINE, EXT_ASSISTANT, EXT_NAME, EXT_WORKSPACE, EXT_FOLDER, EXT_PROFILE, EXT_WAKEUP, EXT_SHARED_SETTINGS, EXT_SEAT, EXT_INSTRUCTIONS, EXT_SHOW_LOCAL };
 enum { EXT_REVIEW = 1, EXT_APPLY, EXT_DOCTOR, EXT_INSPECT, TRUNK_ARCHIVE, TRUNK_RESUME, TRUNK_CANCEL, EXT_LAUNCH, EXT_NEXT };
+enum { NAME_NONE, NAME_PBX, NAME_PROJECT_LINE, NAME_PROJECT_EXTENSION };
+char *board_name_warning(char *name, int kind);
 int board_extension_task(void);
 void board_extension_shortcut(int key);
 int board_take_cancel(void);

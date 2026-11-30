@@ -244,17 +244,22 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         os.write(master, b'\x1b[19~')
                         wait_for(lambda: extension_text('Name others will call'), 'PBX wizard name')
                         drain(.2)
-                        os.write(master, b'desk!')
-                        wait_for(lambda: extension_text('desk!'), 'PBX Extension name')
+                        os.write(master, b'deskA')
+                        warn = 'Use lowercase. Try "deska".'
+                        wait_for(lambda: extension_text(warn), 'live PBX name warning before F9')
+                        rows = terminal_rows(output, 160, 44)
+                        name_row = next(i for i, row in enumerate(rows) if 'Name others will call' in row)
+                        assert warn in rows[name_row - 1] and 'deskA' in rows[name_row + 1]
+                        (evidence/'pbx-name-warning.txt').write_text('\n'.join(rows))
                         os.write(master, b'\x1b[20~')
-                        wait_for(lambda: extension_text('characters for the Extension name'), 'PBX name correction')
+                        drain(.2)
                         assert extension_text('Assistant and line') and not extension_text('Where will this assistant work?')
                         assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
-                        drain(.2)
-                        os.write(master, b'\x1bOF')  # End clears the selection and leaves the cursor after '!'.
+                        os.write(master, b'\x1bOF')  # End clears the selection before Backspace.
                         drain(.15)
                         os.write(master, b'\x7f')
-                        wait_for(lambda: not extension_text('desk!'), 'correction in the original field')
+                        wait_for(lambda: not extension_text(warn) and not extension_text('deskA'), 'live correction')
+                        assert 'Name others will call' in terminal_rows(output, 160, 44)[name_row]
                         os.write(master, b'\x1b[20~')
                         wait_for(lambda: extension_text('Where will this assistant work?'), 'PBX workspace')
                         os.write(master, b'\x1b[20~')

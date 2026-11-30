@@ -567,6 +567,29 @@ func check() error {
 		C.board_key(0, C.uint(r))
 		draw(idle)
 	}
+	fieldCell := func(grid, label string) (int, int) {
+		for y, row := range strings.Split(grid, "\n") {
+			if at := strings.Index(row, label); at >= 0 {
+				return len([]rune(row[:at])), y
+			}
+		}
+		return -1, -1
+	}
+	C.board_key(0, '!')
+	grid := draw(idle)
+	nx, ny := fieldCell(grid, "Name others will call")
+	wx, wy := fieldCell(grid, "Use only letters, digits")
+	if wx != nx || wy != ny-1 || wx < 0 {
+		return fmt.Errorf("expected the warning above the name field before Next\n%s", grid)
+	}
+	if err := checkInk(wx, wy, 0xea3323); err != nil {
+		return err
+	}
+	C.board_key(8, 0)
+	grid = draw(idle)
+	if x, y := fieldCell(grid, "Name others will call"); x != nx || y != ny || strings.Contains(grid, "Use only letters, digits") || !strings.Contains(grid, "sable") {
+		return fmt.Errorf("editing did not clear the warning in place\n%s", grid)
+	}
 	if err := clickLabel("Next", 0); err != nil {
 		return err
 	}
@@ -580,6 +603,50 @@ func check() error {
 	if grid := draw(idle); !strings.Contains(grid, "This folder") || !strings.Contains(grid, "Advanced Claude settings") {
 		return fmt.Errorf("missing default extension workspace\n%s", grid)
 	}
+	// Measure the rendered button backgrounds, including gaps which have no glyph.
+	checkFooter := func(grid string) error {
+		rows := strings.Split(grid, "\n")
+		x, y := fieldCell(grid, "Back")
+		next, nextY := fieldCell(grid, "Review (F9)")
+		if x < 0 || next <= x || y != nextY || y+2 >= len(rows) {
+			return fmt.Errorf("missing footer navigation\n%s", grid)
+		}
+		left := strings.LastIndex(string([]rune(rows[y])[:x]), "║")
+		if left < 0 {
+			return fmt.Errorf("missing dialog frame\n%s", grid)
+		}
+		left = len([]rune(rows[y][:left]))
+		if []rune(rows[y+2])[left] != '╚' {
+			return fmt.Errorf("expected one blank row below the navigation\n%s", grid)
+		}
+		panel := background(x, y+1)
+		buttonStart := x
+		for buttonStart > left && background(buttonStart-1, y) != panel {
+			buttonStart--
+		}
+		gaps := 0
+		for col := x; col < next; col++ {
+			if background(col, y) == panel {
+				gaps++
+			}
+			if background(col, y-1) != panel || background(col, y+1) != panel {
+				return fmt.Errorf("expected vertical button margins at (%d,%d)", col, y)
+			}
+		}
+		if buttonStart-left != 2 || gaps != 1 {
+			return fmt.Errorf("footer margins: left %d, between %d, want 1 each\n%s", buttonStart-left-1, gaps, grid)
+		}
+		return nil
+	}
+	for _, size := range [][2]int{{92, 28}, {64, 20}} {
+		screen.SetSize(size[0], size[1])
+		draw(idle)
+		if err := checkFooter(draw(idle)); err != nil {
+			return err
+		}
+	}
+	screen.SetSize(92, 28)
+	draw(idle)
 	reviewExtension := func() error {
 		if err := clickLabel("Review", 0); err != nil {
 			return err
@@ -623,6 +690,35 @@ func check() error {
 	}
 	if grid := draw(idle); !strings.Contains(grid, "Name others will call") || strings.Contains(grid, "sable") {
 		return fmt.Errorf("new extension reused the previous identity\n%s", grid)
+	}
+	// Relays has more destinations than fit in one row. A narrow window
+	// wraps them; a short one keeps the remaining destinations in More.
+	C.board_toggle_view(6)
+	screen.SetSize(72, 30)
+	C.board_toggle_view(1)
+	draw(idle)
+	grid = draw(idle)
+	firstX, firstY := fieldCell(grid, "Bring this Line onto a Trunk")
+	wrapped := false
+	for _, label := range []string{"Connect to a Relay", "Detach this line", "Set up a relay", "Invite a workstation", "Join a line", "Client operations", "Relay operator", "Line topology"} {
+		x, y := fieldCell(grid, label)
+		if x == firstX && y == firstY+2 {
+			wrapped = true
+		}
+	}
+	if firstX < 0 || !wrapped {
+		return fmt.Errorf("relay navigation did not wrap at the left margin\n%s", grid)
+	}
+	screen.SetSize(44, 13)
+	draw(idle)
+	if err := clickLabel("More...", 0); err != nil {
+		return err
+	}
+	if err := clickLabel("Join a line", 0); err != nil {
+		return err
+	}
+	if grid = draw(idle); !strings.Contains(grid, "╡Join a line ╞") {
+		return fmt.Errorf("footer overflow did not open Join a line\n%s", grid)
 	}
 	fmt.Println("Switchboard views, ImTUI palette, minimizer states, one-row menu, frame spacing, drag, resize, selection and Unicode verified")
 	return nil
