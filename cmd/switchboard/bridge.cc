@@ -1759,7 +1759,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             }
             divider();
             if (show_topology && !live_topology.empty()) status_lines(live_topology, topology_colors);
-            else status_lines(live_overview, overview_colors);
+            else status_lines(live_overview, overview_colors, pbx_label(live_line));
             ImGui::PopClipRect();
         }
         ImGui::End();

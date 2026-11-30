@@ -17,6 +17,11 @@ import (
 
 const pbxBoardPrefix = "PBX · "
 
+// Only operator-visible binding information belongs in the observation.
+type pbxBoardMember struct {
+	Name, State, Provider, Workspace string
+}
+
 // Operator observation runs inside the Line's existing critical section. It
 // syncs the verified client without scanning deliveries or resolving writes.
 func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pbxReply, error) {
@@ -54,13 +59,15 @@ func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pb
 	snap.TopologyInks = "b"
 	for index, name := range snap.Extensions {
 		b := line.Extensions[name]
-		detail := "registered"
+		member := pbxBoardMember{Name: name, State: "registered"}
 		if b.TokenHash != "" {
-			detail = "bound"
+			member.State, member.Provider, member.Workspace = "bound", b.Provider, b.Workspace
 		}
-		if b.Provider != "" && b.TokenHash != "" {
+		snap.PBXMembers = append(snap.PBXMembers, member)
+		detail := member.State
+		if member.Provider != "" {
 			snap.LaunchableExtensions = append(snap.LaunchableExtensions, name)
-			detail += " · " + b.Provider + " · " + terminalText(b.Workspace)
+			detail += " · " + member.Provider + " · " + terminalText(member.Workspace)
 		}
 		branch := "├─ "
 		if index == len(snap.Extensions)-1 {
@@ -70,6 +77,75 @@ func pbxObserve(ctx context.Context, dir string, line pbxLine, r pbxRequest) (pb
 		snap.TopologyInks += "g"
 	}
 	return pbxReply{Board: &snap, Tag: tag}, nil
+}
+
+// Older protocol 1 daemons supply the same details in ordered topology rows.
+func legacyPBXMembers(s switchboardSnapshot) []pbxBoardMember {
+	var members []pbxBoardMember
+	for i, name := range s.Extensions {
+		m := pbxBoardMember{Name: name}
+		if i+1 < len(s.Topology) {
+			row := strings.TrimPrefix(strings.TrimPrefix(s.Topology[i+1], "├─ "), "└─ ")
+			if details, ok := strings.CutPrefix(row, name+" · "); ok {
+				state, launch, _ := strings.Cut(details, " · ")
+				if state == "registered" || state == "bound" {
+					m.State = state
+					m.Provider, m.Workspace, _ = strings.Cut(launch, " · ")
+				}
+			}
+		}
+		members = append(members, m)
+	}
+	return members
+}
+
+func (s *switchboardSnapshot) addPBXRoster() {
+	members := s.PBXMembers
+	if members == nil {
+		members = legacyPBXMembers(*s)
+	}
+	s.Overview = append(s.Overview, "", "ON THE LINE")
+	s.OverviewInks += " b"
+	if len(members) == 0 {
+		s.Overview = append(s.Overview, "No Extensions registered.")
+		s.OverviewInks += " "
+		return
+	}
+	home, _ := os.UserHomeDir()
+	for _, m := range members {
+		label := "☏ " + m.Name
+		if m.State != "" {
+			label += "  " + m.State
+		}
+		s.Overview = append(s.Overview, "", label)
+		if m.State == "bound" {
+			s.OverviewInks += " g"
+		} else {
+			s.OverviewInks += " y"
+		}
+		provider := m.Provider
+		switch provider {
+		case "claude-channels":
+			provider = "Claude Code · Live Channels"
+		case "claude":
+			provider = "Claude Code"
+		case "codex":
+			provider = "Codex"
+		}
+		if provider != "" {
+			s.Overview = append(s.Overview, "  "+provider)
+			s.OverviewInks += "b"
+		}
+		if path := m.Workspace; path != "" {
+			if home != "" && path == home {
+				path = "~"
+			} else if home != "" && strings.HasPrefix(path, home+string(filepath.Separator)) {
+				path = "~" + path[len(home):]
+			}
+			s.Overview = append(s.Overview, "  "+strings.ReplaceAll(terminalText(path), "\n", " "))
+			s.OverviewInks += " "
+		}
+	}
 }
 
 // Include stopped PBXs in the picker without starting the service when the
@@ -111,6 +187,7 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string) switch
 			switch {
 			case rep.Board != nil && rep.Board.Line == out.Line && rep.Tag != "":
 				b.snapshot, b.tag = *rep.Board, rep.Tag
+				b.snapshot.addPBXRoster()
 			case rep.Tag == "" || rep.Tag != b.tag:
 				err = errors.New("PBX did not return an observation. Start the matching build")
 			}

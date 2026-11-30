@@ -313,6 +313,9 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                             drain(.14)
                         wait_for(lambda: extension_text('The copper bell rang twice.'), 'PBX main transcript')
                         assert extension_text('Morning check') and extension_text('caller')
+                        right = '\n'.join(row[122:] for row in terminal_rows(output,160,44))
+                        for detail in ('ON THE LINE', 'caller  bound', 'desk  bound', 'Live Channels', 'desk-wt'):
+                            assert detail in right, (detail, right)
                         (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
                         click_label('Actions')
                         wait_for(lambda: extension_text('Manage Lines'), 'Manage Lines menu')
