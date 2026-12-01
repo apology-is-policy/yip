@@ -25,10 +25,11 @@ yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
 yip pbx line connect NAME --client-dir ENROLLED_MEMBER_DIR | disconnect NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
-yip pbx ext setup LINE EXT --provider codex|claude|claude-channels --workspace DIR [--launch-only] (--preview | --expect PLAN)
+yip pbx ext setup LINE EXT --provider codex|claude|claude-channels|claude-rewake|agy --workspace DIR [--launch-only] (--preview | --expect PLAN)
 yip pbx ext launch LINE EXT
-yip pbx mcp | mcp-config [--codex | --channels] --session FILE
-yip pbx launch codex|claude|claude-channels --session FILE [--workspace DIR]
+yip pbx mcp | mcp-config [--codex | --channels | --agy | --rewake] --session FILE
+yip pbx listen --agy|--rewake --workspace DIR --session FILE
+yip pbx launch codex|claude|claude-channels|claude-rewake|agy --session FILE [--workspace DIR]
 yip pbx bay list [BAY] | add BAY DESCRIPTION | history BAY | recover BAY TICKET REASON
 yip pbx resources [BAY] | hold BAY REASON [--ticket ID] [--ttl SECONDS] [--wait SECONDS] [--pids CSV]
 yip pbx release BAY TICKET | renew BAY TICKET [--ttl SECONDS] [--pids CSV] | cancel_request BAY TICKET
@@ -49,6 +50,7 @@ A new binding replaces the previous session for that Extension.
 `
 
 type pbxSession struct {
+	listenCommand string
 	bays          bool
 	collaboration bool
 	trunk         bool
@@ -292,7 +294,7 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	if op == "launch" {
 		return launchPBXAssistant(ctx, home, rest)
 	}
-	if op == "mcp" || op == "mcp-config" {
+	if op == "mcp" || op == "mcp-config" || op == "listen" {
 		return pbxRingerCLI(ctx, home, op, rest, in, out)
 	}
 	if op == "serve" {

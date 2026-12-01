@@ -252,7 +252,7 @@ func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePl
 	if err != nil || rev == 0 || filepath.Base(session) != strconv.FormatUint(rev, 10)+".session" {
 		return plan, errors.New("PBX returned an invalid session generation")
 	}
-	mode, name := "stdio", ".mcp.json"
+	mode, name := pbxProviderMode(r.Provider), ".mcp.json"
 	if r.Provider == "codex" {
 		mode, name = serveCodex, ".codex/config.toml"
 	} else if r.Provider == "claude-channels" {
@@ -263,6 +263,13 @@ func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePl
 		return plan, err
 	}
 	cfg.Args = slices.Insert(cfg.Args, 4, "--workspace", root)
+	if mode == serveAgy {
+		if err := plan.agyPlugin(root, cfg); err != nil {
+			return plan, err
+		}
+		err := plan.instructions(filepath.Join(root, "AGENTS.md"), pbxInstructions)
+		return plan, err
+	}
 	path := filepath.Join(root, name)
 	f, err := readWorkspaceFile(path)
 	if err != nil {
@@ -290,6 +297,10 @@ func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePl
 		merged, err := pbxClaudePermissions(settings.text, mode == serveChannels)
 		if err != nil {
 			return plan, fmt.Errorf("%s: %w", settingsPath, err)
+		}
+		merged, err = pbxWakeSettings(merged, cfg, mode == pbxRewake)
+		if err != nil {
+			return plan, err
 		}
 		plan.add(settingsPath, settings, merged)
 		need, err := pbxClaudeImport(root)
@@ -345,7 +356,7 @@ func checkPBXWorkspace(home, workspace, mode string, s pbxSession, checked pbxRe
 		return err
 	}
 	rel, err := filepath.Rel(root, cwd)
-	expectedMode := map[string]string{"codex": serveCodex, "claude": "stdio", "claude-channels": serveChannels}[checked.Provider]
+	expectedMode := pbxProviderMode(checked.Provider)
 	if err != nil || !filepath.IsLocal(rel) || workspace != root || mode != expectedMode {
 		return errors.New("this checkout does not match the saved PBX Extension. Review Add Extension in its workspace")
 	}

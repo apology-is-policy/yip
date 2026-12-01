@@ -145,6 +145,12 @@ printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
 
 Opening **View → Broadcasts** as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
+## Wake Claude Code and Antigravity
+
+In **Add Extension**, choose Claude Code and **Automatic background wakeup** to start ordinary Claude sessions with the Yip project MCP and a background waiter. The checkout install puts a reviewed hook in both the SessionStart and Stop lists in `.claude/settings.local.json`. Claude starts the waiter after those events. When an addressed notice arrives, the waiter writes its reminder to Claude and exits with status 2. Open the source in Yip and acknowledge its delivery ID. **Live Channels** and **During active turns** remain available. **Use launcher only** supplies the Rewake settings to that launch.
+
+For Antigravity, choose **Register in this checkout**. Start `agy` in the selected folder and call `ring`. Run the listener command printed by `ring` from that conversation with `run_command` and `IsDaemon=true`. Antigravity supplies the conversation address to its own command runner. Starting the listener in an independent terminal cannot reach that conversation. Local trust and approval settings apply. The project plugin lives in `.agents/plugins/yip/` and its MCP receives a path to the bound session file. A new conversation starts its own listener. On removal or rotation of the binding, the old listener loses access.
+
 ## Share the workstation with Bays
 
 A **Bay** gives one Extension at a time a lease on a shared resource. Every PBX starts with a Bay named `workstation` for builds, tests, and other work that competes for the same machine. All PBX Lines under this account and v2 home share it, including Lines connected through a Trunk. A second workstation has its own queue. The original project-Line resource registry also has its own queue. For a real resource, have everyone who uses it coordinate through the same PBX.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -75,7 +76,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 		return err
 	}
 	mode := "stdio"
-	if len(args) == 1 && (args[0] == "--codex" || args[0] == "--channels") {
+	if len(args) == 1 && (args[0] == "--codex" || args[0] == "--channels" || args[0] == "--agy" || args[0] == "--rewake") {
 		mode = strings.TrimPrefix(args[0], "--")
 	} else if len(args) != 0 {
 		return errors.New(pbxHelp)
@@ -104,6 +105,9 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	// transport's owner locks, probes and send attempts private to this
 	// binding. A replacement binding cannot inherit another chat's address.
 	runtimeDir := filepath.Join(home, "ringers", s.LineID, s.Ext, strconv.FormatUint(s.Revision, 10))
+	if mode == pbxRewake || mode == serveAgy {
+		runtimeDir = filepath.Join(runtimeDir, mode)
+	}
 	if err = pbxipc.EnsureHome(runtimeDir); err != nil {
 		return err
 	}
@@ -118,6 +122,10 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	activeLine = s.Line
 	var warning string
 	switch mode {
+	case serveAgy:
+		warning, err = ensureAgyEndpoint(s.Ext)
+	case pbxRewake:
+		warning, err = ensureEndpoint(s.Ext, "claude-rewake")
 	case serveChannels:
 		err = RegisterChannel(s.Ext, false)
 	case serveCodex:
@@ -128,6 +136,19 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	}
 	if warning != "" {
 		return errors.New(warning)
+	}
+	if mode == serveAgy && op == "mcp" {
+		cfg, err := pbxConfig(home, path, mode)
+		if err != nil {
+			return err
+		}
+		if workspace != "" {
+			cfg.Args = slices.Insert(cfg.Args, 4, "--workspace", workspace)
+		}
+		s.listenCommand = pbxListenerCommand(cfg)
+	}
+	if op == "listen" {
+		return pbxListen(s, mode, workspace, home, out, os.Stderr)
 	}
 	return serveMCP(s.Ext, mode, in, out, &s)
 }
@@ -191,16 +212,11 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 		return errors.New(pbxHelp)
 	}
 	provider := args[0]
-	bin, mode := provider, "stdio"
-	switch provider {
-	case "codex":
-		mode = serveCodex
-	case "claude-channels":
-		bin, mode = "claude", serveChannels
-	case "claude":
-	default:
-		return errors.New("choose codex, claude or claude-channels")
+	mode := pbxProviderMode(provider)
+	if mode == "" {
+		return errors.New("choose a supported PBX provider")
 	}
+	bin := strings.Split(provider, "-")[0]
 	executable, err := exec.LookPath(bin)
 	if err != nil {
 		return err
@@ -229,7 +245,25 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 		}
 	}
 	argv := []string{bin}
-	if mode == serveCodex {
+	if mode == serveAgy {
+		root, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		root, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		reg, err := readWorkspaceFile(filepath.Join(agyPluginDir(root), "mcp_config.json"))
+		if err != nil {
+			return err
+		}
+		cfg.Args = slices.Insert(cfg.Args, 4, "--workspace", root)
+		updated, err := pbxProjectClaude(reg.text, cfg)
+		if err != nil || !reg.exists || updated != reg.text {
+			return errors.New("review Add Extension to install the Antigravity plugin for this session and build")
+		}
+	} else if mode == serveCodex {
 		cmd, mcpArgs, root := cfg.tomlValues()
 		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", `mcp_servers.yip.default_tools_approval_mode="approve"`, "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
 	} else {
@@ -238,6 +272,13 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 			return err
 		}
 		argv = append(argv, "--mcp-config", string(data), "--allowedTools", strings.Join(pbxClaudeToolRules(mode == serveChannels), ","))
+		if mode == pbxRewake {
+			settings, err := pbxWakeSettings("", cfg, true)
+			if err != nil {
+				return err
+			}
+			argv = append(argv, "--settings", settings)
+		}
 		if mode == serveChannels {
 			argv = append(argv, "--dangerously-load-development-channels", "server:yip")
 		}
@@ -348,6 +389,10 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		return "", err
 	}
 	switch name {
+	case "ring":
+		if s.agyMode && s.pbx.listenCommand != "" && (s.agyConv == "" || !agySessionAlive(s.me, s.agyConv)) {
+			rep.Message += "\nFor idle delivery run this in the current Antigravity conversation using run_command with IsDaemon=true:\n" + s.pbx.listenCommand
+		}
 	case "channel_ack":
 		return "Channel probe acknowledged", acknowledgeChannel(s.me, s.channel, r.NoticeID)
 	case "deliveries":
@@ -368,7 +413,7 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	case "delivery_ack":
 		// Persist at the source first. A retry can complete the transport's
 		// local receipt after an interruption between these two writes.
-		if s.channelMode || s.codexMode {
+		if s.channelMode || s.codexMode || s.agyMode || s.pbxHook {
 			err = editEndpoint(s.me, func(ep *Endpoint) error {
 				for i := range ep.Events {
 					if ep.Events[i].ID == r.NoticeID {

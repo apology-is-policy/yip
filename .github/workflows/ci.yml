@@ -29,6 +29,7 @@ jobs:
       - run: python3 scripts/test-switchboard.py "$RUNNER_TEMP/yip" "$RUNNER_TEMP/pty-evidence"
       - run: python3 scripts/test-pbx.py "$RUNNER_TEMP/yip"
       - run: python3 scripts/test-pbx-ringer.py "$RUNNER_TEMP/yip"
+      - run: python3 scripts/test-pbx-provider-delivery.py "$RUNNER_TEMP/yip"
       - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/yip"
       - uses: actions/upload-artifact@v4
         with:

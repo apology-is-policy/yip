@@ -51,10 +51,8 @@ func pbxExtensionSetup(ctx context.Context, dir string, line *pbxLine, r pbxRequ
 		out.Provider, out.Workspace, out.SessionFile = b.Provider, b.Workspace, path
 		return out, nil
 	}
-	switch r.Provider {
-	case "codex", "claude", "claude-channels":
-	default:
-		return out, errors.New("choose Codex, Claude or Claude with Channels")
+	if pbxProviderMode(r.Provider) == "" {
+		return out, errors.New("choose Claude Code, Codex or Antigravity")
 	}
 	if !filepath.IsAbs(r.Workspace) {
 		return out, errors.New("choose an absolute workspace path")
@@ -143,7 +141,14 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 		return errors.New(pbxHelp)
 	}
 	r.Line, r.Ext = args[0], args[1]
-	if _, err := pbxStart(ctx, home, "extension-setup"); err != nil {
+	capability := "extension-setup"
+	if r.Provider == "agy" || r.Provider == "claude-rewake" {
+		capability = "provider-ringers"
+	}
+	if launchOnly && r.Provider == "agy" {
+		return errors.New("Antigravity discovers Yip through a checkout plugin. Choose Register in this checkout")
+	}
+	if _, err := pbxStart(ctx, home, capability); err != nil {
 		return err
 	}
 	admin, err := pbxAdminKey(home, false)
@@ -213,6 +218,8 @@ func pbxCheckoutSetup(ctx context.Context, home, admin string, r pbxRequest, exp
 		}
 		if r.Provider == "codex" {
 			fmt.Fprintln(out, "Tool permissions: approve the Yip MCP server in this checkout. Trust the checkout in Codex on first launch.")
+		} else if r.Provider == "agy" {
+			fmt.Fprintln(out, "Antigravity discovers the checkout plugin. Start its listener from the conversation for idle delivery.")
 		} else {
 			fmt.Fprintln(out, "Tool permissions: enable the yip project server and allow its individual PBX tools in local Claude settings. Existing Ask and Deny rules take precedence.")
 		}
@@ -232,6 +239,6 @@ func pbxCheckoutSetup(ctx context.Context, home, admin string, r pbxRequest, exp
 			return fmt.Errorf("PBX binding saved. Review setup again to finish checkout registration: %w", err)
 		}
 	}
-	fmt.Fprintf(out, "Extension %s on %s is ready in %s. Start %s in this checkout.\n", r.Ext, r.Line, r.Workspace, strings.TrimSuffix(r.Provider, "-channels"))
+	fmt.Fprintf(out, "Extension %s on %s is ready in %s. Start %s in this checkout.\n", r.Ext, r.Line, r.Workspace, strings.Split(r.Provider, "-")[0])
 	return nil
 }
