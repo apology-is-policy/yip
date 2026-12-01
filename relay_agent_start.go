@@ -93,6 +93,15 @@ func riaSayHealth(out io.Writer, statuses []ldrrelay.LineStatus, lines []riaLine
 // If the relay does not report in time it is left running: its state is then
 // unknown, and killing it could interrupt a start that was only slow.
 func riaStartRelay(ws string, host wizardHost, listen string, expect []riaLine, wait time.Duration) ([]ldrrelay.LineStatus, error) {
+	statuses, err := riaBringUpRelay(ws, host, listen, expect, wait)
+	if err != nil {
+		return nil, err
+	}
+	// A relay runs from the folder, so none is owed a start any more.
+	return statuses, riaClearPaused(ws)
+}
+
+func riaBringUpRelay(ws string, host wizardHost, listen string, expect []riaLine, wait time.Duration) ([]ldrrelay.LineStatus, error) {
 	if riaRelayRunning(ws) {
 		return riaRelayReports(ws, expect)
 	}
@@ -181,6 +190,10 @@ func riaStartWorkspace(ws string, wait time.Duration, out io.Writer) error {
 		return err
 	}
 	if riaRelayRunning(ws) {
+		// A relay runs, so none is owed a start, whatever a mark says.
+		if err := riaClearPaused(ws); err != nil {
+			return err
+		}
 		if m == nil {
 			fmt.Fprintf(out, "The relay is already running at %s.\n", host.URL)
 			return nil
@@ -189,7 +202,7 @@ func riaStartWorkspace(ws string, wait time.Duration, out io.Writer) error {
 		// the store, so the only evidence is what the relay itself reports.
 		statuses, err := riaRelayReports(ws, m.Lines)
 		if err != nil {
-			return fmt.Errorf("a relay is running here, and the run that was confirmed is not complete: %w\nNothing was changed. Stop the relay, then run this again", err)
+			return fmt.Errorf("a relay is running here, and the run that was confirmed is not complete: %w\nThe relay and the run are left as they are. To complete the run, stop the relay, then run this again; or run the agent with --maintenance and finish from the Switchboard", err)
 		}
 		lines := riaReportedLines(statuses)
 		if err := riaRecordHandover(ws, host, m.Lines, lines); err != nil {
@@ -209,6 +222,15 @@ func riaStartWorkspace(ws string, wait time.Duration, out io.Writer) error {
 		if len(failed) > 0 {
 			for _, f := range failed {
 				fmt.Fprintf(out, "Line %s could not be installed: %s\n", f.LineID, f.Error)
+			}
+			// A relay that was paused for this run is not kept down by it: it
+			// comes back with what is installed, and the run stays as it is.
+			resumed, err := riaResume(ws, wait, out)
+			if err != nil {
+				return err
+			}
+			if resumed {
+				return errors.New("not every line of the confirmed run could be installed. The relay that was paused for it is running again with the lines that are installed, and the run stays as it is")
 			}
 			return errors.New("not every line could be installed; nothing was started")
 		}

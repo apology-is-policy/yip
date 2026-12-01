@@ -90,8 +90,8 @@ type riaIdentityFile struct {
 
 const riaIdentityTmp = "identity.tmp-"
 
-// riaIsIdentityScratch reports whether name is one riaCreateIdentity gives
-// its scratch file: the prefix and sixteen lower-case hex digits.
+// riaIsIdentityScratch reports whether name is one riaWriteIdentity gives its
+// scratch file: the prefix and sixteen lower-case hex digits.
 func riaIsIdentityScratch(name string) bool {
 	rest, ok := strings.CutPrefix(name, riaIdentityTmp)
 	return ok && len(rest) == 16 && riaLowerHex(rest)
@@ -106,7 +106,7 @@ func riaLoadOrCreateIdentity(dir string, owner ed25519.PublicKey) (riaIdentity, 
 	}
 	// What a first start left behind when it was stopped before its file had
 	// a name. It never held an identity anyone was told about. Only names of
-	// exactly the form riaCreateIdentity makes are removed: anything else
+	// exactly the form riaWriteIdentity makes are removed: anything else
 	// that begins the same way is somebody else's file.
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
@@ -118,7 +118,7 @@ func riaLoadOrCreateIdentity(dir string, owner ed25519.PublicKey) (riaIdentity, 
 	path := filepath.Join(dir, "identity")
 	id, err := riaReadIdentity(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := riaCreateIdentity(dir, path, owner); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := riaWriteIdentity(dir, path, owner, false); err != nil && !errors.Is(err, os.ErrExist) {
 			return riaIdentity{}, err
 		}
 		id, err = riaReadIdentity(path)
@@ -126,10 +126,31 @@ func riaLoadOrCreateIdentity(dir string, owner ed25519.PublicKey) (riaIdentity, 
 	if err != nil {
 		return riaIdentity{}, err
 	}
-	if !bytes.Equal(id.owner, owner) {
-		return riaIdentity{}, fmt.Errorf("this folder's agent accepts another administrator, %s%s, and not the one given with --owner", riaOwnerPrefix, hex.EncodeToString(id.owner))
+	if err := id.acceptsOnly(owner); err != nil {
+		return riaIdentity{}, err
 	}
 	return id, nil
+}
+
+// acceptsOnly refuses an owner other than the one this identity was made for.
+func (id riaIdentity) acceptsOnly(owner ed25519.PublicKey) error {
+	if !bytes.Equal(id.owner, owner) {
+		return fmt.Errorf("this folder's agent accepts another administrator, %s%s, and not the one given with --owner", riaOwnerPrefix, hex.EncodeToString(id.owner))
+	}
+	return nil
+}
+
+// riaCheckOwner refuses an owner other than the one a folder's agent already
+// accepts. It writes nothing; a folder without an agent accepts any owner.
+func riaCheckOwner(dir string, owner ed25519.PublicKey) error {
+	id, err := riaReadIdentity(filepath.Join(dir, "identity"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return id.acceptsOnly(owner)
 }
 
 func riaReadIdentity(path string) (riaIdentity, error) {
@@ -170,9 +191,11 @@ func riaDecodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-// riaCreateIdentity writes a fresh key and the owner to a scratch file, syncs
-// it, and gives it its name with a hard link, which fails if the name exists.
-func riaCreateIdentity(dir, path string, owner ed25519.PublicKey) error {
+// riaWriteIdentity writes a fresh agent key together with its owner to a
+// scratch file, syncs it, and gives it its name. With replace unset the name
+// has to be free, as on a first start: a hard link, which fails if the name
+// exists. With replace set the file at that name is replaced in one step.
+func riaWriteIdentity(dir, path string, owner ed25519.PublicKey, replace bool) error {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return err
@@ -202,7 +225,11 @@ func riaCreateIdentity(dir, path string, owner ed25519.PublicKey) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := riaLinkIdentity(tmp, path); err != nil {
+	if replace {
+		if err := os.Rename(tmp, path); err != nil {
+			return err
+		}
+	} else if err := riaLinkIdentity(tmp, path); err != nil {
 		return err
 	}
 	return wizardSyncDir(dir)

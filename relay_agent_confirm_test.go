@@ -725,7 +725,7 @@ func TestRIARelayStartBesideARunningRelay(t *testing.T) {
 		relay(tc.serves...)
 		var out bytes.Buffer
 		err := riaStartWorkspace(ws, time.Second, &out)
-		if err == nil || !strings.Contains(err.Error(), "a relay is running here, and the run that was confirmed is not complete") || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Stop the relay, then run this again") {
+		if err == nil || !strings.Contains(err.Error(), "a relay is running here, and the run that was confirmed is not complete") || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "stop the relay, then run this again") {
 			t.Fatalf("relay start beside a relay that serves %s: %v\n%s", tc.name, err, out.String())
 		}
 		if on, _ := os.ReadFile(riaMarkerPath(ws)); !bytes.Equal(on, record) || len(riaNames(t, riaStagedDir(ws))) != 2 || riaExists(riaResultPath(ws)) || started.Load() != 0 {

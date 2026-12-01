@@ -210,7 +210,7 @@ func TestRIAFinishHandsThePortToTheRelay(t *testing.T) {
 	}
 	riaWriteRun(t, ws, riaManifest{V: 1, Relay: host, Lines: oneMore})
 	out.Reset()
-	if err := riaStartWorkspace(ws, 20*time.Second, &out); err == nil || !strings.Contains(err.Error(), "the relay does not report line "+strings.Repeat("0f", 16)) || !strings.Contains(err.Error(), "Stop the relay, then run this again") {
+	if err := riaStartWorkspace(ws, 20*time.Second, &out); err == nil || !strings.Contains(err.Error(), "the relay does not report line "+strings.Repeat("0f", 16)) || !strings.Contains(err.Error(), "stop the relay, then run this again") {
 		t.Fatalf("relay start beside a relay that lacks a confirmed line: %v\n%s", err, out.String())
 	}
 	if !riaExists(riaMarkerPath(ws)) || riaExists(riaResultPath(ws)) {
