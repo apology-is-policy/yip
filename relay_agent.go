@@ -56,6 +56,12 @@ const (
 	riaMaxLineBody   = 1 << 20
 	riaMaxSmallBody  = 4 << 10
 	riaMaxHeaderSize = 8 << 10
+	// riaMaxRunLines is how many lines one run can stage and confirm. The
+	// bound on the finish request holds that many lines with the longest line
+	// ID the protocol allows, so what is staged can always be confirmed.
+	riaMaxRunLines   = 256
+	riaMaxFinishBody = 64 << 10
+	riaMaxManifest   = riaMaxFinishBody + riaMaxSmallBody
 
 	riaStageFresh      = "fresh"
 	riaStageIdentity   = "identity"
@@ -107,6 +113,9 @@ type riaState struct {
 	Relay            *wizardHost `json:"relay,omitempty"`
 	Installed        []riaLine   `json:"lines_installed"`
 	Staged           []riaLine   `json:"lines_staged"`
+	// Confirmed is the list finish was accepted for, from the stage
+	// committing on. Before that it is empty.
+	Confirmed []riaLine `json:"lines_confirmed"`
 }
 
 // riaFailure is one line that could not be installed.
@@ -115,22 +124,37 @@ type riaFailure struct {
 	Error  string `json:"error"`
 }
 
-// riaHandover is the answer to POST /v1/finish. With Done set, every staged
-// line is installed and the agent is about to start the relay; Relay and Lines
-// say what to expect from it. The relay is not up yet when this is sent.
+// riaHandover is the answer to POST /v1/finish. Confirmed is the list the run
+// was confirmed for. With Done set, every confirmed line is installed and the
+// agent is about to start the relay; Relay and Lines say what to expect from
+// it, and Lines is everything the relay's store holds, which may be more than
+// this run confirmed. The relay is not up yet when this is sent. With Done
+// unset, Failed names every confirmed line that is not installed.
 type riaHandover struct {
-	Done   bool         `json:"done"`
-	Relay  wizardHost   `json:"relay"`
-	Lines  []riaLine    `json:"lines"`
-	Failed []riaFailure `json:"failed,omitempty"`
+	Done      bool         `json:"done"`
+	Relay     wizardHost   `json:"relay"`
+	Confirmed []riaLine    `json:"confirmed"`
+	Lines     []riaLine    `json:"lines"`
+	Failed    []riaFailure `json:"failed,omitempty"`
 }
 
 // riaResult is what the agent leaves in the workspace at the end of a run.
 type riaResult struct {
-	Stage string     `json:"stage"`
+	Stage     string     `json:"stage"`
+	Relay     wizardHost `json:"relay"`
+	Confirmed []riaLine  `json:"confirmed"`
+	Lines     []riaLine  `json:"lines"`
+	AtMS      int64      `json:"at_ms"`
+}
+
+// riaManifest is the record of a confirmed run: the relay identity and the
+// lines, by ID and descriptor digest, that finish was accepted for. It is
+// written once, at the point of no return, and never changed. A run is
+// complete when the relay's store holds every line in it, and not before.
+type riaManifest struct {
+	V     int        `json:"v"`
 	Relay wizardHost `json:"relay"`
 	Lines []riaLine  `json:"lines"`
-	AtMS  int64      `json:"at_ms"`
 }
 
 type riaErrorBody struct {
@@ -265,36 +289,215 @@ func riaReadBounded(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
+// riaVerifyStaged verifies one staged descriptor again: a signed creation
+// descriptor for the line its file is named after, on this host's relay. A
+// staged file is never trusted because of where it lies.
+func riaVerifyStaged(raw []byte, lineID string, origin ldrcrypto.RelayOrigin) (riaLine, error) {
+	d, cd, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw)
+	if err != nil {
+		return riaLine{}, fmt.Errorf("does not verify: %w", err)
+	}
+	if hex.EncodeToString(d.LineID) != lineID {
+		return riaLine{}, errors.New("names another line")
+	}
+	if !d.RelayOrigin.Equal(origin) {
+		return riaLine{}, errors.New("names another relay identity")
+	}
+	return riaLine{LineID: lineID, Digest: hex.EncodeToString(cd[:])}, nil
+}
+
 // riaStagedLines verifies every staged descriptor again and returns what is
-// staged. A staged file is never trusted because of where it lies.
-func riaStagedLines(ws string, host wizardHost) (lines []riaLine, raws [][]byte, err error) {
+// staged, sorted by line ID.
+func riaStagedLines(ws string, host wizardHost) ([]riaLine, error) {
 	files, err := riaStagedFiles(ws)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	origin, err := host.origin()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	var lines []riaLine
 	for _, f := range files {
 		raw, err := riaReadBounded(f, riaMaxLineBody)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		d, cd, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw)
+		line, err := riaVerifyStaged(raw, strings.TrimSuffix(filepath.Base(f), ".cbor"), origin)
 		if err != nil {
-			return nil, nil, fmt.Errorf("staged line %s: %w", filepath.Base(f), err)
+			return nil, fmt.Errorf("staged line %s %w", filepath.Base(f), err)
 		}
-		if hex.EncodeToString(d.LineID)+".cbor" != filepath.Base(f) {
-			return nil, nil, fmt.Errorf("staged line %s names another line", filepath.Base(f))
-		}
-		if !d.RelayOrigin.Equal(origin) {
-			return nil, nil, fmt.Errorf("staged line %s names another relay identity", filepath.Base(f))
-		}
-		lines = append(lines, riaLine{LineID: hex.EncodeToString(d.LineID), Digest: hex.EncodeToString(cd[:])})
-		raws = append(raws, raw)
+		lines = append(lines, line)
 	}
-	return lines, raws, nil
+	return lines, nil
+}
+
+// riaCheckLines requires a list of one to riaMaxRunLines distinct lines, each
+// a line ID and a descriptor digest in lower-case hex, and returns it sorted
+// by line ID.
+func riaCheckLines(lines []riaLine) ([]riaLine, error) {
+	if len(lines) == 0 {
+		return nil, errors.New("no line is named")
+	}
+	if len(lines) > riaMaxRunLines {
+		return nil, fmt.Errorf("more than %d lines", riaMaxRunLines)
+	}
+	out := append([]riaLine(nil), lines...)
+	sort.Slice(out, func(i, j int) bool { return out[i].LineID < out[j].LineID })
+	for i, l := range out {
+		// A line ID is 16 to 64 bytes, a digest 32.
+		if !riaLowerHex(l.LineID) || len(l.LineID)%2 != 0 || len(l.LineID) < 32 || len(l.LineID) > 128 {
+			return nil, fmt.Errorf("%q is not a line ID", l.LineID)
+		}
+		if !riaLowerHex(l.Digest) || len(l.Digest) != 64 {
+			return nil, fmt.Errorf("line %s has no descriptor digest of 64 hex digits", l.LineID)
+		}
+		if i > 0 && out[i-1].LineID == l.LineID {
+			return nil, fmt.Errorf("line %s is named twice", l.LineID)
+		}
+	}
+	return out, nil
+}
+
+// riaLowerHex reports whether s is lower-case hex digits and nothing else.
+func riaLowerHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// riaSameLineSet reports whether two checked, sorted lists name the same lines
+// with the same descriptors.
+func riaSameLineSet(a, b []riaLine) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// riaConfirmable requires that a list to confirm is exactly what the folder
+// holds for it: every staged line is in the list, and every line in the list
+// is installed, or else staged, with the descriptor that is named. A line that
+// is installed counts as it is installed, whatever is staged beside it:
+// installing never replaces a line, so a run that named another descriptor
+// for it could never complete.
+func riaConfirmable(want, staged, installed []riaLine) error {
+	inStore, inStage := map[string]string{}, map[string]string{}
+	for _, l := range installed {
+		inStore[l.LineID] = l.Digest
+	}
+	for _, l := range staged {
+		inStage[l.LineID] = l.Digest
+	}
+	named := map[string]bool{}
+	for _, l := range want {
+		named[l.LineID] = true
+		digest, ok := inStore[l.LineID]
+		if !ok {
+			digest, ok = inStage[l.LineID]
+		}
+		switch {
+		case !ok:
+			return fmt.Errorf("line %s is neither staged nor installed here", l.LineID)
+		case digest != l.Digest:
+			return fmt.Errorf("line %s is here with another descriptor than the one named", l.LineID)
+		}
+	}
+	for _, l := range staged {
+		if !named[l.LineID] {
+			return fmt.Errorf("line %s is staged here and was not named", l.LineID)
+		}
+	}
+	return nil
+}
+
+// riaSave writes a file create-only and makes it durable. Tests replace it to
+// stand for a disk that fails at that moment.
+var riaSave = wizardSave
+
+// riaSyncDir makes a folder's entries durable. Tests watch it.
+var riaSyncDir = wizardSyncDir
+
+// riaLoadManifest reads the record of a confirmed run. found is false when
+// the folder has none. A record that is there and cannot be read is an error:
+// it is never taken for "no run was confirmed".
+func riaLoadManifest(ws string) (m riaManifest, found bool, err error) {
+	raw, err := riaReadBounded(riaMarkerPath(ws), riaMaxManifest)
+	if errors.Is(err, os.ErrNotExist) {
+		return riaManifest{}, false, nil
+	}
+	if err != nil {
+		return riaManifest{}, false, err
+	}
+	bad := fmt.Errorf("%s is not the record of a confirmed run; this needs a person to look at it", riaMarkerPath(ws))
+	if err := riaDecodeStrict(raw, &m); err != nil || m.V != 1 {
+		return riaManifest{}, false, bad
+	}
+	if _, err := m.Relay.origin(); err != nil {
+		return riaManifest{}, false, bad
+	}
+	if m.Lines, err = riaCheckLines(m.Lines); err != nil {
+		return riaManifest{}, false, bad
+	}
+	return m, true, nil
+}
+
+// riaLoadRun reads the record of a confirmed run for a folder whose relay
+// identity is host, and requires that the run was confirmed for that identity.
+// It returns nil when no run is confirmed.
+func riaLoadRun(ws string, host wizardHost) (*riaManifest, error) {
+	m, found, err := riaLoadManifest(ws)
+	if err != nil || !found {
+		return nil, err
+	}
+	if m.Relay != host {
+		return nil, fmt.Errorf("the run confirmed in %s names another relay identity than the folder's; this needs a person to look at it", ws)
+	}
+	return &m, nil
+}
+
+// riaConfirmedDescriptor returns the staged descriptor of a confirmed line: the
+// exact one that was confirmed, verified again, or an error that says what is
+// wrong with it.
+func riaConfirmedDescriptor(ws string, origin ldrcrypto.RelayOrigin, l riaLine) ([]byte, error) {
+	raw, err := riaReadBounded(filepath.Join(riaStagedDir(ws), l.LineID+".cbor"), riaMaxLineBody)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("its staged descriptor is missing")
+	}
+	if err != nil {
+		return nil, err
+	}
+	got, err := riaVerifyStaged(raw, l.LineID, origin)
+	if err != nil {
+		return nil, fmt.Errorf("its staged descriptor %w", err)
+	}
+	if got.Digest != l.Digest {
+		return nil, errors.New("its staged descriptor is not the one that was confirmed")
+	}
+	return raw, nil
+}
+
+// riaStagedOf lists the confirmed lines whose exact descriptor is staged.
+func riaStagedOf(ws string, m riaManifest) []riaLine {
+	out := []riaLine{}
+	origin, err := m.Relay.origin()
+	if err != nil {
+		return out
+	}
+	for _, l := range m.Lines {
+		if _, err := riaConfirmedDescriptor(ws, origin, l); err == nil {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // riaInstalledLines lists the lines in the relay's store. It opens the store,
@@ -331,12 +534,18 @@ func riaEngineLines(eng *ldrrelay.RelayEngine) []riaLine {
 	return out
 }
 
-// riaInstallStaged installs every staged line that is not installed yet, with
-// the store's own provisioning, and closes the store again. A line already
-// installed with the same descriptor is skipped, so the call is safe to
-// repeat. installed is what the store holds afterwards.
-func riaInstallStaged(ws string, host wizardHost) (installed []riaLine, failed []riaFailure, err error) {
-	staged, raws, err := riaStagedLines(ws, host)
+// riaInstallConfirmed makes the relay's store hold every line of a confirmed
+// run, with the store's own provisioning, and closes the store again. A line
+// that is installed with the confirmed descriptor is satisfied; any other is
+// installed from its staged descriptor, which has to be the exact one that was
+// confirmed. Staged files the run did not confirm are not looked at. The call
+// is safe to repeat.
+//
+// installed is what the store holds afterwards. failed names every confirmed
+// line the store does not hold with the confirmed descriptor: the run is
+// complete when failed is empty, and only then.
+func riaInstallConfirmed(ws string, m riaManifest) (installed []riaLine, failed []riaFailure, err error) {
+	origin, err := m.Relay.origin()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -349,19 +558,40 @@ func riaInstallStaged(ws string, host wizardHost) (installed []riaLine, failed [
 	if err != nil {
 		return nil, nil, err
 	}
-	for i, l := range staged {
+	why := map[string]string{}
+	for _, l := range m.Lines {
 		id, _ := hex.DecodeString(l.LineID)
 		if _, cd, _, ok := eng.LineDescriptor(id); ok {
 			if hex.EncodeToString(cd[:]) != l.Digest {
-				failed = append(failed, riaFailure{LineID: l.LineID, Error: "this line is already installed with another descriptor"})
+				why[l.LineID] = "this line is already installed with another descriptor"
 			}
 			continue
 		}
-		if _, err := riaProvision(eng, raws[i]); err != nil {
-			failed = append(failed, riaFailure{LineID: l.LineID, Error: err.Error()})
+		raw, err := riaConfirmedDescriptor(ws, origin, l)
+		if err != nil {
+			why[l.LineID] = err.Error()
+			continue
+		}
+		if _, err := riaProvision(eng, raw); err != nil {
+			why[l.LineID] = err.Error()
 		}
 	}
-	return riaEngineLines(eng), failed, nil
+	// What counts is what the store holds now, whatever each step reported.
+	installed = riaEngineLines(eng)
+	have := map[string]string{}
+	for _, l := range installed {
+		have[l.LineID] = l.Digest
+	}
+	for _, l := range m.Lines {
+		reason, bad := why[l.LineID]
+		if !bad && have[l.LineID] != l.Digest {
+			reason, bad = "the store does not hold this line after installing it", true
+		}
+		if bad {
+			failed = append(failed, riaFailure{LineID: l.LineID, Error: reason})
+		}
+	}
+	return installed, failed, nil
 }
 
 // riaProvision is the store's own provisioning. Tests replace it to make one
@@ -372,6 +602,11 @@ var riaProvision = func(eng *ldrrelay.RelayEngine, raw []byte) (ldrstore.Provisi
 
 // riaClearRun removes what a finished or abandoned run staged. The relay's
 // identity and its store are not touched.
+//
+// The staged files go first, and their removal is made durable before the
+// record of the confirmed run is removed. A crash in between leaves a record
+// whose lines are all installed, which the next start completes; the other
+// order could bring an abandoned stage back without its record.
 func riaClearRun(ws string) error {
 	files, err := riaStagedFiles(ws)
 	if err != nil {
@@ -382,10 +617,13 @@ func riaClearRun(ws string) error {
 			return err
 		}
 	}
+	if err := riaSyncDir(riaStagedDir(ws)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Remove(riaMarkerPath(ws)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return wizardSyncDir(riaAgentDir(ws))
+	return riaSyncDir(riaAgentDir(ws))
 }
 
 // riaRelayRunning reports whether a relay answers on the workspace's local
@@ -397,11 +635,13 @@ func riaRelayRunning(ws string) bool {
 	return err == nil
 }
 
-// riaReadStage reads the stage of a run from what is in the workspace.
+// riaReadStage reads the stage of a run from what is in the workspace. A
+// record of a confirmed run means committing whether or not it can be read;
+// reading it is riaLoadRun's part.
 func riaReadStage(ws string) (string, error) {
-	if marked, err := wizardExists(riaMarkerPath(ws)); err != nil {
+	if recorded, err := wizardExists(riaMarkerPath(ws)); err != nil {
 		return "", err
-	} else if marked {
+	} else if recorded {
 		return riaStageCommitting, nil
 	}
 	files, err := riaStagedFiles(ws)
@@ -455,6 +695,9 @@ type riaAgent struct {
 	stage     string
 	host      *wizardHost
 	installed []riaLine
+	// confirmed is the record of the run finish was accepted for. It is set
+	// with the stage committing and is the same as the file on the disk.
+	confirmed *riaManifest
 	exit      riaExit
 	exitCh    chan struct{}
 	lastSeen  time.Time
@@ -473,6 +716,22 @@ func (a *riaAgent) snapshot() (stage string, host *wizardHost, installed []riaLi
 func (a *riaAgent) setStage(stage string) {
 	a.mu.Lock()
 	a.stage = stage
+	a.mu.Unlock()
+}
+
+// run returns the record of the confirmed run, or nil before finish was
+// accepted.
+func (a *riaAgent) run() *riaManifest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.confirmed
+}
+
+// commit takes the agent past the point of no return, with the record that is
+// on the disk.
+func (a *riaAgent) commit(m *riaManifest) {
+	a.mu.Lock()
+	a.stage, a.confirmed = riaStageCommitting, m
 	a.mu.Unlock()
 }
 
@@ -577,12 +836,20 @@ func (a *riaAgent) handleState(w http.ResponseWriter, _ *http.Request) {
 		Relay:            host,
 		Installed:        installed,
 		Staged:           []riaLine{},
+		Confirmed:        []riaLine{},
 	}
 	if st.Installed == nil {
 		st.Installed = []riaLine{}
 	}
-	if host != nil {
-		staged, _, err := riaStagedLines(a.ws, *host)
+	switch m := a.run(); {
+	case m != nil:
+		// From committing on the state always answers: it is what a board asks
+		// when a finish did not complete. Staged is then every confirmed line
+		// whose exact descriptor is still there to install from.
+		st.Confirmed = m.Lines
+		st.Staged = riaStagedOf(a.ws, *m)
+	case host != nil:
+		staged, err := riaStagedLines(a.ws, *host)
 		if err != nil {
 			a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
 			return
@@ -700,51 +967,116 @@ func (a *riaAgent) handleLine(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
 		return
-	} else if err := wizardSave(path, raw); err != nil {
-		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+	} else {
+		files, err := riaStagedFiles(a.ws)
+		if err != nil {
+			a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if len(files) >= riaMaxRunLines {
+			a.refuse(w, http.StatusConflict, "too-many", fmt.Sprintf("%d lines are staged, and one run holds no more; finish this run first", riaMaxRunLines))
+			return
+		}
+		if err := wizardSave(path, raw); err != nil {
+			a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
 	}
 	a.setStage(riaStageStaged)
 	a.reply(w, http.StatusOK, line)
 }
 
-func (a *riaAgent) handleFinish(w http.ResponseWriter, _ *http.Request) {
-	if _, ok := a.begin(w, riaStageStaged, riaStageCommitting); !ok {
+func (a *riaAgent) handleFinish(w http.ResponseWriter, r *http.Request) {
+	raw, ok := a.body(w, r, riaMaxFinishBody)
+	if !ok {
+		return
+	}
+	var req struct {
+		Lines []riaLine `json:"lines"`
+	}
+	if err := riaDecodeStrict(raw, &req); err != nil {
+		a.refuse(w, http.StatusBadRequest, "bad-request", "expected {\"lines\": [{\"line_id\": …, \"descriptor_digest\": …}, …]}")
+		return
+	}
+	want, err := riaCheckLines(req.Lines)
+	if err != nil {
+		a.refuse(w, http.StatusBadRequest, "bad-request", "not a list of lines to confirm: "+err.Error())
+		return
+	}
+	stage, ok := a.begin(w, riaStageStaged, riaStageCommitting)
+	if !ok {
 		return
 	}
 	defer a.op.Unlock()
-	_, host, _ := a.snapshot()
+	_, host, installed := a.snapshot()
 
-	// Everything staged is verified once more before the point of no return, so
-	// a staged file that went bad refuses here, where abort can still discard it.
-	if _, _, err := riaStagedLines(a.ws, *host); err != nil {
-		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+	m := a.run()
+	switch {
+	case stage == riaStageStaged:
+		// Before the point of no return. Everything staged is verified once
+		// more and compared with the list, so that what goes wrong here is
+		// refused while abort can still discard it.
+		staged, err := riaStagedLines(a.ws, *host)
+		if err != nil {
+			a.refuse(w, http.StatusConflict, "bad-staged", "what is staged here no longer verifies ("+err.Error()+"); abort discards it")
+			return
+		}
+		if err := riaConfirmable(want, staged, installed); err != nil {
+			a.refuse(w, http.StatusConflict, "other-lines", "the lines to confirm are not what this folder holds: "+err.Error())
+			return
+		}
+		m = &riaManifest{V: 1, Relay: *host, Lines: want}
+		rec, err := json.Marshal(m)
+		if err != nil {
+			a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		// From here there is no way back: abort is refused, and a restart goes
+		// on installing these lines and no others.
+		if err := riaSave(riaMarkerPath(a.ws), rec); err != nil {
+			// Whether the record is on the disk decides what this was.
+			on, lerr := riaLoadRun(a.ws, *host)
+			if lerr == nil && on == nil {
+				a.refuse(w, http.StatusInternalServerError, "internal", "the run could not be recorded, and nothing was installed: "+err.Error())
+				return
+			}
+			// The run has begun. on is nil if what is there cannot be read;
+			// then nothing goes on until a person has looked.
+			a.commit(on)
+			a.refuse(w, http.StatusInternalServerError, "incomplete", "the run was confirmed, and its record could not be made durable: "+err.Error())
+			return
+		}
+		a.commit(m)
+	case m == nil:
+		a.refuse(w, http.StatusInternalServerError, "incomplete", "the record of the confirmed run cannot be read; this needs a person to look at it on the host")
+		return
+	case !riaSameLineSet(m.Lines, want):
+		a.refuse(w, http.StatusConflict, "other-lines", "this run was confirmed for other lines than these; the state lists them as lines_confirmed")
 		return
 	}
-	// From here there is no way back: abort is refused, and a restart goes on
-	// installing.
-	if err := wizardSave(riaMarkerPath(a.ws), []byte("committing\n")); err != nil {
-		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	a.setStage(riaStageCommitting)
 
-	installed, failed, err := riaInstallStaged(a.ws, *host)
+	installed, failed, err := riaInstallConfirmed(a.ws, *m)
 	if err != nil {
-		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+		// Finish was accepted and could not be carried out. That is not a
+		// refusal: the run is where the state says it is.
+		a.refuse(w, http.StatusInternalServerError, "incomplete", err.Error())
 		return
 	}
 	a.mu.Lock()
 	a.installed = installed
 	a.mu.Unlock()
+	if installed == nil {
+		installed = []riaLine{}
+	}
 	if len(failed) > 0 {
-		a.reply(w, http.StatusOK, riaHandover{Relay: *host, Lines: installed, Failed: failed})
+		a.reply(w, http.StatusOK, riaHandover{Relay: m.Relay, Confirmed: m.Lines, Lines: installed, Failed: failed})
 		return
 	}
-	// Every line is installed. What happens next does not depend on whether
-	// this answer arrives: the hand-over is asked for before it is written.
+	// Every confirmed line is installed. What happens next does not depend on
+	// whether this answer arrives: the hand-over is asked for before it is
+	// written.
 	defer a.end(riaExitHandover)
-	a.reply(w, http.StatusOK, riaHandover{Done: true, Relay: *host, Lines: installed})
+	a.reply(w, http.StatusOK, riaHandover{Done: true, Relay: m.Relay, Confirmed: m.Lines, Lines: installed})
 }
 
 func (a *riaAgent) handleAbort(w http.ResponseWriter, _ *http.Request) {
@@ -963,6 +1295,11 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
 		// Every staged line names a relay identity, and the record of it is gone.
 		return fmt.Errorf("%s holds lines of an unfinished run and no relay identity (%s is missing); this needs a person to look at it", ws, riaHostPath(ws))
 	}
+	if a.host != nil {
+		if a.confirmed, err = riaLoadRun(ws, *a.host); err != nil {
+			return err
+		}
+	}
 	if a.installed, err = riaInstalledLines(ws); err != nil {
 		return err
 	}
@@ -1074,7 +1411,7 @@ func (a *riaAgent) finishRun(o riaOpts) error {
 	a.op.Lock()
 	defer a.op.Unlock()
 	a.mu.Lock()
-	why, stage, host, installed := a.exit, a.stage, a.host, append([]riaLine(nil), a.installed...)
+	why, stage, host, installed, m := a.exit, a.stage, a.host, append([]riaLine(nil), a.installed...), a.confirmed
 	a.mu.Unlock()
 
 	switch why {
@@ -1093,24 +1430,27 @@ func (a *riaAgent) finishRun(o riaOpts) error {
 		return nil
 	}
 
-	// Hand over: every staged line is installed, the port is free.
+	// Hand over: every confirmed line is installed, the port is free.
 	listen, err := riaRelayListen(a.ws)
 	if err != nil {
 		return err
 	}
-	if err := riaStartRelay(a.ws, *host, listen, installed, o.Times.RelayUp); err != nil {
+	statuses, err := riaStartRelay(a.ws, *host, listen, installed, o.Times.RelayUp)
+	if err != nil {
 		return fmt.Errorf("the lines are installed, but the relay did not come up: %w\nSee %s, then run: yip relay start --workspace %s", err, riaRelayLogPath(a.ws), shellQuote(a.ws))
 	}
-	if err := riaRecordHandover(a.ws, *host, installed); err != nil {
+	if err := riaRecordHandover(a.ws, *host, m.Lines, installed); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "The relay is running at %s with %d line(s). This agent has finished.\n", host.URL, len(installed))
+	riaSayHealth(a.out, statuses, installed)
 	return nil
 }
 
 // riaRecordHandover writes the end of a run and clears what the run staged.
-func riaRecordHandover(ws string, host wizardHost, lines []riaLine) error {
-	res, err := json.Marshal(riaResult{Stage: riaStageHandedOver, Relay: host, Lines: lines, AtMS: time.Now().UnixMilli()})
+// confirmed is the run's list, lines everything the relay was started with.
+func riaRecordHandover(ws string, host wizardHost, confirmed, lines []riaLine) error {
+	res, err := json.Marshal(riaResult{Stage: riaStageHandedOver, Relay: host, Confirmed: confirmed, Lines: lines, AtMS: time.Now().UnixMilli()})
 	if err != nil {
 		return err
 	}

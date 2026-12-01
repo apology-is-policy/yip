@@ -51,7 +51,7 @@ func riaRelayServes(t *testing.T, ws string, host wizardHost, lines ...riaLine) 
 	if err := ldrrelay.ProbeOrigin(ctx, origin); err != nil {
 		t.Fatalf("the relay at %s: %v", host.URL, err)
 	}
-	if err := riaRelayReports(ws, lines); err != nil {
+	if _, err := riaRelayReports(ws, lines); err != nil {
 		t.Fatalf("the relay's lines: %v", err)
 	}
 	st, err := ldrrelay.ReadAdminStatus(ctx, ldrrelay.DefaultAdminSocketPath(riaRelayDir(ws)))
@@ -60,8 +60,20 @@ func riaRelayServes(t *testing.T, ws string, host wizardHost, lines ...riaLine) 
 	}
 }
 
-// riaHandedOver requires the record of a finished run and nothing left of it.
+// riaHandedOver requires the record of a finished run that confirmed these
+// lines and had no others, and nothing left of the run.
 func riaHandedOver(t *testing.T, ws string, host wizardHost, lines ...riaLine) {
+	t.Helper()
+	res := riaReadResult(t, ws)
+	if res.Stage != riaStageHandedOver || res.Relay != host || !riaSameLines(res.Lines, lines...) || !riaSameLines(res.Confirmed, lines...) || res.AtMS <= 0 {
+		t.Fatalf("the run's record: %+v", res)
+	}
+	if got := riaNames(t, riaStagedDir(ws)); len(got) != 0 || riaExists(riaMarkerPath(ws)) {
+		t.Fatalf("a finished run left %v staged, marker %v", got, riaExists(riaMarkerPath(ws)))
+	}
+}
+
+func riaReadResult(t *testing.T, ws string) riaResult {
 	t.Helper()
 	raw, err := os.ReadFile(riaResultPath(ws))
 	if err != nil {
@@ -71,12 +83,7 @@ func riaHandedOver(t *testing.T, ws string, host wizardHost, lines ...riaLine) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Stage != riaStageHandedOver || res.Relay != host || !riaSameLines(res.Lines, lines...) || res.AtMS <= 0 {
-		t.Fatalf("the run's record: %+v", res)
-	}
-	if got := riaNames(t, riaStagedDir(ws)); len(got) != 0 || riaExists(riaMarkerPath(ws)) {
-		t.Fatalf("a finished run left %v staged, marker %v", got, riaExists(riaMarkerPath(ws)))
-	}
+	return res
 }
 
 // riaAwaitFor is the board's wait, given up after d. The wait has to end when
@@ -132,8 +139,8 @@ func TestRIAFinishHandsThePortToTheRelay(t *testing.T) {
 	}
 	lines, raws := riaStage(t, c, host, 1, 2)
 
-	h, err := c.Finish(ctx)
-	if err != nil || !h.Done || h.Relay != host || !riaSameLines(h.Lines, lines...) || len(h.Failed) != 0 {
+	h, err := c.Finish(ctx, host, lines)
+	if err != nil || !h.Done || h.Relay != host || !riaSameLines(h.Lines, lines...) || !riaSameLines(h.Confirmed, lines...) || len(h.Failed) != 0 {
 		t.Fatalf("Finish: %+v, %v", h, err)
 	}
 	riaAwait(t, h)
@@ -168,10 +175,15 @@ func TestRIAFinishHandsThePortToTheRelay(t *testing.T) {
 	if err := riaAwaitFor(t, 700*time.Millisecond, otherKey); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting for a relay with another key: %v", err)
 	}
-	// What "the relay reports its lines" means: every one that was installed.
-	oneMore := append(append([]riaLine(nil), lines...), riaLine{LineID: strings.Repeat("0f", 16)})
-	if err := riaRelayReports(ws, oneMore); err == nil || !strings.Contains(err.Error(), "does not report line "+strings.Repeat("0f", 16)) {
+	// What "the relay reports its lines" means: every one that was installed,
+	// each with the descriptor that was installed.
+	oneMore := append(append([]riaLine(nil), lines...), riaLine{LineID: strings.Repeat("0f", 16), Digest: strings.Repeat("0f", 32)})
+	if _, err := riaRelayReports(ws, oneMore); err == nil || !strings.Contains(err.Error(), "does not report line "+strings.Repeat("0f", 16)) {
 		t.Fatalf("a relay that misses a line: %v", err)
+	}
+	otherDescriptor := []riaLine{lines[0], {LineID: lines[1].LineID, Digest: lines[0].Digest}}
+	if _, err := riaRelayReports(ws, otherDescriptor); err == nil || !strings.Contains(err.Error(), "reports line "+lines[1].LineID+" with another descriptor") {
+		t.Fatalf("a relay that serves another descriptor for a line: %v", err)
 	}
 	if err := riaAwaitRelay(ctx, riaHandover{}); err == nil {
 		t.Fatal("waited for a relay without an identity")
@@ -189,17 +201,31 @@ func TestRIAFinishHandsThePortToTheRelay(t *testing.T) {
 	if err := riaStartWorkspace(ws, 20*time.Second, &out); err != nil || !strings.Contains(out.String(), "The relay is already running at "+host.URL) {
 		t.Fatalf("relay start beside the running relay: %v\n%s", err, out.String())
 	}
-	// A run whose record is missing beside a running relay is not papered over:
-	// the store is the relay's, so nothing can be compared.
-	if err := os.WriteFile(riaMarkerPath(ws), []byte("committing\n"), 0o600); err != nil {
+
+	// A run that was confirmed and never recorded as finished, beside the
+	// running relay: relay start goes by what the relay itself reports, by
+	// line and descriptor, and does not need the store for it.
+	if err := os.Remove(riaResultPath(ws)); err != nil {
 		t.Fatal(err)
 	}
-	if err := riaStartWorkspace(ws, 20*time.Second, &out); err == nil || !strings.Contains(err.Error(), "stop the relay, then run this again") {
-		t.Fatalf("relay start beside a running relay with a marker: %v", err)
+	riaWriteRun(t, ws, riaManifest{V: 1, Relay: host, Lines: oneMore})
+	out.Reset()
+	if err := riaStartWorkspace(ws, 20*time.Second, &out); err == nil || !strings.Contains(err.Error(), "the relay does not report line "+strings.Repeat("0f", 16)) || !strings.Contains(err.Error(), "Stop the relay, then run this again") {
+		t.Fatalf("relay start beside a relay that lacks a confirmed line: %v\n%s", err, out.String())
 	}
-	if err := os.Remove(riaMarkerPath(ws)); err != nil {
-		t.Fatal(err)
+	if !riaExists(riaMarkerPath(ws)) || riaExists(riaResultPath(ws)) {
+		t.Fatal("relay start beside a relay that lacks a confirmed line changed the run's records")
 	}
+	riaWriteRun(t, ws, riaManifest{V: 1, Relay: host, Lines: otherDescriptor})
+	if err := riaStartWorkspace(ws, 20*time.Second, &out); err == nil || !strings.Contains(err.Error(), "with another descriptor") || riaExists(riaResultPath(ws)) {
+		t.Fatalf("relay start beside a relay that serves another descriptor: %v", err)
+	}
+	riaWriteRun(t, ws, riaManifest{V: 1, Relay: host, Lines: lines})
+	out.Reset()
+	if err := riaStartWorkspace(ws, 20*time.Second, &out); err != nil || !strings.Contains(out.String(), "The run is now recorded as finished.") || strings.Contains(out.String(), "Note:") {
+		t.Fatalf("relay start beside a relay that serves the confirmed run: %v\n%s", err, out.String())
+	}
+	riaHandedOver(t, ws, host, lines...)
 
 	// After a reboot nothing runs. relay start brings the relay back with what
 	// it had, and may be run twice.
@@ -236,8 +262,45 @@ func TestRIAFinishHandsThePortToTheRelay(t *testing.T) {
 	other, _ := riaTestLine(t, host, 1)
 	_, _, err = c2.Line(ctx, other)
 	riaRefused(t, "another descriptor for an installed line", err, http.StatusConflict, "line-exists")
-	_, err = c2.Finish(ctx)
+	_, err = c2.Finish(ctx, host, lines)
 	riaRefused(t, "finish with nothing staged", err, http.StatusConflict, "stage")
+
+	// A second run in the same folder, with the relay stopped. An installed
+	// line may be named again with the descriptor it has, and not with another.
+	raw3, line3 := riaTestLine(t, host, 3)
+	if _, _, err := c2.Line(ctx, raw3); err != nil {
+		t.Fatal(err)
+	}
+	other1, otherLine1 := riaTestLine(t, host, 1)
+	_, err = c2.Finish(ctx, host, []riaLine{otherLine1, line3})
+	riaRefused(t, "a run naming an installed line with another descriptor", err, http.StatusConflict, "other-lines")
+	// Nor when that other descriptor lies in the staged folder, put there by
+	// hand: the line is installed, and installing never replaces a line.
+	staged1 := filepath.Join(riaStagedDir(ws), lines[0].LineID+".cbor")
+	if err := os.WriteFile(staged1, other1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c2.Finish(ctx, host, []riaLine{otherLine1, line3})
+	riaRefused(t, "a run naming another descriptor staged over an installed line", err, http.StatusConflict, "other-lines")
+	if riaExists(riaMarkerPath(ws)) {
+		t.Fatal("a refused finish recorded a run")
+	}
+	if err := os.Remove(staged1); err != nil {
+		t.Fatal(err)
+	}
+	second := []riaLine{lines[0], line3}
+	h2, err := c2.Finish(ctx, host, second)
+	if err != nil || !h2.Done || !riaSameLines(h2.Confirmed, second...) || !riaSameLines(h2.Lines, lines[0], lines[1], line3) {
+		t.Fatalf("finish of a second run: %+v, %v", h2, err)
+	}
+	riaAwait(t, h2)
+	if err := r2.wait(30 * time.Second); err != nil {
+		t.Fatalf("the agent after the second hand-over: %v", err)
+	}
+	if res := riaReadResult(t, ws); res.Stage != riaStageHandedOver || !riaSameLines(res.Confirmed, second...) || !riaSameLines(res.Lines, lines[0], lines[1], line3) {
+		t.Fatalf("the second run's record: %+v", res)
+	}
+	riaRelayServes(t, ws, host, lines[0], lines[1], line3)
 }
 
 // The answer to finish never reaches the board. The agent hands over all the
@@ -249,8 +312,12 @@ func TestRIAFinishWhoseAnswerIsNotRead(t *testing.T) {
 	r, c, host := riaAgentWithIdentity(t, ws, b, nil)
 	lines, _ := riaStage(t, c, host, 1, 2)
 
+	body, err := json.Marshal(map[string]any{"lines": lines})
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn := r.rawConn(b)
-	fmt.Fprint(conn, "POST /v1/finish HTTP/1.1\r\nHost: agent\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	fmt.Fprintf(conn, "POST /v1/finish HTTP/1.1\r\nHost: agent\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 	_ = conn.Close()
 
 	// All the board has is the relay identity it asked for.
@@ -284,7 +351,7 @@ func TestRIAFinishGivenUpOnWhileInstalling(t *testing.T) {
 		cancel()
 	}()
 	begun := time.Now()
-	if _, err := c.Finish(short); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, context.Canceled) || time.Since(begun) > 5*time.Second {
+	if _, err := c.Finish(short, host, lines); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, context.Canceled) || time.Since(begun) > 5*time.Second {
 		t.Fatalf("a finish given up on: %v after %s", err, time.Since(begun))
 	}
 	// Asked again, the agent says where it is.
@@ -318,12 +385,12 @@ func TestRIAFinishWithALineThatFails(t *testing.T) {
 	lines, _ := riaStage(t, c, host, 1, 2)
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		h, err := c.Finish(ctx)
-		if err != nil || h.Done || h.Relay != host || !riaSameLines(h.Lines, lines[0]) || len(h.Failed) != 1 || h.Failed[0].LineID != lines[1].LineID || !strings.Contains(h.Failed[0].Error, "the disk is full") {
+		h, err := c.Finish(ctx, host, lines)
+		if err != nil || h.Done || h.Relay != host || !riaSameLines(h.Lines, lines[0]) || !riaSameLines(h.Confirmed, lines...) || len(h.Failed) != 1 || h.Failed[0].LineID != lines[1].LineID || !strings.Contains(h.Failed[0].Error, "the disk is full") {
 			t.Fatalf("finish, attempt %d: %+v, %v", attempt, h, err)
 		}
 		st := riaMustState(t, c)
-		if st.Stage != riaStageCommitting || st.RelayRunning || !riaSameLines(st.Installed, lines[0]) || !riaSameLines(st.Staged, lines...) {
+		if st.Stage != riaStageCommitting || st.RelayRunning || !riaSameLines(st.Installed, lines[0]) || !riaSameLines(st.Staged, lines...) || !riaSameLines(st.Confirmed, lines...) {
 			t.Fatalf("the state after attempt %d: %+v", attempt, st)
 		}
 	}
@@ -338,7 +405,7 @@ func TestRIAFinishWithALineThatFails(t *testing.T) {
 	}
 
 	healed.Store(true)
-	h, err := c.Finish(ctx)
+	h, err := c.Finish(ctx, host, lines)
 	if err != nil || !h.Done || !riaSameLines(h.Lines, lines...) || len(h.Failed) != 0 {
 		t.Fatalf("finish once the line can be installed: %+v, %v", h, err)
 	}
@@ -361,7 +428,7 @@ func TestRIAStoppedWhileInstallingIsCompletedOnTheHost(t *testing.T) {
 	ctx := context.Background()
 	r, c, host := riaAgentWithIdentity(t, ws, b, nil)
 	lines, _ := riaStage(t, c, host, 1, 2)
-	if h, err := c.Finish(ctx); err != nil || h.Done {
+	if h, err := c.Finish(ctx, host, lines); err != nil || h.Done {
 		t.Fatalf("finish: %+v, %v", h, err)
 	}
 	if err := r.stop(); err != nil {
@@ -410,7 +477,7 @@ func TestRIAStoppedWhileInstallingIsCompletedByTheNextAgent(t *testing.T) {
 	ctx := context.Background()
 	r, c, host := riaAgentWithIdentity(t, ws, b, nil)
 	lines, _ := riaStage(t, c, host, 1, 2)
-	if h, err := c.Finish(ctx); err != nil || h.Done {
+	if h, err := c.Finish(ctx, host, lines); err != nil || h.Done {
 		t.Fatalf("finish: %+v, %v", h, err)
 	}
 	r.stop()
@@ -421,7 +488,7 @@ func TestRIAStoppedWhileInstallingIsCompletedByTheNextAgent(t *testing.T) {
 	if st := riaMustState(t, c2); st.Stage != riaStageCommitting {
 		t.Fatalf("the stage of the next agent: %q", st.Stage)
 	}
-	h, err := c2.Finish(ctx)
+	h, err := c2.Finish(ctx, host, lines)
 	if err != nil || !h.Done || !riaSameLines(h.Lines, lines...) {
 		t.Fatalf("finish through the next agent: %+v, %v", h, err)
 	}
@@ -445,7 +512,7 @@ func TestRIARelayThatDoesNotComeUp(t *testing.T) {
 	b := newRIABoard(t)
 	r, c, host := riaAgentWithIdentity(t, ws, b, nil)
 	lines, _ := riaStage(t, c, host, 1)
-	h, err := c.Finish(context.Background())
+	h, err := c.Finish(context.Background(), host, lines)
 	if err != nil || !h.Done {
 		t.Fatalf("Finish: %+v, %v", h, err)
 	}
@@ -570,8 +637,8 @@ func TestRIARelayListensWhereItWasTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	riaStage(t, c, host, 1)
-	if _, err := c.Finish(ctx); err != nil {
+	lines, _ := riaStage(t, c, host, 1)
+	if _, err := c.Finish(ctx, host, lines); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.wait(30 * time.Second); err == nil || !strings.Contains(err.Error(), "the test starts no relay") {
@@ -606,8 +673,8 @@ func TestRIARelayListensWhereItWasTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	riaStage(t, c2, host2, 1)
-	if _, err := c2.Finish(ctx); err != nil {
+	lines2, _ := riaStage(t, c2, host2, 1)
+	if _, err := c2.Finish(ctx, host2, lines2); err != nil {
 		t.Fatal(err)
 	}
 	_ = r2.wait(30 * time.Second)
@@ -630,28 +697,60 @@ func TestRIAInstallNeverReplacesALine(t *testing.T) {
 	b := newRIABoard(t)
 	r, c, host := riaAgentWithIdentity(t, ws, b, nil)
 	lines, _ := riaStage(t, c, host, 1)
-	if h, err := c.Finish(context.Background()); err != nil || !h.Done {
+	if h, err := c.Finish(context.Background(), host, lines); err != nil || !h.Done {
 		t.Fatalf("Finish: %+v, %v", h, err)
 	}
 	_ = r.wait(30 * time.Second)
-	// The same descriptor again is skipped, as often as it is tried.
+	// The relay did not start, so the run is still recorded as confirmed. The
+	// same descriptor again is satisfied by the store, as often as it is tried.
+	m, found, err := riaLoadManifest(ws)
+	if err != nil || !found || m.Relay != host || !riaSameLines(m.Lines, lines...) {
+		t.Fatalf("the record of the confirmed run: %+v, %v, %v", m, found, err)
+	}
 	for i := 0; i < 2; i++ {
-		installed, failed, err := riaInstallStaged(ws, host)
+		installed, failed, err := riaInstallConfirmed(ws, m)
 		if err != nil || len(failed) != 0 || !riaSameLines(installed, lines...) {
 			t.Fatalf("installing an installed line again: %v, %v, %v", installed, failed, err)
 		}
 	}
-	// Another descriptor under the same line.
+	// Another descriptor staged under the same line changes nothing: the line
+	// is installed with the descriptor that was confirmed.
 	other, otherLine := riaTestLine(t, host, 1)
 	if err := os.WriteFile(filepath.Join(riaStagedDir(ws), lines[0].LineID+".cbor"), other, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	installed, failed, err := riaInstallStaged(ws, host)
+	if installed, failed, err := riaInstallConfirmed(ws, m); err != nil || len(failed) != 0 || !riaSameLines(installed, lines...) {
+		t.Fatalf("installing with another descriptor staged: %v, %v, %v", installed, failed, err)
+	}
+	// A run that confirmed another descriptor for a line that is installed
+	// fails for that line, and the installed line stays as it is.
+	riaWriteRun(t, ws, riaManifest{V: 1, Relay: host, Lines: []riaLine{otherLine}})
+	m2, _, err := riaLoadManifest(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, failed, err := riaInstallConfirmed(ws, m2)
 	if err != nil || len(failed) != 1 || failed[0].LineID != otherLine.LineID || !strings.Contains(failed[0].Error, "already installed with another descriptor") || !riaSameLines(installed, lines...) {
 		t.Fatalf("installing another descriptor over a line: %v, %v, %v", installed, failed, err)
 	}
 	var out bytes.Buffer
 	if err := riaStartWorkspace(ws, time.Second, &out); err == nil || !strings.Contains(err.Error(), "not every line could be installed; nothing was started") {
-		t.Fatalf("relay start with another descriptor staged over a line: %v", err)
+		t.Fatalf("relay start with another descriptor confirmed over a line: %v", err)
+	}
+	if again, err := riaInstalledLines(ws); err != nil || !riaSameLines(again, lines...) {
+		t.Fatalf("the store afterwards: %v, %v", again, err)
+	}
+}
+
+// riaWriteRun puts the record of a confirmed run into a folder by hand, in
+// place of whatever record is there.
+func riaWriteRun(t *testing.T, ws string, m riaManifest) {
+	t.Helper()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(riaMarkerPath(ws), raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

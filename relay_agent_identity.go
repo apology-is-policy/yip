@@ -90,6 +90,13 @@ type riaIdentityFile struct {
 
 const riaIdentityTmp = "identity.tmp-"
 
+// riaIsIdentityScratch reports whether name is one riaCreateIdentity gives
+// its scratch file: the prefix and sixteen lower-case hex digits.
+func riaIsIdentityScratch(name string) bool {
+	rest, ok := strings.CutPrefix(name, riaIdentityTmp)
+	return ok && len(rest) == 16 && riaLowerHex(rest)
+}
+
 // riaLoadOrCreateIdentity returns the identity in dir, making it on a first
 // start. A later start with another owner is refused: replacing the owner is
 // a separate local step, and nothing here does it.
@@ -98,10 +105,12 @@ func riaLoadOrCreateIdentity(dir string, owner ed25519.PublicKey) (riaIdentity, 
 		return riaIdentity{}, err
 	}
 	// What a first start left behind when it was stopped before its file had
-	// a name. It never held an identity anyone was told about.
+	// a name. It never held an identity anyone was told about. Only names of
+	// exactly the form riaCreateIdentity makes are removed: anything else
+	// that begins the same way is somebody else's file.
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), riaIdentityTmp) && e.Type().IsRegular() {
+			if riaIsIdentityScratch(e.Name()) && e.Type().IsRegular() {
 				_ = os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}

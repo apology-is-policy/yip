@@ -233,10 +233,10 @@ func TestRIAEveryOperationHasItsStages(t *testing.T) {
 
 	// fresh: there is no relay identity a line could name, and nothing to finish.
 	elsewhere := wizardHost{Version: 1, URL: "https://127.0.0.1:9", Pin: strings.Repeat("ab", 32)}
-	anyLine, _ := riaTestLine(t, elsewhere, 0x55)
+	anyLine, anyID := riaTestLine(t, elsewhere, 0x55)
 	_, _, err := c.Line(ctx, anyLine)
 	riaRefused(t, "a line in fresh", err, http.StatusConflict, "stage")
-	_, err = c.Finish(ctx)
+	_, err = c.Finish(ctx, elsewhere, []riaLine{anyID})
 	riaRefused(t, "finish in fresh", err, http.StatusConflict, "stage")
 	if st := riaMustState(t, c); st.Stage != riaStageFresh {
 		t.Fatalf("stage %q after refusals in fresh", st.Stage)
@@ -247,7 +247,7 @@ func TestRIAEveryOperationHasItsStages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Finish(ctx)
+	_, err = c.Finish(ctx, host, []riaLine{anyID})
 	riaRefused(t, "finish in identity", err, http.StatusConflict, "stage")
 	if riaExists(riaMarkerPath(ws)) {
 		t.Fatal("a refused finish left its marker")
@@ -262,7 +262,7 @@ func TestRIAEveryOperationHasItsStages(t *testing.T) {
 	if _, _, err := c.Line(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
-	h, err := c.Finish(ctx)
+	h, err := c.Finish(ctx, host, []riaLine{line})
 	if err != nil || h.Done || len(h.Failed) != 1 || h.Failed[0].LineID != line.LineID || !strings.Contains(h.Failed[0].Error, "the disk is full") {
 		t.Fatalf("finish with a line that fails: %+v, %v", h, err)
 	}
@@ -310,7 +310,7 @@ func TestRIAOneOperationAtATime(t *testing.T) {
 	}
 	first := make(chan answer, 1)
 	go func() {
-		h, err := c.Finish(ctx)
+		h, err := c.Finish(ctx, host, []riaLine{line})
 		first <- answer{h, err}
 	}()
 	select {
@@ -325,7 +325,7 @@ func TestRIAOneOperationAtATime(t *testing.T) {
 	_, err = c.Identity(ctx, host.URL, false)
 	riaRefused(t, "identity while finish runs", err, http.StatusServiceUnavailable, "busy")
 	riaRefused(t, "abort while finish runs", c.Abort(ctx), http.StatusServiceUnavailable, "busy")
-	_, err = c.Finish(ctx)
+	_, err = c.Finish(ctx, host, []riaLine{line})
 	riaRefused(t, "a second finish while finish runs", err, http.StatusServiceUnavailable, "busy")
 	if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Staged, line) {
 		t.Fatalf("the state while finish runs: %+v", st)
@@ -561,8 +561,8 @@ func TestRIALineOperation(t *testing.T) {
 	}
 	_, err = c2.State(ctx)
 	riaRefused(t, "state with a staged file for another relay", err, http.StatusInternalServerError, "internal")
-	_, err = c2.Finish(ctx)
-	riaRefused(t, "finish with a staged file for another relay", err, http.StatusInternalServerError, "internal")
+	_, err = c2.Finish(ctx, host, []riaLine{line1, line2})
+	riaRefused(t, "finish with a staged file for another relay", err, http.StatusConflict, "bad-staged")
 	if riaExists(riaMarkerPath(ws)) {
 		t.Fatal("a refused finish left its marker")
 	}
@@ -574,16 +574,16 @@ func TestRIALineOperation(t *testing.T) {
 	}
 	_, err = c2.State(ctx)
 	riaRefused(t, "state with a staged file that names another line", err, http.StatusInternalServerError, "internal")
-	_, err = c2.Finish(ctx)
-	riaRefused(t, "finish with a staged file that names another line", err, http.StatusInternalServerError, "internal")
+	_, err = c2.Finish(ctx, host, []riaLine{line1, line2})
+	riaRefused(t, "finish with a staged file that names another line", err, http.StatusConflict, "bad-staged")
 	if riaExists(riaMarkerPath(ws)) || riaExists(filepath.Join(riaRelayDir(ws), "lines")) {
 		t.Fatal("a refused finish went past the point of no return")
 	}
 	if err := os.WriteFile(path1, flipped, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c2.Finish(ctx)
-	riaRefused(t, "finish with a staged file that does not verify", err, http.StatusInternalServerError, "internal")
+	_, err = c2.Finish(ctx, host, []riaLine{line1, line2})
+	riaRefused(t, "finish with a staged file that does not verify", err, http.StatusConflict, "bad-staged")
 	if riaExists(riaMarkerPath(ws)) {
 		t.Fatal("a refused finish left its marker")
 	}
@@ -1022,7 +1022,7 @@ func TestRIAIdleExitWhileCommittingKeepsTheLines(t *testing.T) {
 	if _, _, err := c.Line(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
-	if h, err := c.Finish(ctx); err != nil || h.Done {
+	if h, err := c.Finish(ctx, host, []riaLine{line}); err != nil || h.Done {
 		t.Fatalf("finish: %+v, %v", h, err)
 	}
 	if err := r.wait(idle + 10*time.Second); err != nil {
@@ -1245,7 +1245,7 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 	// Identity.
 	other := host
 	other.URL = "https://127.0.0.1:10"
-	if _, err := with("/v1/identity", 200, js(other)).Identity(ctx, host.URL, false); err == nil || !strings.Contains(err.Error(), "another relay identity") {
+	if _, err := with("/v1/identity", 200, js(other)).Identity(ctx, host.URL, false); !errors.Is(err, errRIAOutcomeUnknown) || !strings.Contains(err.Error(), "another relay identity") {
 		t.Fatalf("an answer with another address: %v", err)
 	}
 	tunnel := wizardHost{Version: 1, URL: "https://relay.example.org/v1/tunnel", Pin: host.Pin, Tunnel: true}
@@ -1267,7 +1267,7 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 	// Line.
 	wrongID := line
 	wrongID.LineID = otherLine.LineID
-	if _, _, err := with("/v1/line", 200, js(wrongID)).Line(ctx, raw); err == nil || !strings.Contains(err.Error(), "staged another line") {
+	if _, _, err := with("/v1/line", 200, js(wrongID)).Line(ctx, raw); !errors.Is(err, errRIAOutcomeUnknown) || !strings.Contains(err.Error(), "staged another line") {
 		t.Fatalf("an answer naming another line: %v", err)
 	}
 	wrongDigest := line
@@ -1289,31 +1289,156 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 		t.Fatalf("a bad line: %v, %d request(s) sent", err, requests.Load()-before)
 	}
 
-	// Finish.
-	if _, err := with("/v1/finish", 200, js(riaHandover{Done: true, Relay: noPin})).Finish(ctx); err == nil || !strings.Contains(err.Error(), "no usable relay identity") {
-		t.Fatalf("a hand-over without a usable relay: %v", err)
+	// Finish. The answer is compared with the relay identity and the lines
+	// this side asked to confirm; the order they are given in does not matter.
+	want := []riaLine{line, otherLine}
+	earlier := riaLine{LineID: strings.Repeat("0e", 16), Digest: strings.Repeat("ee", 32)}
+	done := riaHandover{Done: true, Relay: host, Confirmed: want, Lines: want}
+	partial := riaHandover{Relay: host, Confirmed: want, Lines: []riaLine{line}, Failed: []riaFailure{{LineID: otherLine.LineID, Error: "full"}}}
+	finish := func(h riaHandover) (riaHandover, error) {
+		t.Helper()
+		return with("/v1/finish", 200, js(h)).Finish(ctx, host, []riaLine{otherLine, line})
 	}
-	if h, err := with("/v1/finish", 200, js(riaHandover{Relay: host, Failed: []riaFailure{{LineID: line.LineID, Error: "full"}}})).Finish(ctx); err != nil || h.Done || len(h.Failed) != 1 {
+	if h, err := finish(done); err != nil || !h.Done || h.Relay != host || !riaSameLines(h.Lines, want...) || !riaSameLines(h.Confirmed, want...) {
+		t.Fatalf("a good hand-over: %+v, %v", h, err)
+	}
+	// The relay may hold lines of earlier runs.
+	withEarlier := done
+	withEarlier.Lines = []riaLine{earlier, line, otherLine}
+	if h, err := finish(withEarlier); err != nil || !h.Done || len(h.Lines) != 3 {
+		t.Fatalf("a hand-over with a line of an earlier run: %+v, %v", h, err)
+	}
+	if h, err := finish(partial); err != nil || h.Done || len(h.Failed) != 1 || h.Failed[0].LineID != otherLine.LineID {
 		t.Fatalf("an answer with a failed line: %+v, %v", h, err)
 	}
-	if h, err := with("/v1/finish", 200, js(riaHandover{Done: true, Relay: host, Lines: []riaLine{line}})).Finish(ctx); err != nil || !h.Done || h.Relay != host || !riaSameLines(h.Lines, line) {
-		t.Fatalf("a good hand-over: %+v, %v", h, err)
+	// A line that failed because it is installed with another descriptor is
+	// in the store and is not installed as asked.
+	overAnother := partial
+	overAnother.Lines = []riaLine{line, {LineID: otherLine.LineID, Digest: line.Digest}}
+	if h, err := finish(overAnother); err != nil || h.Done {
+		t.Fatalf("an answer with a line installed under another descriptor: %+v, %v", h, err)
+	}
+	var refusal *riaError
+	for name, h := range map[string]riaHandover{
+		"another relay pin":        func() riaHandover { h := done; h.Relay.Pin = strings.Repeat("cd", 32); return h }(),
+		"another relay address":    func() riaHandover { h := done; h.Relay = other; return h }(),
+		"the tunnel flag":          func() riaHandover { h := done; h.Relay.Tunnel = true; return h }(),
+		"no relay identity":        func() riaHandover { h := done; h.Relay = wizardHost{}; return h }(),
+		"a confirmed line missing": func() riaHandover { h := done; h.Confirmed = want[:1]; return h }(),
+		"one more line confirmed":  func() riaHandover { h := done; h.Confirmed = []riaLine{earlier, line, otherLine}; return h }(),
+		"another descriptor confirmed": func() riaHandover {
+			h := done
+			h.Confirmed = []riaLine{line, {LineID: otherLine.LineID, Digest: line.Digest}}
+			return h
+		}(),
+		"nothing confirmed":                 func() riaHandover { h := done; h.Confirmed = nil; return h }(),
+		"a line confirmed twice":            func() riaHandover { h := done; h.Confirmed = []riaLine{line, line, otherLine}; return h }(),
+		"done with a line not installed":    func() riaHandover { h := done; h.Lines = want[:1]; return h }(),
+		"done with another descriptor":      func() riaHandover { h := done; h.Lines = overAnother.Lines; return h }(),
+		"done with a failed line":           func() riaHandover { h := done; h.Lines = partial.Lines; h.Failed = partial.Failed; return h }(),
+		"done and installed and failed":     func() riaHandover { h := done; h.Failed = partial.Failed; return h }(),
+		"a line listed twice":               func() riaHandover { h := done; h.Lines = []riaLine{line, line, otherLine}; return h }(),
+		"not done and nothing failed":       func() riaHandover { h := partial; h.Failed = nil; return h }(),
+		"not done and everything installed": func() riaHandover { h := done; h.Done = false; return h }(),
+		"a failure for a line not asked for": func() riaHandover {
+			h := partial
+			h.Failed = []riaFailure{{LineID: otherLine.LineID, Error: "full"}, {LineID: earlier.LineID, Error: "full"}}
+			return h
+		}(),
+		"a failure reported twice": func() riaHandover {
+			h := partial
+			h.Failed = []riaFailure{{LineID: otherLine.LineID, Error: "full"}, {LineID: otherLine.LineID, Error: "full"}}
+			return h
+		}(),
+		"a line installed and failed":         func() riaHandover { h := partial; h.Lines = want; return h }(),
+		"a line neither installed nor failed": func() riaHandover { h := partial; h.Lines = nil; return h }(),
+	} {
+		got, err := finish(h)
+		if !errors.Is(err, errRIAOutcomeUnknown) || errors.As(err, &refusal) || got.Done || got.Lines != nil {
+			t.Errorf("finish answered with %s: %+v, %v", name, got, err)
+		}
+	}
+	// What the board sends: the lines, sorted, and nothing else.
+	var sent atomic.Value
+	ln, requests = riaFakeAgent(t, b, func(r *http.Request, body []byte) (int, string) {
+		if r.URL.Path == "/v1/finish" {
+			sent.Store(r.Header.Get("Content-Type") + " " + string(body))
+			return http.StatusOK, js(done)
+		}
+		return http.StatusOK, string(goodState)
+	})
+	if c, err = riaDial(ctx, ln, b.hc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Finish(ctx, host, []riaLine{otherLine, line}); err != nil {
+		t.Fatal(err)
+	}
+	if got, wantBody := sent.Load(), "application/json "+js(map[string]any{"lines": want}); got != wantBody {
+		t.Fatalf("finish sent %q, want %q", got, wantBody)
+	}
+	// What cannot be a run is not sent at all.
+	before = requests.Load()
+	upper := riaLine{LineID: strings.Repeat("AB", 16), Digest: line.Digest}
+	for name, try := range map[string]func() error{
+		"no relay identity":       func() error { _, err := c.Finish(ctx, wizardHost{}, want); return err },
+		"an unusable relay":       func() error { _, err := c.Finish(ctx, noPin, want); return err },
+		"no line":                 func() error { _, err := c.Finish(ctx, host, nil); return err },
+		"a line twice":            func() error { _, err := c.Finish(ctx, host, []riaLine{line, line}); return err },
+		"a line without a digest": func() error { _, err := c.Finish(ctx, host, []riaLine{{LineID: line.LineID}}); return err },
+		"a line ID in capitals":   func() error { _, err := c.Finish(ctx, host, []riaLine{upper}); return err },
+	} {
+		if err := try(); err == nil || riaNeedsReconciling(err) || requests.Load() != before {
+			t.Errorf("finish with %s: %v, %d request(s) sent", name, err, requests.Load()-before)
+		}
+	}
+	if got := riaLineOf(bytes.Repeat([]byte{1}, 16), sha256.Sum256(nil)); got.LineID != strings.Repeat("01", 16) || got.Digest != hex.EncodeToString(sha256.New().Sum(nil)) {
+		t.Fatalf("riaLineOf: %+v", got)
 	}
 
 	// Abort.
-	if err := with("/v1/abort", 200, `{"aborted":false}`).Abort(ctx); err == nil || !strings.Contains(err.Error(), "did not confirm") {
+	if err := with("/v1/abort", 200, `{"aborted":false}`).Abort(ctx); !errors.Is(err, errRIAOutcomeUnknown) || !strings.Contains(err.Error(), "did not confirm") {
 		t.Fatalf("an abort that was not confirmed: %v", err)
 	}
 	if err := with("/v1/abort", 200, `{"aborted":true}`).Abort(ctx); err != nil {
 		t.Fatalf("a confirmed abort: %v", err)
 	}
 
-	// Answers that are no answers.
-	var refusal *riaError
-	if err := with("/v1/abort", 409, `{"error":"stage","message":"not possible"}`).Abort(ctx); !errors.As(err, &refusal) || refusal.Status != 409 || refusal.Code != "stage" || refusal.Message != "not possible" {
+	// Answers that are no answers. For an operation that changes something,
+	// only a refusal the agent sends before it has changed anything says
+	// "not done"; everything else is an outcome to reconcile.
+	if err := with("/v1/abort", 409, `{"error":"stage","message":"not possible"}`).Abort(ctx); !errors.As(err, &refusal) || refusal.Status != 409 || refusal.Code != "stage" || refusal.Message != "not possible" || riaNeedsReconciling(err) {
 		t.Fatalf("a refusal: %v", err)
 	}
-	if err := with("/v1/abort", 500, `oops`).Abort(ctx); err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), "HTTP 500") {
+	for code, status := range riaRefusals {
+		err := with("/v1/abort", status, js(riaErrorBody{Code: code, Message: "no"})).Abort(ctx)
+		if !errors.As(err, &refusal) || refusal.Status != status || refusal.Code != code || riaNeedsReconciling(err) {
+			t.Errorf("the refusal %d %s: %v", status, code, err)
+		}
+	}
+	incomplete := with("/v1/finish", 500, `{"error":"incomplete","message":"the store is held"}`)
+	if _, err := incomplete.Finish(ctx, host, want); !errors.Is(err, errRIAIncomplete) || errors.Is(err, errRIAOutcomeUnknown) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "the store is held") || !riaNeedsReconciling(err) {
+		t.Fatalf("an operation the agent did not complete: %v", err)
+	}
+	for name, answer := range map[string]struct {
+		status int
+		reply  string
+	}{
+		"an error without a code":            {500, `oops`},
+		"an internal error":                  {500, `{"error":"internal","message":"the disk"}`},
+		"a code this board does not know":    {409, `{"error":"something-new","message":"x"}`},
+		"a refusal with another status":      {500, `{"error":"stage","message":"x"}`},
+		"busy with another status":           {409, `{"error":"busy","message":"x"}`},
+		"incomplete with a refusal's status": {409, `{"error":"incomplete","message":"x"}`},
+		"an answer that is not JSON":         {200, `oops`},
+		"an answer over 1 MiB":               {200, `{"aborted":true,"pad":"` + strings.Repeat("a", riaMaxReply) + `"}`},
+		"an abort that was not confirmed":    {200, `{"aborted":false}`},
+	} {
+		err := with("/v1/abort", answer.status, answer.reply).Abort(ctx)
+		if !errors.Is(err, errRIAOutcomeUnknown) || errors.Is(err, errRIAIncomplete) || errors.As(err, &refusal) || !riaNeedsReconciling(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := with("/v1/abort", 500, `oops`).Abort(ctx); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("an error without a code: %v", err)
 	}
 	if err := with("/v1/abort", 200, `oops`).Abort(ctx); err == nil || !strings.Contains(err.Error(), "cannot be read") {
@@ -1322,11 +1447,45 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 	if err := with("/v1/abort", 200, `{"aborted":true,"pad":"`+strings.Repeat("a", riaMaxReply)+`"}`).Abort(ctx); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("an answer over 1 MiB: %v", err)
 	}
+	if riaNeedsReconciling(nil) || riaNeedsReconciling(errors.New("something else")) || riaNeedsReconciling(&riaError{Status: 409, Code: "stage"}) {
+		t.Fatal("riaNeedsReconciling is true for an error that leaves nothing to reconcile")
+	}
+	// Reading the state changes nothing, so there is no outcome to be unknown
+	// about: a state that cannot be had is an error and no more.
+	stateAfterDial := func(status int, reply string) *riaConn {
+		t.Helper()
+		var asked atomic.Int32
+		ln, _ := riaFakeAgent(t, b, func(*http.Request, []byte) (int, string) {
+			if asked.Add(1) == 1 {
+				return http.StatusOK, string(goodState)
+			}
+			return status, reply
+		})
+		c, err := riaDial(ctx, ln, b.hc)
+		if err != nil {
+			t.Fatalf("riaDial: %v", err)
+		}
+		return c
+	}
+	if _, err := stateAfterDial(500, `{"error":"internal","message":"a staged file"}`).State(ctx); !errors.As(err, &refusal) || refusal.Code != "internal" || riaNeedsReconciling(err) {
+		t.Fatalf("a state the agent could not give: %v", err)
+	}
+	for name, answer := range map[string]struct {
+		status int
+		reply  string
+	}{
+		"an error without a code":    {500, `oops`},
+		"an answer that is not JSON": {200, `oops`},
+	} {
+		if _, err := stateAfterDial(answer.status, answer.reply).State(ctx); err == nil || riaNeedsReconciling(err) || errors.As(err, &refusal) {
+			t.Errorf("a state answered with %s: %v", name, err)
+		}
+	}
 	// A request that was sent and never answered: the outcome is unknown.
-	if err := with("/v1/abort", 0, "").Abort(ctx); !errors.Is(err, errRIAOutcomeUnknown) {
+	if err := with("/v1/abort", 0, "").Abort(ctx); !errors.Is(err, errRIAOutcomeUnknown) || !strings.Contains(err.Error(), "no answer arrived") {
 		t.Fatalf("a request without an answer: %v", err)
 	}
-	if _, err := with("/v1/finish", 0, "").Finish(ctx); !errors.Is(err, errRIAOutcomeUnknown) {
+	if _, err := with("/v1/finish", 0, "").Finish(ctx, host, want); !errors.Is(err, errRIAOutcomeUnknown) {
 		t.Fatalf("a finish without an answer: %v", err)
 	}
 	// The same when the caller gives up while waiting, and when the vault locks.
@@ -1348,7 +1507,7 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	begun := time.Now()
-	if _, err := c.Finish(short); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) || time.Since(begun) > 2*time.Second {
+	if _, err := c.Finish(short, host, want); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) || time.Since(begun) > 2*time.Second {
 		t.Fatalf("a finish given up on: %v after %s", err, time.Since(begun))
 	}
 	c = slow()
@@ -1357,7 +1516,7 @@ func TestRIABoardChecksEveryAnswer(t *testing.T) {
 		_ = b.session.Lock(context.Background())
 	}()
 	begun = time.Now()
-	if _, err := c.Finish(ctx); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, ldrvault.ErrLocked) || time.Since(begun) > 2*time.Second {
+	if _, err := c.Finish(ctx, host, want); !errors.Is(err, errRIAOutcomeUnknown) || !errors.Is(err, ldrvault.ErrLocked) || time.Since(begun) > 2*time.Second {
 		t.Fatalf("a finish while the vault locks: %v after %s", err, time.Since(begun))
 	}
 }
