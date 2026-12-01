@@ -95,16 +95,33 @@ Install once on each machine. The installer places Yip, its matching Switchboard
 
 ## 3. Create the RHEL host and sign the Line
 
-Open **Actions → Set up a relay** on both machines. Choose the named entry in the **Step** selector. The folder fields come prefilled. Replace the entire value with the path in the table and check it on **Review** before choosing **Apply**. Each board acts on the computer where you opened it.
+### On RHEL over SSH — create the host identity
 
-| In whose Switchboard? | Step | What to enter and what happens next |
-| --- | --- | --- |
-| **RHEL** | **Create host identity** | Set **Private relay host folder** to `~/yip-trial/host` and **Public HTTPS URL** to your approved address, e.g. `https://relay.example.org:8443`. Leave **Use a WebSocket tunnel** off for direct office TLS. Apply. Transfer just `~/yip-trial/host/share/host.yip` to `~/yip-trial/exchange/host.yip` on the operator workstation over authenticated SFTP or your trusted channel. |
-| **Operator workstation** | **Prepare keys and sign line** | Compare the URL and `pin_spki_sha256` in the received `host.yip` with the RHEL copy (both can be opened as text). Enter `~/yip-trial/operator` for **Private operator setup folder** and `~/yip-trial/exchange/host.yip` for **Host identity from relay**. Leave the three locations under **Choose key storage** blank for file-backed trial keys. Apply. Send only `~/yip-trial/operator/share/line.desc.cbor` back to `~/yip-trial/exchange/line.desc.cbor` on RHEL. The roots and daily operator key stay with you. |
-| **RHEL** | **Provision on relay host** | Reuse `~/yip-trial/host` and enter `~/yip-trial/exchange/line.desc.cbor` for **Signed line from operator**. Apply. Expect **Provisioned line** with the Line ID. |
-| **RHEL** | **Start relay here** | Reuse `~/yip-trial/host`. For a non-loopback hostname, leaving **Listener address override** blank listens on all interfaces at the signed port. If your site assigned one interface, enter its IP and port here. Apply. The board hands this SSH terminal to the running relay. Leave it open while testing. |
+1. Open **Actions → Set up a relay** and select **Create host identity** in the **Step** menu.
+2. Replace **Private relay host folder** with `~/yip-trial/host`. In **Public HTTPS URL**, enter the hostname that both desks can reach and the approved port. For example, an internal server named `rhel-build` can use `https://rhel-build:8443`. Leave **Use a WebSocket tunnel** off for direct office TLS.
+3. Choose **Review → Apply**. The result names the file to send, `~/yip-trial/host/share/host.yip`. If you chose a different host folder, use the path printed by your board.
 
-If the wizard offers **Next step**, check the machine in the table before using it. To inspect the running process, open a second Switchboard over SSH. Choose **View → Relays → Relay operator**, select **Host a line → Inspect live relay**, and enter `~/yip-trial/host/relay` for **Relay data directory**.
+**If your RHEL screen now says “Prepare keys and sign line”, pause there.** **Next step** opens the next form on the same computer. Opening it does not generate keys. Leave the SSH window open and switch to your own workstation for the signing step.
+
+### On your workstation — receive the file and sign the Line
+
+1. Open your SFTP client on your workstation and connect to RHEL using your SSH login. **Download** the remote file `~/yip-trial/host/share/host.yip` to the local file `~/yip-trial/exchange/host.yip`. In each path, `~` means the home folder of the account on that side of the transfer. Open the files as text and compare the URL and full `pin_spki_sha256`.
+2. Open a **local terminal** on your workstation and launch its copy of Switchboard as in step 2 of this guide. Choose **Actions → Set up a relay**. Use the **Step** menu to select **Prepare keys and sign line** directly. The host identity already exists on RHEL.
+3. Enter the following values, review them and choose **Apply**.
+
+   | Field on your workstation | Value |
+   | --- | --- |
+   | **Private operator setup folder** | `~/yip-trial/operator` |
+   | **Host identity from relay** | `~/yip-trial/exchange/host.yip` |
+   | **Choose key storage** | Leave the three paths blank to generate the file-backed trial keys here. |
+
+4. When the result names `~/yip-trial/operator/share/line.desc.cbor`, use SFTP to **upload that one file** to `~/yip-trial/exchange/line.desc.cbor` on RHEL. Your two private roots and daily signing key stay on your workstation.
+
+### Back on RHEL — provision and start the relay
+
+1. Return to the original SSH window. Even if it is displaying **Prepare keys and sign line**, you can use **Step** to select **Provision on relay host** directly. Set **Private relay host folder** to the original `~/yip-trial/host` and **Signed line from operator** to the uploaded `~/yip-trial/exchange/line.desc.cbor`. Choose **Review → Apply** and look for **Provisioned line** and the Line ID.
+2. Choose **Start relay here** and reuse the same host folder. A blank **Listener address override** listens on all interfaces at the signed port for a non-loopback hostname. If your site assigned one interface, enter its IP and port. Choose **Review → Apply** and leave that SSH session open. The relay now runs in its foreground.
+3. Return to your **workstation’s Switchboard** for the verification and initialization in step 4 below. To inspect the live process on RHEL, open a second Switchboard over SSH, choose **View → Relays → Relay operator → Host a line → Inspect live relay**, and enter `~/yip-trial/host/relay` for **Relay data directory**.
 
 <details>
 <summary>Equivalent shell commands for host identity, signing, provisioning and foreground service</summary>
