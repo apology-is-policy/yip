@@ -43,4 +43,7 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
 fi
 mv -f "$stage" "$destination"
 [ "$("$destination" version)" = "$version" ]
+if [ "$(basename "$destination")" = yip ] && [ ! -e "$parent/git-remote-yip" ] && [ ! -L "$parent/git-remote-yip" ]; then
+    ln -s yip "$parent/git-remote-yip"
+fi
 echo "installed $destination ($version); restart clients at the coordinated boundary"

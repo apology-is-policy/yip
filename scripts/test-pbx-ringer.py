@@ -39,7 +39,7 @@ else:
     assert args[2] == '--allowedTools'
     tools = args[3].split(',')
     expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack', 'note', 'busy', 'presence',
-                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history', 'dispute', 'measure', 'attach', 'inbox', 'wait', 'call_status'}
+                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history', 'dispute', 'measure', 'attach', 'inbox', 'wait', 'call_status', 'modem_send_file', 'modem_receive_file', 'modem_git_fetch'}
     if '--dangerously-load-development-channels' in args:
         expected.add('channel_ack')
     assert set(tools) == {'mcp__yip__' + name for name in expected}

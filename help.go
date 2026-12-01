@@ -52,6 +52,7 @@ TRANSPORT SETUP AND DIAGNOSTICS
   yip trunk connect NAME --client-dir MEMBER    use an enrolled Central Office Line
   yip bay list                  inspect the workstation's shared equipment
   yip co help                   provision and operate a Central Office relay
+  yip modem help                exchange parcels, fetch a Git branch or open a named pipe
   yip trunk review --line LINE --dir CLIENT [--map EXT=ACTOR]
   yip trunk apply --line LINE --dir CLIENT --expect PLAN [--map EXT=ACTOR]
   yip trunk status|archive --line LINE       inspect routing or read earlier local history

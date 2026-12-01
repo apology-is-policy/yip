@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	s.collaboration = checked.Collaboration
 	s.bays = checked.Bays
 	s.callTools = checked.CallTools
+	s.modem = checked.Modem
 	if workspace != "" {
 		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
 			return err
@@ -287,7 +289,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	return syscall.Exec(executable, argv, os.Environ())
 }
 
-func pbxTools(channels, collaboration, bays, calls bool) []toolDef {
+func pbxTools(channels, collaboration, bays, calls, modems bool) []toolDef {
 	request := str("Optional stable 32-character lowercase hexadecimal request ID. Reuse for an interrupted write.")
 	defs := []toolDef{
 		{Name: "ring", Description: "Show calls awaiting this Extension.", InputSchema: obj(map[string]any{})},
@@ -298,6 +300,13 @@ func pbxTools(channels, collaboration, bays, calls bool) []toolDef {
 		{Name: "result", Description: "Look up this Extension's durable write receipt.", InputSchema: obj(map[string]any{"request_id": request}, "request_id")},
 		{Name: "deliveries", Description: "List up to 64 unacknowledged notices addressed to this Extension, oldest first.", InputSchema: obj(map[string]any{})},
 		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading its source call, broadcast, or Bay status.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
+	}
+	if modems {
+		peer := str("The consenting peer Extension on this Line")
+		defs = append(defs,
+			toolDef{Name: "modem_send_file", Description: "Send one regular file from this checkout to the named Extension after it accepts a parcel.", InputSchema: obj(map[string]any{"peer": peer, "path": str("File in this checkout")}, "peer", "path")},
+			toolDef{Name: "modem_receive_file", Description: "Accept one parcel from the named Extension into the private workstation inbox.", InputSchema: obj(map[string]any{"peer": peer}, "peer")},
+			toolDef{Name: "modem_git_fetch", Description: "Fetch one branch from a consenting peer's dedicated export into refs/yip/PEER/BRANCH.", InputSchema: obj(map[string]any{"peer": peer, "branch": str("Branch on the export")}, "peer", "branch")})
 	}
 	if calls {
 		defs = append(defs, pbxCallTools(request)...)
@@ -331,6 +340,28 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	r := pbxRequest{Op: name, Call: argStr(a, "call"), Peer: argStr(a, "peer"), Subject: argStr(a, "subject"), Body: argStr(a, "body"), RequestID: argStr(a, "request_id"), NoticeID: argStr(a, "id")}
+	if strings.HasPrefix(name, "modem_") {
+		if !s.pbx.modem {
+			return "", errors.New("PBX does not advertise Modems")
+		}
+		var argv []string
+		switch name {
+		case "modem_send_file":
+			argv = []string{"send", r.Peer, argStr(a, "path")}
+		case "modem_receive_file":
+			argv = []string{"receive", r.Peer}
+		case "modem_git_fetch":
+			argv = []string{"fetch", r.Peer, argStr(a, "branch")}
+		default:
+			return "", errors.New("unknown Modem operation")
+		}
+		var output bytes.Buffer
+		err := modemCommand(*s.pbx, argv, strings.NewReader(""), &output, &output)
+		if err != nil {
+			return "", fmt.Errorf("%w %s", err, strings.TrimSpace(output.String()))
+		}
+		return output.String(), nil
+	}
 	if pbxCallTool(name) {
 		if !s.pbx.callTools {
 			return "", errors.New("restart the PBX with this build to enable call tools")
