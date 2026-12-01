@@ -449,7 +449,7 @@ func (s *server) handle(req *rpcReq) {
 		s.reply(req.ID, map[string]any{})
 	case "tools/list":
 		if s.pbx != nil {
-			s.reply(req.ID, map[string]any{"tools": pbxTools(s.channelMode, s.pbx.collaboration, s.pbx.bays)})
+			s.reply(req.ID, map[string]any{"tools": pbxTools(s.channelMode, s.pbx.collaboration, s.pbx.bays, s.pbx.callTools)})
 		} else {
 			s.reply(req.ID, map[string]any{"tools": tools()})
 		}

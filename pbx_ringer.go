@@ -95,6 +95,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	s.trunk = checked.Trunk
 	s.collaboration = checked.Collaboration
 	s.bays = checked.Bays
+	s.callTools = checked.CallTools
 	if workspace != "" {
 		if err := checkPBXWorkspace(home, workspace, mode, s, checked); err != nil {
 			return err
@@ -286,7 +287,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	return syscall.Exec(executable, argv, os.Environ())
 }
 
-func pbxTools(channels, collaboration, bays bool) []toolDef {
+func pbxTools(channels, collaboration, bays, calls bool) []toolDef {
 	request := str("Optional stable 32-character lowercase hexadecimal request ID. Reuse for an interrupted write.")
 	defs := []toolDef{
 		{Name: "ring", Description: "Show calls awaiting this Extension.", InputSchema: obj(map[string]any{})},
@@ -298,6 +299,9 @@ func pbxTools(channels, collaboration, bays bool) []toolDef {
 		{Name: "deliveries", Description: "List up to 64 unacknowledged notices addressed to this Extension, oldest first.", InputSchema: obj(map[string]any{})},
 		{Name: "delivery_ack", Description: "Record a read receipt for one addressed notice after reading its source call, broadcast, or Bay status.", InputSchema: obj(map[string]any{"id": str("Exact PBX delivery ID")}, "id")},
 	}
+	if calls {
+		defs = append(defs, pbxCallTools(request)...)
+	}
 	if bays {
 		defs = append(defs, pbxBayTools()...)
 	}
@@ -306,6 +310,14 @@ func pbxTools(channels, collaboration, bays bool) []toolDef {
 		for i := range defs {
 			if defs[i].Name == "read" {
 				defs[i].InputSchema = obj(map[string]any{"call": str("Call ID"), "since": num("Number of turns to skip"), "since_note": num("Number of notes to skip")}, "call")
+			}
+		}
+	}
+	if calls {
+		for i := range defs {
+			if defs[i].Name == "read" {
+				defs[i].InputSchema = obj(map[string]any{"call": str("Call ID"), "since": num("Previous turn number"), "since_note": num("Previous note number"), "since_event": num("Previous attachment or state sequence")}, "call")
+				break
 			}
 		}
 	}
@@ -319,8 +331,17 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	r := pbxRequest{Op: name, Call: argStr(a, "call"), Peer: argStr(a, "peer"), Subject: argStr(a, "subject"), Body: argStr(a, "body"), RequestID: argStr(a, "request_id"), NoticeID: argStr(a, "id")}
-	switch name {
-	case "call", "say", "bye", "note", "broadcast_reply":
+	if pbxCallTool(name) {
+		if !s.pbx.callTools {
+			return "", errors.New("restart the PBX with this build to enable call tools")
+		}
+		if err := pbxCallArgs(&r, a); err != nil {
+			return "", err
+		}
+	}
+	switch r.Op {
+	case "inbox", "disputes", "wait":
+	case "call", "say", "bye", "note", "broadcast_reply", "measure", "dispute", "attach", "call_status":
 		if name == "broadcast_reply" {
 			r.Call = argStr(a, "id")
 		}
@@ -335,7 +356,7 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 			return "", errors.New("request_id must be 32 lowercase hexadecimal digits")
 		}
 	case "read":
-		for key, dest := range map[string]*int{"since": &r.After, "since_note": &r.AfterNote} {
+		for key, dest := range map[string]*int{"since": &r.After, "since_note": &r.AfterNote, "since_event": &r.AfterEvent} {
 			if n, ok := a[key]; ok {
 				v, ok := n.(float64)
 				if !ok || v < 0 || v != float64(int(v)) || int(v) < 0 {

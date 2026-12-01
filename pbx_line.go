@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +38,11 @@ type pbxBinding struct {
 	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
+	AfterEvent   int    `json:"after_event,omitempty"`
+	Related      string `json:"related,omitempty"`
+	Dispute      string `json:"dispute,omitempty"`
+	Filename     string `json:"filename,omitempty"`
+	Data         []byte `json:"data,omitempty"`
 	Bay          string `json:"bay,omitempty"`
 	Ticket       string `json:"ticket,omitempty"`
 	TTL          int    `json:"ttl_seconds,omitempty"`
@@ -248,6 +252,8 @@ func pbxAdd(ctx context.Context, dir string, line *pbxLine, ext string) (string,
 }
 
 type pbxWriteReceipt struct {
+	Dispute      string
+	MeasureRev   int64
 	Digest       string
 	Call         string
 	TurnCount    int64
@@ -258,10 +264,10 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 	open := ldrclient.OpenObserver
 	mutation := false
 	switch r.Op {
-	case "call", "say", "bye", "note", "broadcast_reply", "broadcast_read", "busy", "roadmap_post", "roadmap_at", "roadmap_clear":
+	case "dispute", "measure", "attach", "call_status", "call", "say", "bye", "note", "broadcast_reply", "broadcast_read", "busy", "roadmap_post", "roadmap_at", "roadmap_clear":
 		open = ldrclient.OpenClientWait
 		mutation = true
-	case "ring", "read", "result", "deliveries", "delivery_ack", "presence", "roadmaps", "broadcasts":
+	case "wait", "inbox", "disputes", "ring", "read", "result", "deliveries", "delivery_ack", "presence", "roadmaps", "broadcasts":
 	default:
 		return "", errors.New("unknown Extension operation")
 	}
@@ -284,6 +290,8 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 		return "", errors.New("Extension no longer owns a live actor")
 	}
 	switch r.Op {
+	case "wait", "disputes", "inbox":
+		return pbxCallSummary(ctx, cl, s, r, reply)
 	case "presence", "busy", "roadmaps", "roadmap_post", "roadmap_at", "roadmap_clear", "broadcasts", "broadcast_read":
 		return pbxCollaboration(ctx, cl, s, r)
 	case "deliveries", "delivery_ack":
@@ -325,7 +333,10 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 			return "", errors.New("no such call for this Extension")
 		}
 		const pageSize = 16
-		tr, err := cl.ReadCallPage(ctx, s, id, r.After, r.AfterNote, pageSize)
+		if r.AfterEvent < 0 {
+			return "", errors.New("invalid event cursor")
+		}
+		tr, err := cl.ReadCallEventPage(ctx, s, id, r.After, r.AfterNote, uint64(r.AfterEvent), pageSize)
 		if err != nil {
 			return "", err
 		}
@@ -337,8 +348,8 @@ func pbxOperation(ctx context.Context, dir string, line pbxLine, r pbxRequest, r
 		if len(tr.Notes) > 0 {
 			note = tr.Notes[len(tr.Notes)-1].Number
 		}
-		if int64(turn) < call.TurnCount || int64(note) < call.NoteCount {
-			msg += fmt.Sprintf("Continue: yip pbx read %s --since %d --since-note %d\n", id, turn, note)
+		if int64(turn) < call.TurnCount || int64(note) < call.NoteCount || tr.MoreEvents {
+			msg += fmt.Sprintf("Continue: yip pbx read %s --since %d --since-note %d --since-event %d\n", id, turn, note, tr.EventCursor)
 		}
 		return msg, nil
 	}
@@ -409,13 +420,13 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 		}
 	}
 	if r.Op != "result" {
-		if r.Op != "bye" && (r.Body == "" || uint64(len(r.Body)) > ldrcrypto.ProfileV1().MaxPlaintextBytes) {
+		if r.Op != "attach" && r.Op != "bye" && (r.Body == "" || uint64(len(r.Body)) > ldrcrypto.ProfileV1().MaxPlaintextBytes) {
 			return receipt, entry, errors.New("supply a nonempty message within the turn size limit")
 		}
 		if r.Op == "call" && (!validComponent(r.Peer) || r.Subject == "" || len(r.Subject) > 1024 || r.Peer == r.Ext) {
 			return receipt, entry, errors.New("choose another Extension and a subject of up to 1024 bytes")
 		}
-		data, _ := json.Marshal([]string{line.ID, r.Ext, r.Op, r.Peer, r.Call, r.Subject, r.Body})
+		data := pbxCallFingerprint(line.ID, r)
 		digest := fmt.Sprintf("%x", sha256.Sum256(data))
 		if exists && receipt.Digest != digest {
 			return receipt, entry, errors.New("request ID already belongs to another message")
@@ -437,7 +448,7 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 				receipt.Call = r.Call
 			} else {
 				call := cl.State().Calls[r.Call]
-				if call == nil || !call.Involves(r.Ext) || (r.Op != "note" && call.Status() != "open") {
+				if call == nil || !call.Involves(r.Ext) || (r.Op != "note" && r.Op != "call_status" && call.Status() != "open") {
 					return receipt, entry, errors.New("no such open call for this Extension")
 				}
 				if r.Op == "say" && call.Floor() != r.Ext {
@@ -447,6 +458,24 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 					return receipt, entry, errors.New("this Extension has already said bye")
 				}
 				receipt.Call = r.Call
+				if r.Op == "measure" {
+					disp := r.Dispute
+					if disp == "" {
+						for name, d := range call.Disputes {
+							if !d.Resolved {
+								if disp != "" {
+									return receipt, entry, errors.New("choose which open dispute to measure")
+								}
+								disp = name
+							}
+						}
+					}
+					d := call.Disputes[disp]
+					if d == nil || d.Resolved {
+						return receipt, entry, errors.New("choose an open dispute on this call")
+					}
+					receipt.Dispute, receipt.MeasureRev = disp, d.MeasureRev[r.Ext]
+				}
 				receipt.TurnCount = call.TurnCount
 				receipt.LifecycleRev = call.LifecycleRev
 			}
@@ -470,6 +499,25 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 			return receipt, entry, errors.New("saved call number is occupied; start a fresh request")
 		}
 		opID, err = cl.ComposeCallOpen(action, r.Ext, r.Peer, receipt.Call, r.Subject, r.Body, "", "")
+	case "attach":
+		if filepath.Base(r.Filename) != r.Filename || r.Filename == "" {
+			return receipt, entry, errors.New("invalid attachment filename")
+		}
+		opID, err = cl.ComposeCallAttach(action, r.Ext, receipt.Call, r.Filename, r.Data)
+	case "dispute":
+		opID, err = cl.ComposeDisputeOpen(action, r.Ext, receipt.Call, r.Body)
+	case "measure":
+		call := cl.State().Calls[receipt.Call]
+		if call == nil || call.Disputes[receipt.Dispute] == nil || call.Disputes[receipt.Dispute].Resolved || call.Disputes[receipt.Dispute].MeasureRev[r.Ext] != receipt.MeasureRev {
+			return receipt, entry, errors.New("dispute changed before signing. Read it again")
+		}
+		opID, err = cl.ComposeDisputeMeasure(action, r.Ext, receipt.Call, receipt.Dispute, r.Body)
+	case "call_status":
+		call := cl.State().Calls[receipt.Call]
+		if call == nil || call.TurnCount != receipt.TurnCount || call.LifecycleRev != receipt.LifecycleRev {
+			return receipt, entry, errors.New("call changed before signing. Read it again")
+		}
+		opID, err = cl.ComposeCallStatus(action, r.Ext, receipt.Call, r.Kind, r.Body, r.Related)
 	case "note":
 		opID, err = cl.ComposeCallNote(action, r.Ext, receipt.Call, r.Body)
 	case "broadcast_reply":

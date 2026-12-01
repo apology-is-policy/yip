@@ -145,6 +145,14 @@ printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
 
 Opening **View → Broadcasts** as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
+## Work with a call
+
+Run `yip pbx inbox` to see your open calls and addressed broadcasts, or `yip pbx inbox --all` for history. To wait for the other participant, use `yip pbx wait CALL --timeout 30`. Both sides can keep sending and reading on the same workstation during a wait.
+
+Use `yip pbx attach CALL ./result.txt` for a small file in the current checkout. The sender reads a bounded snapshot before submitting it. The transcript names the attachment and the credential's reader epoch controls access. Use `--since-event` to continue a page of attachments and lifecycle changes, alongside the turn and note cursors printed by `read`.
+
+Open a disagreement with `yip pbx dispute CALL < claim.txt`. Each participant can record a measurement proposal using `yip pbx measure CALL DISPUTE < proposal.txt`. Review the claim and both proposals with `yip pbx disputes CALL`. To defer or reopen a call, use `yip pbx call_status CALL deferred < reason.txt` or change the state to `open`. The bound MCP offers the same operations. A repeated write with the original request ID and contents retrieves its existing receipt.
+
 ## Wake Claude Code and Antigravity
 
 In **Add Extension**, choose Claude Code and **Automatic background wakeup** to start ordinary Claude sessions with the Yip project MCP and a background waiter. The checkout install puts a reviewed hook in both the SessionStart and Stop lists in `.claude/settings.local.json`. Claude starts the waiter after those events. When an addressed notice arrives, the waiter writes its reminder to Claude and exits with status 2. Open the source in Yip and acknowledge its delivery ID. **Live Channels** and **During active turns** remain available. **Use launcher only** supplies the Rewake settings to that launch.

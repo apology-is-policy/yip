@@ -205,6 +205,13 @@ func TestPBXSharedTrunk(t *testing.T) {
 	if _, err = bob.rpc(ctx, pbxRequest{Op: "delivery_ack", NoticeID: first[0].ID}); err == nil {
 		t.Fatal("wrong Extension acknowledged")
 	}
+	if got := run("inbox", "--session", filepath.Join(root, "alice.json")); !strings.Contains(got, call) {
+		t.Fatal(got)
+	}
+	if got, err := bob.rpc(ctx, pbxRequest{Op: "wait", Call: call}); err == nil {
+		t.Fatal("unaddressed wait returned", got)
+	}
+	// Polling the floor must never occupy the command slot needed by the peer.
 	if msg := run("say", call, "--session", filepath.Join(root, "alice.json")); !strings.Contains(msg, "Committed") {
 		t.Fatal(msg)
 	}

@@ -36,6 +36,9 @@ yip pbx release BAY TICKET | renew BAY TICKET [--ttl SECONDS] [--pids CSV] | can
 yip pbx queue_history BAY
 yip pbx ring | read CALL [--since TURN] [--since-note NOTE] | result REQUEST_ID
 yip pbx call PEER SUBJECT [--request-id ID] < message.txt
+yip pbx inbox [--all] | wait CALL [--timeout SECONDS]
+yip pbx attach CALL FILE | dispute CALL < claim.txt | disputes CALL
+yip pbx measure CALL [DISPUTE] < measurement.txt | call_status CALL STATE [RELATED] < reason.txt
 yip pbx note CALL [--request-id ID] < note.txt
 yip pbx presence [EXT] | busy "what I am doing" | roadmaps [EXT]
 yip pbx roadmap post < roadmap.json | at [STATION] [--note TEXT] [--done] | clear
@@ -51,6 +54,7 @@ A new binding replaces the previous session for that Extension.
 
 type pbxSession struct {
 	listenCommand string
+	callTools     bool
 	bays          bool
 	collaboration bool
 	trunk         bool
@@ -411,7 +415,22 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 		}
 		r = pbxRequest{Op: op, Line: s.Line, LineID: s.LineID, Ext: s.Ext, Revision: s.Revision}
 		session = s.Token
-		if op == "call" || op == "say" || op == "bye" || op == "note" || op == "broadcast_reply" {
+		if pbxCallTool(op) {
+			switch op {
+			case "attach", "dispute", "measure", "call_status":
+				rest, r.RequestID = takeFlag(rest, "--request-id", "")
+				if r.RequestID == "" {
+					r.RequestID, err = pbxSecret(16)
+					if err != nil {
+						return err
+					}
+				}
+				fmt.Fprintln(diag, "PBX request", r.RequestID)
+			}
+			if err := parsePBXCall(&r, rest, in); err != nil {
+				return err
+			}
+		} else if op == "call" || op == "say" || op == "bye" || op == "note" || op == "broadcast_reply" {
 			rest, r.RequestID = takeFlag(rest, "--request-id", "")
 			if r.RequestID == "" {
 				r.RequestID, err = pbxSecret(16)
@@ -438,7 +457,12 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 			}
 			fmt.Fprintln(diag, "PBX request", r.RequestID)
 		} else if op == "read" {
-			var after, note string
+			var after, note, event string
+			rest, event = takeFlag(rest, "--since-event", "0")
+			r.AfterEvent, err = strconv.Atoi(event)
+			if err != nil || r.AfterEvent < 0 {
+				return errors.New("use a nonnegative event cursor")
+			}
 			rest, note = takeFlag(rest, "--since-note", "0")
 			r.AfterNote, err = strconv.Atoi(note)
 			if err != nil || r.AfterNote < 0 {
@@ -473,6 +497,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	}
 	if isPBXCollaborationOp(r.Op) || r.Op == "create-broadcast" || r.AfterNote > 0 {
 		capability = "extension-collaboration"
+	}
+	if pbxCallTool(r.Op) || r.AfterEvent > 0 {
+		capability = "call-tools"
 	}
 	if bayAdminOp(r.Op) || bayExtensionOp(r.Op) {
 		capability = "host-bays"
