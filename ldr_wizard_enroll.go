@@ -37,7 +37,7 @@ func (v wizardInvitation) body() ([]byte, error) {
 }
 
 func (v wizardInvitation) validate() (ldrcrypto.CreationDescriptor, [32]byte, error) {
-	desc, d, _, _, err := ldrcrypto.VerifyCreationDescriptor(v.Descriptor)
+	desc, d, _, _, err := ldrcrypto.VerifyLineBootstrap(v.Descriptor)
 	if err != nil {
 		return desc, d, err
 	}

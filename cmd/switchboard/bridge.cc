@@ -485,7 +485,7 @@ void choose_action(View v, int index) {
         if (f.label == "Client directory" && actions[index].label != "Create workstation request" &&
             !attached_dir.empty() && !f.value[0])
             std::snprintf(f.value.data(), f.value.size(), "%s", attached_dir.c_str());
-        if (v == Compose && f.label == "PBX Line" && pbx_label(live_line))
+        if ((v == Compose || actions[index].label == "Review Line publication" || actions[index].label == "Publish reviewed Line") && f.label == "PBX Line" && pbx_label(live_line))
             std::snprintf(f.value.data(), f.value.size(), "%s", live_line.substr(std::string("PBX · ").size()).c_str());
         if (f.label == "Local line")
             std::snprintf(f.value.data(), f.value.size(), "%s", live_line.c_str());
@@ -955,6 +955,10 @@ void config_form(View v, DialogFooter &footer) {
             ImGui::TextWrapped("The sender chooses a dedicated bare repository. Fetch writes the branch to refs/yip/PEER/BRANCH in this checkout. Start both ends within 30 seconds.");
         } else if (action.label == "Connect enrolled workstation") {
             ImGui::TextWrapped("Choose the client directory created by Join a line and a local name for this Trunk. After connecting, F8 sets up an Extension.");
+        } else if (action.label == "Review Line publication" || action.label == "Publish reviewed Line") {
+            ImGui::TextWrapped("Stop the PBX. Review the destination host identity and checkpoint. Publishing permanently moves sequencing to the CO. Send the transfer folder to the host and the handover fingerprint through your trusted channel.");
+        } else if (action.label == "Stop workstation PBX") {
+            ImGui::TextWrapped("All local Extensions lose their connection until the PBX restarts. Pause running agents before a Line handover.");
         } else if (action.label == "Disconnect Trunk") {
             ImGui::TextWrapped("Pause this workstation's connection. Reconnect with the same name and member directory to resume.");
         } else if (action.label == "Bind Extension") {
@@ -1099,9 +1103,11 @@ void config_form(View v, DialogFooter &footer) {
             if (v == WorkstationPBX) {
                 if (action.label == "Create offline Line") next_label = "Add Extension";
                 else if (action.label == "Add Extension") next_label = "Bind Extension";
+                else if (action.label == "Review Line publication") next_label = "Publish reviewed Line";
             } else if (v == SetupRelay) {
                 auto it = std::find(options.begin(), options.end(), active_form);
-                if (it != options.end() && it - options.begin() < 4)
+                if (action.label == "Accept published Line") next_label = "Start relay here";
+                else if (it != options.end() && it - options.begin() < 4)
                     next_label = actions[*(it + 1)].label.c_str();
             } else if (v == InviteStation) {
                 if (action.label == "Pair through relay")

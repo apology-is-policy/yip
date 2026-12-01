@@ -71,7 +71,7 @@ func CanonicalPath(p string) (string, error) {
 // SaveCreationDescriptor verifies and publishes a signed creation descriptor
 // atomically without clobbering any existing destination.
 func SaveCreationDescriptor(path string, raw []byte) error {
-	if _, _, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw); err != nil {
+	if _, _, _, _, err := ldrcrypto.VerifyLineBootstrap(raw); err != nil {
 		return err
 	}
 	return publishFileNoClobber(path, raw, 0o644, false)

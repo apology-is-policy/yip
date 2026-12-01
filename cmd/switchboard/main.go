@@ -400,13 +400,13 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 // while an operator is viewing its namesake on the workstation PBX.
 func availableOnPBX(a boardAction) bool {
 	switch a.command {
-	case "@line", "@agent", "@trunk", "switchboard --create-line", "@wizard-serve", "@serve", "@monitor":
+	case "co accept-handover", "@line", "@agent", "@trunk", "switchboard --create-line", "@wizard-serve", "@serve", "@monitor":
 		return true
 	}
 	if a.command == "ldr attach" || a.command == "ldr detach" {
 		return false
 	}
-	return strings.HasPrefix(a.command, "pbx ") || strings.HasPrefix(a.command, "ldr ")
+	return strings.HasPrefix(a.command, "modem ") || strings.HasPrefix(a.command, "pbx ") || strings.HasPrefix(a.command, "ldr ")
 }
 func start() error {
 	runtime.LockOSThread()

@@ -40,26 +40,8 @@ func checkLineBackup(args []string, out io.Writer) error {
 	}
 	defer os.RemoveAll(temp)
 	dest := filepath.Join(temp, "lines", id)
-	if err := os.MkdirAll(filepath.Join(dest, "sidecars"), 0700); err != nil {
+	if err := copyColdLine(src, dest); err != nil {
 		return err
-	}
-	for _, file := range []string{"provision.cbor", "wal.log"} {
-		if err := copyBackupFile(src, dest, file); err != nil {
-			return err
-		}
-	}
-	entries, err := fs.ReadDir(src.FS(), "sidecars")
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		kind, digest, ok := strings.Cut(entry.Name(), "-")
-		if !ok || (kind != ldrstore.SidecarPayload && kind != ldrstore.SidecarWrap) || !digestHex(digest) {
-			continue
-		}
-		if err := copyBackupFile(src, dest, filepath.Join("sidecars", entry.Name())); err != nil {
-			return err
-		}
 	}
 	store, err := ldrstore.OpenFileStore(temp)
 	if err != nil {
@@ -82,6 +64,31 @@ func checkLineBackup(args []string, out io.Writer) error {
 	return err
 }
 
+func copyColdLine(src *os.Root, dest string) error {
+	if err := os.MkdirAll(filepath.Join(dest, "sidecars"), 0700); err != nil {
+		return err
+	}
+	for _, file := range []string{"provision.cbor", "wal.log"} {
+		if err := copyBackupFile(src, dest, file); err != nil {
+			return err
+		}
+	}
+	entries, err := fs.ReadDir(src.FS(), "sidecars")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		kind, digest, ok := strings.Cut(entry.Name(), "-")
+		if !ok || (kind != ldrstore.SidecarPayload && kind != ldrstore.SidecarWrap) || !digestHex(digest) {
+			continue
+		}
+		if err := copyBackupFile(src, dest, filepath.Join("sidecars", entry.Name())); err != nil {
+			return err
+		}
+	}
+	return errors.Join(ldrstore.SyncDir(filepath.Join(dest, "sidecars")), ldrstore.SyncDir(dest))
+}
+
 func copyBackupFile(src *os.Root, dest, name string) error {
 	f, err := src.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -100,6 +107,9 @@ func copyBackupFile(src *os.Root, dest, name string) error {
 		return err
 	}
 	n, copyErr := io.Copy(target, io.LimitReader(f, info.Size()))
+	if copyErr == nil {
+		copyErr = ldrstore.SyncFile(target)
+	}
 	err = errors.Join(copyErr, target.Close())
 	if err == nil && n != info.Size() {
 		return fmt.Errorf("backup file changed during copy: %s", name)

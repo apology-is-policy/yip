@@ -296,3 +296,47 @@ yip line check-backup "$LINE_ID" --store "$BACKUP/engine" --expect-head "$HEAD_H
 ```
 
 The checker replays the signed records and verifies their referenced encrypted sidecars in a temporary directory. It reports the recovered generation, sequence and head. The original backup stays read-only throughout. This checks the conversation ledger. Keep separate backups of keys, sessions, pending operations and configuration for a full workstation restore. Checking the log grants no authority to serve it from a second origin.
+
+## Publish this offline Line to a Central Office
+
+Use publication when you want colleagues to join the **same Line** you have been using offline. Its identity, call numbers, floors, replies and signed history continue at the CO. To join another team's existing Line instead, use **Bring this Line onto a Trunk**.
+
+**1. On the destination host**, open **Set up a relay → Create host identity** in a new private host workspace, or run the following. Use the hostname and port your workstations will reach. For a tunnel, use the public HTTPS path and add `--tunnel`. Send `share/host.yip` to the operator over an authenticated channel. The TLS private key belongs on the destination host.
+
+```sh
+yip ldr wizard host --workspace "$HOME/yip/host" --url https://office.example:8443
+```
+
+**2. On the workstation that hosts the offline Line**, let current operations settle, pause Extensions that would restart the PBX and stop it. Keep a cold backup of the workstation and its custody files. In **Actions → Workstation PBX**, choose **Stop workstation PBX** and **Review Line publication**. Review the Line ID, sequence, head, CO address and pin. Compare the pin with the CO administrator’s copy of `host.yip`. Use **Publish reviewed Line** when you are ready to move sequencing permanently. The CLI equivalent is below. The second command only reviews. Set `HEAD` to the complete hash you reviewed and choose a new export directory outside the PBX home.
+
+```sh
+yip pbx stop
+yip line publish studio --host ./host.yip
+yip line publish studio --host ./host.yip --expect-head "$HEAD" --out "$HOME/studio-transfer"
+```
+
+The workstation signs using its first custody root by default. Use `--root-key /private/path/to/root.key` to select the other active software root. The source freezes its log, records the decision durably, updates its enrolled client and operator directories, and changes the Line to a Trunk. Its existing Extension bindings stay valid. The transfer folder contains the signed handover, control records, duplicate-suppression state, clock records and encrypted sidecars. Keep it private because its metadata identifies participants and calls. Roots, the operator key, client credentials and decryption keys stay on the source.
+
+**3. Deliver the complete transfer folder to the CO administrator.** Give the administrator the printed SHA-256 through a trusted channel. This fingerprint covers the complete handover, including the destination and frozen checkpoint. Keep a copy independent of either host. On the stopped CO choose **Set up a relay → Accept published Line**, then **Start relay here**. Under a regular RHEL login these commands use the host folder and run in the foreground.
+
+```sh
+yip co accept-handover --workspace "$HOME/yip/host" --in "$HOME/studio-transfer" --expect "$SHA"
+yip ldr wizard serve --workspace "$HOME/yip/host"
+```
+
+The CO checks its certificate and key, the operator-supplied fingerprint, the signing root’s standing at the checkpoint, the frozen log and every referenced encrypted sidecar. It installs the verified store in one rename. Once the CO is listening, run `yip pbx start` on the original workstation. Read an old call and send a new turn to check continuity. Use the CO clock diagnostics if its wall clock needs operator confirmation.
+
+**4. For a workstation that missed the handover**, the operator supplies the current `line.handover.cbor` and its independently confirmed SHA-256. Only the CO needs the full transfer folder. On the workstation, pause its sessions, stop its PBX if it owns the directory, then choose **Join a line → Install fresh handover** for each affected credential directory. Sync and restart the PBX. Existing epoch keys and delivery cursors stay in place.
+
+```sh
+yip ldr handover --dir "$CLIENT" --in ./line.handover.cbor --expect "$SHA"
+yip ldr inspect --descriptor ./line.handover.cbor --expect "$SHA" --probe
+yip ldr sync --dir "$CLIENT"
+yip pbx start
+```
+
+For a **new workstation**, make a fresh invitation using **Invite a workstation → Pair through relay** and the original operator workspace. The invitation carries the published origin. A new reader receives the keys for its authorized epochs. An existing reader retains access to content covered by its existing keys. Reissue any unfinished pairing invitations after publication. Extensions can republish advisory presence and roadmaps after reconnecting.
+
+**Interrupted publication.** Repeat the same publish command with the same Line, destination and reviewed head. If the source reports that both a live and a fenced copy exist, keep the PBX stopped and compare them with the retained checkpoint. Repeat the accept command on the stopped CO using the same bundle. An already advanced CO keeps its later commits. If a copied transfer is damaged, export again into a fresh directory using the original decision.
+
+**Restoring a backup.** Before starting a restored workstation or relay, obtain the latest bundle and fingerprint from the operator through your trusted channel. A machine restored from before publication has no local evidence that the move happened. Keep that old sequencer offline. To use its former workstation credentials, apply the handover to their private directories and connect them as clients of the CO. This release supports a single generation-one publication from an offline PBX to a CO. Moving a running CO to another origin requires a separate recovery ceremony.

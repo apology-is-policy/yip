@@ -307,7 +307,7 @@ func (e *RelayEngine) loadAndVerifyLine(lineID []byte) (*lineRuntime, error) {
 		return nil, fmt.Errorf("%w: persisted last_clean_shutdown_wall_ms %d exceeds protocol max %d",
 			ldrstore.ErrCorruptWAL, snap.LastCleanShutdownWallMS, uint64(ldrcore.MaxCounter))
 	}
-	desc, cd, genesis, _, err := ldrcrypto.VerifyCreationDescriptor(snap.Provisioned.SignedDescriptor)
+	desc, cd, genesis, _, err := ldrcrypto.VerifyLineBootstrap(snap.Provisioned.SignedDescriptor)
 	if err != nil {
 		return nil, err
 	}
@@ -455,12 +455,18 @@ func (e *RelayEngine) loadAndVerifyLine(lineID []byte) (*lineRuntime, error) {
 			rt.state = next
 			rt.logIndex[actualOpKey] = ldrstore.CommittedReceipt{Seq: fr.Seq, Digest: actualDigest}
 		}
+		if err := VerifyHandoverFrame(desc.Handover, fr.Seq, fr.Head, rt.state); err != nil {
+			return nil, err
+		}
 		rt.frames = append(rt.frames, fr)
 		rt.heads[fr.Seq] = fr.Head
 		rt.times[fr.Seq] = fr.SeqTime
 		prevHead = fr.Head
 	}
 
+	if h := desc.Handover; h != nil && uint64(len(rt.frames)) < h.Seq {
+		return nil, errors.New("Line ends before its signed handover")
+	}
 	// Verify persisted time_floor never lags committed history.
 	if snap.TimeFloor < maxCommitTime {
 		return nil, fmt.Errorf("%w: persisted time_floor %d < highest committed seq_time %d", ldrstore.ErrCorruptWAL, snap.TimeFloor, maxCommitTime)

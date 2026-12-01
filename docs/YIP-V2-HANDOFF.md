@@ -8,7 +8,7 @@ Start with the [reviewed PBX architecture](YIP-V2-PBX-ARCHITECTURE.md). Carbon c
 
 The test build includes the workstation PBX, local and Trunk calls, provider-specific Ringers, workstation Bays, collaboration tools, Switchboard onboarding and Modems. A native PBX can join an existing Central Office Line after reviewing every Extension mapping. The previous local transcripts remain accessible through **Open local archive**. The [two deployment walkthroughs](RELAY-TRIAL.md), [PBX operator guide](PBX-LOCAL.md) and [Modem guide](MODEMS.md) describe the packaged workflows.
 
-**Publishing an existing offline Line with its original identity** is still open. A signed successor must bind the checkpoint, destination and transport pins. A client that missed the move needs an independent freshness signal. A verified handover delivered separately by the operator and an independently hosted latest-origin service impose different availability and trust requirements. The backup check in the PBX guide verifies a copied ledger against an independently retained head. It does not switch authority.
+**Publishing an existing offline Line with its original identity** uses a fresh root-signed bundle distributed by the operator through a trusted channel. Source, host and returning workstation commands are available in Switchboard. The packaged-binary regression exercises a source interruption, a host interruption, an absent workstation, a newly enrolled reader and replies on both sides of the move. [Operator procedure](PBX-LOCAL.md#publish-this-offline-line-to-a-central-office) · [Integration test](../scripts/test-pbx-publication.py)
 
 ## Decisions to carry forward
 

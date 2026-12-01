@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ const ldrUsage = `yip ldr -- Long Distance Relay client, equal-roots admin, and 
 
   yip ldr wizard help    Guided relay setup and workstation enrollment
 
+  yip ldr handover --dir <credential> --in <line.handover.cbor> --expect <trusted-bundle-sha256>
   yip ldr inspect --descriptor <file> [--expect <trusted-digest> --probe]
 
   ROOT & LINE BOOTSTRAP (equal 1-of-2 roots, Ed25519 or ECDSA P-256)
@@ -70,6 +72,8 @@ func LDRCLI(args []string, out io.Writer) error {
 	}
 	group, rest := args[0], args[1:]
 	switch group {
+	case "handover":
+		return applyHandoverCLI(rest, out)
 	case "wizard":
 		return wizardCLI(rest, out)
 	case "inspect":
@@ -83,12 +87,16 @@ func LDRCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		d, hash, _, _, err := ldrcrypto.VerifyCreationDescriptor(raw)
+		d, hash, _, _, err := ldrcrypto.VerifyLineBootstrap(raw)
 		if err != nil {
 			return err
 		}
 		digest := hex.EncodeToString(hash[:])
 		fmt.Fprintf(out, "Line %x\nDescriptor %s\nRelay %s\nCarrier %s\nOrigin TLS %s\n", d.LineID, digest, d.RelayOrigin.URL, d.RelayOrigin.SessionBinding, d.RelayOrigin.TLSPolicy)
+		if d.Handover != nil {
+			digest = fmt.Sprintf("%x", sha256.Sum256(raw))
+			fmt.Fprintf(out, "Handover SHA-256 %s · checkpoint %d\n", digest, d.Handover.Seq)
+		}
 		if expected != "" && !strings.EqualFold(expected, digest) {
 			return errors.New("trusted descriptor fingerprint differs")
 		}
@@ -692,11 +700,15 @@ func ldrJoinAction(args []string, out io.Writer, action string) error {
 		if err != nil {
 			return err
 		}
-		desc, cd, _, _, err := ldrcrypto.VerifyCreationDescriptor(rawDesc)
+		desc, cd, _, _, err := ldrcrypto.VerifyLineBootstrap(rawDesc)
 		if err != nil {
 			return err
 		}
-		if expectedDescriptor != "" && !strings.EqualFold(expectedDescriptor, hex.EncodeToString(cd[:])) {
+		trusted := cd
+		if desc.Handover != nil {
+			trusted = sha256.Sum256(rawDesc)
+		}
+		if expectedDescriptor != "" && !strings.EqualFold(expectedDescriptor, hex.EncodeToString(trusted[:])) {
 			return errors.New("trusted descriptor fingerprint differs")
 		}
 		credKeys, err := ldrclient.GenerateCredentialKeys(alg)

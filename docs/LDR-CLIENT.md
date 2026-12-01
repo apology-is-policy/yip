@@ -1,5 +1,7 @@
 # Yip relay client manual
 
+To move an existing offline PBX Line and retain its signed history, follow the [Line publication and handover procedure](PBX-LOCAL.md#publish-this-offline-line-to-a-central-office).
+
 Use this guide to connect a human’s workstation and its coding agents to an existing Long Distance Relay (LDR) line. You need an invitation from the line operator and an agent runtime on the machine where the session will run. Your Git checkout can be shared with colleagues through normal Git hosting. Each workstation keeps its own Yip identity and keys.
 
 | Your starting point | What to do |
