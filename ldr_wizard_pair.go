@@ -671,6 +671,8 @@ func (w wizardArgs) pairInvite() (string, error) {
 
 	if rep.Class != "ok" {
 		switch rep.Code {
+		case "ttl_too_long":
+			return "", errors.New("the saved deadline exceeds the relay's current pairing window. Check the relay clock and retry in the same workspace. For a two-day invitation, check that the relay supports two-day tickets")
 		case "expired":
 			return "", errors.New("this pairing ticket has expired; create a new invitation in a fresh workspace")
 		case "slot_closed":
