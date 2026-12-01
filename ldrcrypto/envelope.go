@@ -941,6 +941,9 @@ func SignIntent(signer Signer, bodyBytes []byte) (SignedIntent, error) {
 	if _, err := UnmarshalCBORDefault(bodyBytes); err != nil {
 		return SignedIntent{}, fmt.Errorf("%w: body is not valid canonical CBOR: %v", ErrInvalidEnvelope, err)
 	}
+	// A signer can invoke an approval callback that reuses the caller's buffer.
+	// Keep the bytes we validated for verification and the returned envelope.
+	bodyBytes = bytes.Clone(bodyBytes)
 	pub := signer.PublicKey()
 	if err := pub.ValidateSigningKey(); err != nil {
 		return SignedIntent{}, err
@@ -959,7 +962,7 @@ func SignIntent(signer Signer, bodyBytes []byte) (SignedIntent, error) {
 		return SignedIntent{}, err
 	}
 	env := SignedIntent{
-		BodyBytes: bytes.Clone(bodyBytes),
+		BodyBytes: bodyBytes,
 		Alg:       pub.Alg,
 		Sig:       sig,
 	}

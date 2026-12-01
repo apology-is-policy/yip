@@ -62,6 +62,14 @@ func TestIntentBodySigner(t *testing.T) {
 	if _, err := SignIntent(scoped, body); !errors.Is(err, ErrInvalidSignature) || !bytes.Equal(body, legacy.BodyBytes) {
 		t.Fatalf("signer changed the body authorized by the caller: %v", err)
 	}
+	scoped.authorize = func(approved []byte) ([]byte, error) {
+		clear(body)
+		return SignDomain(key, PurposeIntentSignatureDigest, 1, approved)
+	}
+	got, err = SignIntent(scoped, body)
+	if err != nil || !bytes.Equal(got.RawBytes, legacy.RawBytes) {
+		t.Fatalf("reusing the caller's buffer during approval changed the envelope: %v", err)
+	}
 }
 
 func TestEndToEndProfileV1Workflow(t *testing.T) {
