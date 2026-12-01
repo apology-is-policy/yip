@@ -22,6 +22,25 @@ import (
 	"github.com/apology-is-policy/yip/ldrstore"
 )
 
+func TestPairTicketLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  time.Duration
+	}{
+		{"", 30 * time.Minute},
+		{"2h", 2 * time.Hour},
+		{"48h", 48 * time.Hour},
+	} {
+		got, err := parsePairTTL(tc.input)
+		if err != nil || got != tc.want {
+			t.Errorf("parsePairTTL(%q) = %v, %v; want %v", tc.input, got, err, tc.want)
+		}
+	}
+	if _, err := parsePairTTL("48h1ms"); err == nil {
+		t.Error("accepted a pairing lifetime beyond two days")
+	}
+}
+
 func extractTicketLine(t *testing.T, output string) string {
 	t.Helper()
 	for _, line := range strings.Split(output, "\n") {

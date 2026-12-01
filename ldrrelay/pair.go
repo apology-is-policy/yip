@@ -33,7 +33,7 @@ const (
 	maxPairStoreBytes    = 2 * 1024 * 1024
 
 	DefaultPairTTL      = 30 * time.Minute
-	MaxPairTTL          = 2 * time.Hour
+	MaxPairTTL          = 48 * time.Hour
 	MaxPairWaitDuration = 25 * time.Second
 
 	MaxPairWaitersTotal   = 64
