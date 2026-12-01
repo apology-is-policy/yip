@@ -132,6 +132,13 @@ func ldrTimeoutCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 30*time.Second)
 }
 
+// The workstation PBX briefly locks its replica on each Trunk update.
+func openLDRCommandClient(dir string) (*ldrclient.Client, error) {
+	ctx, cancel := ldrTimeoutCtx()
+	defer cancel()
+	return ldrclient.OpenClientWait(ctx, dir)
+}
+
 func ldrRootCLI(args []string, out io.Writer) error {
 	return ldrRootAction(args, out, "authorize_operator")
 }
@@ -421,7 +428,7 @@ func ldrRootAction(args []string, out io.Writer, action string) error {
 		if err != nil {
 			return err
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -489,7 +496,7 @@ func ldrRootAction(args []string, out io.Writer, action string) error {
 		if err != nil {
 			return err
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -534,7 +541,7 @@ func ldrRootAction(args []string, out io.Writer, action string) error {
 		if dir == "" || ns == "" || outPath == "" {
 			return errors.New("root reader-request requires --dir, --namespace, --out")
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -934,7 +941,7 @@ func ldrJoinAction(args []string, out io.Writer, action string) error {
 		if err := ldrcrypto.VerifyJoinProof(opKM.Signer.PublicKey(), req, ch, sec, pr); err != nil {
 			return fmt.Errorf("P3 proof verification failed: %w", err)
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -996,7 +1003,7 @@ func ldrJoinAction(args []string, out io.Writer, action string) error {
 		if dir == "" {
 			return errors.New("join activate requires --dir <client-dir>")
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -1037,7 +1044,7 @@ func ldrEpochAction(args []string, out io.Writer, action string, alreadyActive f
 	if err != nil {
 		return err
 	}
-	cl, err := ldrclient.OpenClient(dir)
+	cl, err := openLDRCommandClient(dir)
 	if err != nil {
 		return err
 	}
@@ -1082,7 +1089,7 @@ func ldrSyncCLI(args []string, out io.Writer) error {
 	if dir == "" {
 		return errors.New("sync requires --dir <client-dir>")
 	}
-	cl, err := ldrclient.OpenClient(dir)
+	cl, err := openLDRCommandClient(dir)
 	if err != nil {
 		return err
 	}
@@ -1144,7 +1151,7 @@ func ldrActorCLI(args []string, out io.Writer) error {
 	if dir == "" || actorID == "" {
 		return errors.New("actor declare requires --dir and --actor")
 	}
-	cl, err := ldrclient.OpenClient(dir)
+	cl, err := openLDRCommandClient(dir)
 	if err != nil {
 		return err
 	}
@@ -1205,7 +1212,7 @@ func ldrCallCLI(args []string, out io.Writer) error {
 		if dir == "" || from == "" || to == "" || callID == "" {
 			return errors.New("call open requires --dir, --from, --to, --call")
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -1250,7 +1257,7 @@ func ldrCallCLI(args []string, out io.Writer) error {
 		if dir == "" || from == "" || callID == "" {
 			return errors.New("call say requires --dir, --from, --call")
 		}
-		cl, err := ldrclient.OpenClient(dir)
+		cl, err := openLDRCommandClient(dir)
 		if err != nil {
 			return err
 		}
@@ -1301,7 +1308,7 @@ func ldrStatusCLI(args []string, out io.Writer) error {
 	if dir == "" {
 		return errors.New("status requires --dir <client-dir>")
 	}
-	cl, err := ldrclient.OpenClient(dir)
+	cl, err := openLDRCommandClient(dir)
 	if err != nil {
 		return err
 	}
