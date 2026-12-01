@@ -157,9 +157,10 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 }
 
 type pbxMCPConfig struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
+	priorSession string
+	Command      string            `json:"command"`
+	Args         []string          `json:"args"`
+	Env          map[string]string `json:"env"`
 }
 
 func pbxConfig(home, path, mode string) (pbxMCPConfig, error) {
@@ -175,7 +176,7 @@ func pbxConfig(home, path, mode string) (pbxMCPConfig, error) {
 	if mode != "stdio" {
 		args = append(args, "--"+mode)
 	}
-	return pbxMCPConfig{bin, args, map[string]string{"YIP_V2_HOME": home}}, nil
+	return pbxMCPConfig{Command: bin, Args: args, Env: map[string]string{"YIP_V2_HOME": home}}, nil
 }
 
 func (c pbxMCPConfig) claudeJSON() ([]byte, error) {

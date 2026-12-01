@@ -364,9 +364,15 @@ func runWorkspaceSettings(ctx context.Context, yip, dir string, args []string, t
 
 func runTrunkAction(ctx context.Context, yip, dir string, values []string, task int, reviewed string) (string, string, error) {
 	base := []string{"--line", values[0]}
+	trunkArgs := func(cmd string) []string {
+		if name, ok := strings.CutPrefix(values[0], pbxLabel); ok {
+			return []string{"pbx", "trunk", cmd, name}
+		}
+		return append(base, "trunk", cmd)
+	}
 	switch task {
 	case int(C.EXT_INSPECT):
-		msg, err := runAction(ctx, yip, dir, append(base, "trunk", "status"), "")
+		msg, err := runAction(ctx, yip, dir, trunkArgs("status"), "")
 		if err == nil {
 			for _, line := range strings.Split(msg, "\n") {
 				if id, ok := strings.CutPrefix(line, "Pending plan "); ok {
@@ -387,10 +393,10 @@ func runTrunkAction(ctx context.Context, yip, dir string, values []string, task 
 		if task == int(C.TRUNK_CANCEL) {
 			command = "cancel"
 		}
-		msg, err := runAction(ctx, yip, dir, append(base, "trunk", command, "--expect", reviewed), "")
+		msg, err := runAction(ctx, yip, dir, append(trunkArgs(command), "--expect", reviewed), "")
 		return msg, "", err
 	case int(C.TRUNK_ARCHIVE):
-		args := append(base, "trunk", "archive")
+		args := trunkArgs("archive")
 		if id := strings.TrimSpace(values[3]); id != "" {
 			args = append(args, "--call", id)
 		}
@@ -411,7 +417,7 @@ func runTrunkAction(ctx context.Context, yip, dir string, values []string, task 
 				return "", "", fmt.Errorf("review this Trunk first")
 			}
 		}
-		args := append(base, "trunk", command, "--dir", path)
+		args := append(trunkArgs(command), "--dir", path)
 		for _, mapping := range strings.Fields(values[2]) {
 			args = append(args, "--map", mapping)
 		}

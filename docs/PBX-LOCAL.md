@@ -245,3 +245,40 @@ Two bound Extensions can open a Modem on their PBX Line or shared Trunk. Use
 a parcel for a file, `git-ro` for a fetch from a dedicated bare repository, or
 a named pipe for explicitly attached processes. Start the matching action at
 both ends. The [Modem guide](MODEMS.md) includes commands for each role.
+
+## Move an offline Line onto an existing team Line
+
+Pair the workstation to the destination CO and activate its reader credential.
+Select the source **PBX · NAME** in Switchboard. Open **Bring this Line onto a
+Trunk**, enter the enrolled member directory, and review the actor names. The
+review shows the source checkpoint, the destination identity and the actor
+grant. Each destination name must be available or already owned by this
+workstation. A differently named destination Extension uses its new actor
+name on the team Line.
+
+Release Bays held by this Line and settle its queued Bay tickets before
+switching. Apply declares the required actors and archives the local calls,
+broadcasts and current roadmap snapshot in the account's private PBX
+directory. The signed local store and reader keys stay on the workstation.
+Once all declarations and the archive verify, one registry update switches
+the route. Earlier sessions are fenced by their original Line identity.
+Use **Add Extension** to review each checkout against the newly connected
+Line, or bind a new standalone session file. Restart its assistant.
+
+For example, to move `studio` and map extension `alice` to `alex`:
+
+```sh
+yip pbx trunk review studio --dir "$MEMBER" --map alice=alex
+yip pbx trunk apply studio --dir "$MEMBER" --map alice=alex --expect "$PLAN"
+yip pbx trunk status studio
+yip pbx trunk archive studio
+yip pbx trunk archive studio --call 0001-example
+```
+
+Copy the plan digest printed by Review into `PLAN`. If interrupted, inspect
+Status and choose **Resume pending plan**, or run
+`yip pbx trunk resume studio --expect "$PLAN"`. If the source history or
+roster changed, cancel that pending plan and review again. Remote actor
+declarations can survive cancellation. Other workstations joining the team
+Line see its own history; the old offline conversations are available through
+**Read local history** on this workstation.

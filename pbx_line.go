@@ -22,6 +22,7 @@ import (
 // The registry is published only after verified enrollment and epoch activation.
 // The signed log is authoritative for actors and conversations.
 type pbxLine struct {
+	Archive    *pbxArchive           `json:"archive,omitempty"`
 	ClientDir  string                `json:"client_dir,omitempty"`
 	Paused     bool                  `json:"paused,omitempty"`
 	Name       string                `json:"name"`
@@ -38,15 +39,16 @@ type pbxBinding struct {
 	SetupPlan string `json:"setup_plan,omitempty"`
 }
 type pbxRequest struct {
-	AfterEvent   int    `json:"after_event,omitempty"`
-	Related      string `json:"related,omitempty"`
-	Dispute      string `json:"dispute,omitempty"`
-	Filename     string `json:"filename,omitempty"`
-	Data         []byte `json:"data,omitempty"`
-	Bay          string `json:"bay,omitempty"`
-	Ticket       string `json:"ticket,omitempty"`
-	TTL          int    `json:"ttl_seconds,omitempty"`
-	Pids         []int  `json:"pids,omitempty"`
+	Mappings     map[string]string `json:"mappings,omitempty"`
+	AfterEvent   int               `json:"after_event,omitempty"`
+	Related      string            `json:"related,omitempty"`
+	Dispute      string            `json:"dispute,omitempty"`
+	Filename     string            `json:"filename,omitempty"`
+	Data         []byte            `json:"data,omitempty"`
+	Bay          string            `json:"bay,omitempty"`
+	Ticket       string            `json:"ticket,omitempty"`
+	TTL          int               `json:"ttl_seconds,omitempty"`
+	Pids         []int             `json:"pids,omitempty"`
 	waitSeconds  int
 	AdminDir     string   `json:"admin_dir,omitempty"`
 	OperatorKey  string   `json:"operator_key,omitempty"`
@@ -213,6 +215,19 @@ func dialPBXReplica(ctx context.Context, dir string, line pbxLine, open func(con
 	}
 	return cl, s, nil
 }
+func pbxRequests(dir string, line pbxLine) string {
+	if line.Archive != nil {
+		return filepath.Join(dir, "requests-"+line.ID)
+	}
+	return filepath.Join(dir, "requests")
+}
+func pbxReceiptDir(dir string, line pbxLine, ext string) error {
+	requests := pbxRequests(dir, line)
+	if err := os.MkdirAll(filepath.Join(requests, ext), 0700); err != nil {
+		return err
+	}
+	return wizardSyncDir(requests)
+}
 func pbxAdd(ctx context.Context, dir string, line *pbxLine, ext string) (string, error) {
 	cl, s, err := openPBXClient(ctx, dir, *line)
 	if err != nil {
@@ -235,11 +250,7 @@ func pbxAdd(ctx context.Context, dir string, line *pbxLine, ext string) (string,
 	}
 	// Publish the receipt directory before the registration. A durable signed
 	// outbox operation must never outlive the directory naming its request.
-	requests := filepath.Join(dir, "requests")
-	if err := os.MkdirAll(filepath.Join(requests, ext), 0700); err != nil {
-		return "", err
-	}
-	if err := wizardSyncDir(requests); err != nil {
+	if err := pbxReceiptDir(dir, *line, ext); err != nil {
 		return "", err
 	}
 	if _, ok := line.Extensions[ext]; !ok {
@@ -400,7 +411,7 @@ func pbxStageWrite(dir string, line pbxLine, r pbxRequest, cl *ldrclient.Client)
 	var receipt pbxWriteReceipt
 	var entry ldrclient.OutboxEntry
 	action := "pbx:" + r.Ext + ":" + r.RequestID
-	path := filepath.Join(dir, "requests", r.Ext, r.RequestID+".json")
+	path := filepath.Join(pbxRequests(dir, line), r.Ext, r.RequestID+".json")
 	exists, err := wizardExists(path)
 	if err != nil {
 		return receipt, entry, err
