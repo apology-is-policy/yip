@@ -492,6 +492,14 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	if want := uint64(fx.clock.wall) + uint64((48 * time.Hour).Milliseconds()); err != nil || expLong != want {
 		t.Fatalf("48h deadline = %d, %v; want %d on the relay clock", expLong, err, want)
 	}
+	// A clock correction between quote and open must not stretch the window.
+	fx.clock.wall--
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID: slotB, PairPub: pairSignerB.PublicKey(), ExpiresMS: expLong, Invitation: []byte("inv-b"),
+	}); err != nil || rep.Code != "ttl_too_long" {
+		t.Fatalf("48h ticket after clock stepped back: %+v, %v", rep, err)
+	}
+	fx.clock.wall++ // The same slot and deadline succeed below once the clock catches up.
 	for _, ttlMS := range []uint64{59_999, uint64(MaxPairTTL.Milliseconds()) + 1} {
 		rep, err := sOp1.doPairOperatorCall(ctx, "pair/deadline", ldrcrypto.Map{{Key: "ttl_ms", Value: ttlMS}})
 		if err != nil || rep.Code != "invalid_ttl" || rep.ExpiresMS != 0 {
