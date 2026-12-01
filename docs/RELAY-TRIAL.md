@@ -14,7 +14,7 @@ On each already-enrolled workstation, set `CLIENT` to **that workstation's** pri
 
 For a **new** Pi installation use **Actions → Set up a relay** for host identity, signing, provisioning and initialization. The [administration manual](LDR-ADMINISTRATION.md#guided-setup-in-switchboard) shows which computer performs each step. To enroll another workstation, use **Invite a workstation → Pair through relay** on the operator workstation and **Join a line** on the joining workstation. Transfer its single-use ticket privately, then compare the workstation code before approval. Use a separate invitation for each new workstation.
 
-In each checkout open Switchboard, choose **Create a Line** and **Add Extension**, and choose the local assistant and workspace. Use **Bring this Line onto a Trunk** for the reviewed mapping to the enrolled actor. The two workstations can use different local names. Both must use the same signed relay Line. The [client manual](LDR-CLIENT.md#bring-an-existing-local-line-onto-a-trunk) covers mapping, launch, and diagnostics.
+For a fresh workstation, open **Actions → Workstation PBX → Connect enrolled workstation**. Choose a local name for the Trunk and the member directory verified above. In **Add Extension**, select this PBX Line, enter the enrolled actor name and choose the assistant and checkout. In an existing checkout-based project Line, **Bring this Line onto a Trunk** reviews the actor mapping and archives its former local history. The two workstations can use different local names. Both must use the same signed relay Line. The [client manual](LDR-CLIENT.md#bring-an-existing-local-line-onto-a-trunk) covers mapping, launch, and diagnostics.
 
 ## B. Standalone RHEL relay in your home directory
 

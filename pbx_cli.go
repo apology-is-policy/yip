@@ -52,6 +52,33 @@ Local state lives in ~/.yip/v2 or the absolute path in YIP_V2_HOME.
 A new binding replaces the previous session for that Extension.
 `
 
+// Preserve the project Line inspector and its --line/--as selectors.
+// Explicit workstation management verbs always use the authenticated PBX.
+func workstationCommands(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	switch args[0] {
+	case "pbx":
+		return args[1:]
+	case "line":
+		if len(args) >= 2 && !strings.HasPrefix(args[1], "-") {
+			return args
+		}
+	case "ext":
+		if len(args) >= 2 && args[1] != "settings" {
+			return args
+		}
+	case "bay":
+		return args
+	case "trunk":
+		if len(args) >= 2 && (args[1] == "connect" || args[1] == "disconnect" || args[1] == "info") {
+			return append([]string{"line"}, args[1:]...)
+		}
+	}
+	return nil
+}
+
 type pbxSession struct {
 	listenCommand string
 	callTools     bool
