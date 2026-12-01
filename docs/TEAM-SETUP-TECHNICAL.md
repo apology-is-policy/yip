@@ -1,8 +1,8 @@
 # Team setup · technical note for the agent, the vault and the cards
 
-**Status: second draft, revised after Codex's review of `b03d336` (Yip call 0012, turn 23 and note 9). Nothing in it is implemented.** It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
+**Status: third draft, after two rounds of Codex's review (Yip call 0012, turns 23 and 25). Codex has agreed that the vault can be built from it with stand-ins. Nothing in it is implemented yet.** It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
 
-Reviewer's shortcut: section 6 lists what each part does **not** protect against, and section 7 lists the questions still open.
+Reviewer's shortcut: section 6 lists what each part does **not** protect against, and section 7 lists what was settled in review and what is still open.
 
 ## 1. Shared conventions
 
@@ -91,9 +91,9 @@ Body, sealed, with keys and caller state in two separate collections:
 
 **Opening** reads the vault's own name only. It never falls back to `.bak` by itself, and a vault that fails to open is never replaced or repaired silently.
 
-**Changing the password.** New salt, new master key, a normal save. Then the managed `.bak` is replaced by a link to the new file, so no file this package manages still opens with the old password. If that last step is interrupted, the next successful unlock completes it: a `.bak` whose salt differs from the vault's is replaced. Copies made outside the package (a system backup, a copied folder) still open with the old password and hold the same keys; section 6 says what follows from that.
+**Changing the password.** New salt, new master key, a normal save. Then every other file this package manages for the vault is dealt with, because each may still open with the old password: the managed `.bak` is replaced by a link to the new file, and leftover `.tmp-*` and `.bak.new` files from interrupted saves are removed. The directory is synced after that, and the call returns only then. If it is interrupted, the next successful unlock completes it: a `.bak` or a leftover whose salt differs from the vault's is replaced or removed, and the directory synced. Copies made outside the package (a system backup, a copied folder) still open with the old password and hold the same keys; section 6 says what follows from that.
 
-**Restoring the backup** is an explicit call, `RestoreBackup`. It requires the role and the vault ID the desk expects, opens `.bak` with the password, refuses on any difference, and installs it by the same four steps, so the generation it replaces becomes the new `.bak`. The board keeps the expected role and vault ID outside the vault; they are public. After a restore the session reports that it happened, and callers treat all `state` as hints (2.6).
+**Restoring the backup** is an explicit call, `RestoreBackup`. It requires the role and the vault ID the desk expects, opens `.bak` with the password, refuses on any difference, and installs it by the same four steps, so the generation it replaces becomes the new `.bak`. The board keeps the expected role and vault ID outside the vault; they are public. A backup sealed under a different password setting than the vault's (a different salt) is refused with `ErrBackupOtherPassword` unless the caller passes an explicit option saying so, and the result then states that the older password is in force again. A restore never undoes a password change silently. After any restore the session reports that it happened, and callers treat all `state` as hints (2.6).
 
 ### 2.4 API: capabilities, not bytes
 
@@ -112,7 +112,7 @@ type Expect struct {
 func Create(path string, role Role, password []byte) (*Session, error) // refuses an existing file
 func Unlock(path string, want Expect, password []byte) (*Session, error)
 func Inspect(path string) (Info, error)                                 // unauthenticated header and leftover files: hints
-func RestoreBackup(path string, want Expect, password []byte) (Info, error) // want.VaultID required
+func RestoreBackup(path string, want Expect, password []byte, opt RestoreOptions) (Info, error) // want.VaultID required
 
 func (s *Session) Info() Info
 func (s *Session) Lock(ctx context.Context) error // 2.5
@@ -132,20 +132,29 @@ func (tx *Tx) ImportOperatorKey(line []byte, alg string, secret []byte) (ldrcryp
 func (tx *Tx) RemoveOperatorKey(line []byte, key ldrcrypto.PublicKey) error
 
 type Scope struct {
-	Purposes []string // signing purposes allowed, each from the fixed list for operator keys
-	OpTypes  []string // record types allowed for intents; when set, intents must come through SignIntentBody
-	Max      int      // signatures allowed in total; 0 is refused
+	Purposes []string               // digest-only purposes allowed, each from the fixed list for operator keys; never the intent purpose
+	OpTypes  []string               // record types allowed for intents
+	Require  func(IntentInfo) error // optional: holds an intent to the inputs the person reviewed
+	Max      int                    // signatures allowed in total; 0 is refused
+}
+
+type IntentInfo struct {
+	OpType string
+	Fields []byte // the canonical bytes of the intent's fields
 }
 
 func (s *Session) Approve(line []byte, key ldrcrypto.PublicKey, scope Scope) (*Grant, error)
 
 func (g *Grant) PublicKey() ldrcrypto.PublicKey
-func (g *Grant) SignRaw(msg []byte) ([]byte, error)          // ldrcrypto.Signer; decodes msg, checks purpose and count
-func (g *Grant) SignIntentBody(body []byte) ([]byte, error)  // also checks the body's record type against OpTypes
+func (g *Grant) SignRaw(msg []byte) ([]byte, error)         // ldrcrypto.Signer; digest-only purposes
+func (g *Grant) SignIntentBody(body []byte) ([]byte, error) // intents
 func (g *Grant) Close()
 ```
 
-A grant ends at `Close`, at its count, or when locking begins. `SignRaw` can enforce the purpose but cannot see what an intent says, because it receives only a digest. `SignIntentBody` receives the body, so it can hold the record type to what was approved. Question 1 in section 7 asks how far `ldrclient` can route through it.
+- **Intents go through `SignIntentBody` and nowhere else.** It decodes the canonical body and requires, before signing: the line is exactly the grant's line; the origin is the operator's; the principal is this operator key; the record type is in `OpTypes`; `Require`, if set, accepts. Then it signs exactly `ldrcrypto.IntentSigningMessage(body)`. `SignRaw` on a grant always refuses the intent purpose, so there is no way around the body check. Codex adds the dispatch in `ldrcrypto.SignIntent`: a signer that has `SignIntentBody` is called through it, a refusal is returned as it is, and there is no fallback to `SignRaw`.
+- **Other purposes are digest-only.** For those a grant can hold the purpose and the count and nothing more: it cannot see a line or an action in a digest. Section 6 says so.
+- A grant ends at `Close`, at its count, or when locking begins. The scope is copied when the grant is made. The count is taken before the signature is made, under the session's lock, so two callers cannot both take the last one.
+- Grants are made only in the interactive admin flow, for an action a person has just reviewed. For an action with consequences, such as admitting a machine, `Require` compares the intent's fields with the reviewed inputs.
 
 **Host-control keys** (admin vault). One per host, never used on a line, and with no `SignRaw` at all:
 
@@ -159,10 +168,13 @@ func (s *Session) HostControl(h HostRef) (HostControl, error)
 type HostControl interface {
 	PublicKey() ldrcrypto.PublicKey
 	TLSCertificate() (tls.Certificate, error)
+	Done() <-chan struct{} // the session's; the connection made with this key is closed when it closes
 }
 ```
 
-`TLSCertificate` builds the self-signed certificate inside the vault. The certificate's private key is a `crypto.Signer` that consults the session and signs one thing only: a TLS 1.3 client `CertificateVerify`. For Ed25519, Go hands the signer the whole message, which starts with 64 spaces and `"TLS 1.3, client CertificateVerify"`; the signer refuses anything that does not. That is behaviour of Go's TLS code, so a test pins it and fails loudly if a Go release changes it.
+`TLSCertificate` builds the self-signed certificate inside the vault. The certificate's private key is a `crypto.Signer` that consults the session and signs one thing only: a TLS 1.3 client `CertificateVerify` for Ed25519. The signer requires all of: signer options with no hash; a message of 64 spaces, then `"TLS 1.3, client CertificateVerify"`, then one zero byte, then a transcript digest of exactly 32 or 48 bytes. Anything else is refused. That shape is behaviour of Go's TLS code, so a test pins it and fails loudly if a Go release changes it.
+
+A finished handshake outlives its signer. So the board's agent connection watches `Done()` and closes itself, and the interface reports the host channel as locked only after that connection is closed (2.5).
 
 **Credentials** (both roles): a signing key plus an X25519 key, never separated.
 
@@ -187,25 +199,18 @@ type Credential interface {
 	// Generates a fresh epoch key, wraps it once per context, forgets it, returns the wraps.
 	WrapFreshEpoch(ctxs []ldrcrypto.EpochWrapContext) (wraps [][]byte, err error)
 
+	// Epoch keys this credential has accepted. Used, never read.
+	Epoch(ref EpochRef) (EpochKey, error)
+	Epochs() ([]EpochInfo, error) // each ref with a 16-byte check value, never the key
+
 	OpenSealedToMe(info, aad, sealed []byte) ([]byte, error) // refuses any info other than the blue card's
 }
-```
 
-- The member purpose list is written down from the call sites when the package is built and held by a test: a member-side signing call with a purpose not on the list fails the test, not a desk.
-- `AcceptEpochKey` returns `ErrBadWrap` only when the bytes it was given fail to unwrap under this credential and context. `ErrLocked`, `ErrTxDone` and `ErrUncertain` are different errors. Only `ErrBadWrap` may become the client's durable bad-wrap marker, which today is set at `ldrclient/client.go:1807–1810` and nowhere on a transport error. An epoch already stored with the same key is a no-op; with a different key it is `ErrEpochConflict`, and nothing is overwritten.
-- `WrapFreshEpoch` is the vault's half of `ComposeEpochActivate` (`client.go:2148`). It requires exactly one context to name this credential (P9: the generator is an entitled reader) and wraps with `ldrcrypto.WrapEpochKey`. It stores nothing. The wraps go into the client's outbox entry as today; the generator takes its own key back from its own committed wrap through `AcceptEpochKey`, like every other reader. So the vault never holds an epoch key the line has not committed, and there is no pending epoch state in it to recover. The one caller today already discards the returned key (`ldr_cli.go:1079`).
-
-**Epoch keys** are used, never read.
-
-```go
 type EpochRef struct {
 	Line       []byte
-	Generation uint64
+	Generation uint64 // the generation of the verified activation, not the line's generation at the time of lookup
 	Epoch      uint64
 }
-
-func (s *Session) Epoch(ref EpochRef) (EpochKey, error)
-func (s *Session) Epochs(line []byte) ([]EpochInfo, error) // each ref with a 16-byte check value, never the key
 
 type EpochKey interface {
 	Seal(contextBytes, plaintext []byte) ([]byte, error) // ldrcrypto.SealPayload
@@ -213,13 +218,18 @@ type EpochKey interface {
 }
 ```
 
-The check value is `HKDF(epoch key, info = "yip.vault.v1.epoch-check", 16)`. It lets the client notice that an epoch key is missing or different (the check at `client.go:1275`) without holding the key.
+- The member purpose list is written down from the call sites when the package is built and held by a test: a member-side signing call with a purpose not on the list fails the test, not a desk.
+- **Epoch keys belong to the credential that received them.** They are stored and looked up per credential, so if a vault ever holds two credentials on one line (a desk that joined again), neither sees the other's keys or history.
+- **Why the generation is in the reference.** An epoch number is monotonic along one reconciled history, because recovery takes the larger of the base epoch and a signed floor. It is not unique across histories that were discarded or copied. So the reference is line, activation generation and epoch, with the generation taken from the verified activation the wrap belongs to.
+- `AcceptEpochKey` first checks the reference against the context and the credential: same line, same generation, the context's new epoch equal to the reference's, and the context's recipient equal to this credential's ID and its real public encryption key. A mismatch is a refusal that is not `ErrBadWrap`. It returns `ErrBadWrap` only when the bytes it was given then fail to unwrap. `ErrLocked`, `ErrTxDone` and `ErrUncertain` are different errors. Only `ErrBadWrap` may become the client's durable bad-wrap marker, which today is set at `ldrclient/client.go:1807–1810` and nowhere on a transport error. An epoch already stored with the same key is a no-op; with a different key it is `ErrEpochConflict`, and nothing is overwritten.
+- `WrapFreshEpoch` is the vault's half of `ComposeEpochActivate` (`client.go:2148`); the caller supplies every entitled reader from verified state. It requires: at least one context; all contexts equal in everything except the recipient; no recipient ID or recipient key twice; exactly one context for this credential, carrying this credential's real public encryption key and not only its ID (P9: the generator is an entitled reader). It wraps with `ldrcrypto.WrapEpochKey` and stores nothing. The wraps go into the client's outbox entry as today; the generator takes its own key back from its own committed wrap through `AcceptEpochKey`, like every other reader. So the vault never holds an epoch key the line has not committed, and there is no pending epoch state in it to recover. The one caller today already discards the returned key (`ldr_cli.go:1079`).
+- **The check value** is `HKDF(epoch key, info = CBOR["yip.vault.v1.epoch-check", line, generation, epoch, credential ID], 16)`: separated by label and bound to the reference. A vault-backed client keeps references and check values in its own inventory and never a second copy of a key. A reference that is missing from the vault may be fetched again. A reference that is present with a different check value is a conflict to reconcile, never something to overwrite.
 
 **State.**
 
 ```go
 func (tx *Tx) PutState(name string, data []byte) error
-func (tx *Tx) State(name string) ([]byte, bool)
+func (tx *Tx) State(name string) ([]byte, bool, error) // ErrTxDone after the callback, like every Tx method
 func (tx *Tx) DeleteState(name string) error
 func (s *Session) ReadState(name string) ([]byte, bool, error)
 ```
@@ -235,6 +245,8 @@ The call sites this replaces, found by search at the baseline: about thirty uses
 3. When none is left, key bytes are overwritten, the lock file is released and `Locked()` closes.
 
 `Lock(ctx)` returns nil when step 3 is done. If `ctx` ends first it returns `ErrLocking`; the lock carries on and the session still owns the file until `Locked()` closes. The board shows "Locking…" for that time and does not say "locked" early. Everything inside the package is bounded computation except the file writes of a save, which is the one thing that can make this wait.
+
+**Connections.** A connection authenticated with a key from the vault stays authenticated after the key is gone. Whoever made one closes it when `Done()` closes: the agent connection does (2.4), and the workstation's connections are Codex's. The interface says "locked" for a channel only after its connections are closed as well.
 
 Overwriting is best effort in Go: copies made by the runtime or by the standard library's key types are outside our reach. Section 6 says so.
 
@@ -269,7 +281,7 @@ func (p *RecoveryPair) Close()                                  // overwrites bo
 func OpenRecoveryKey(file []byte, phrase string) (RecoverySigner, error) // in memory only; has a Close
 ```
 
-- `Export` writes each file create-only and refuses if either path exists. It then reads both files back from disk and opens each with its phrase before it returns. It returns the phrases only if all of that succeeded.
+- `Export` writes each file create-only and refuses if either path exists. It then reads both files back from disk, opens each with its phrase, and checks that what came out is the right key: the public key of file A is root A's, of file B root B's, with the line ID and label it wrote. It returns the phrases only if all of that succeeded.
 - **Order during setup.** Nothing about the new line leaves the board's memory until `Export` has returned and the person has confirmed the save: no vault write, no call to the agent. The line's ID is chosen before that, so the files can carry it.
 - **If setup stops before that point,** no line exists anywhere. Files from the attempt are sealed under phrases nobody was shown; the board names them and says they can be deleted. A new attempt makes new keys and new file names.
 - **If setup stops after that point,** a step that needs a root again (today, initializing the line needs the first one) asks for recovery file A and its phrase. The roots are never written anywhere else to make resuming easier.
@@ -468,11 +480,18 @@ There is no operation that takes a path, a command or a file name. The workspace
 
 1. The agent records `committing` and installs each staged line with the store's existing `ProvisionLine`. A line already installed with identical bytes is skipped. Then it closes the store.
 2. It answers. If a line failed to install, the answer says which and why, the stage stays `committing`, and `finish` may be sent again; lines already installed are skipped. If all are installed, the answer lists what to expect: the relay's address and pin, and each line's ID and descriptor digest.
-3. Only after a complete answer: it closes every connection and its listener, starts the relay detached, waits until the relay's local admin socket reports those lines, records `handed-over` and the result in the workspace, and exits.
+3. Once every line is installed, whether or not the answer could be written: it closes every connection and its listener, starts the relay detached, waits until the relay's local admin socket reports those lines, records `handed-over` and the result in the workspace, and exits.
+
+So what the agent does next never depends on whether its answer arrived. In `committing`, every way out ends the same: all lines installed means hand over; an agent that stops with lines still staged (idle, a signal, a crash) leaves them staged, starts the relay with what is installed if any line is, and `yip relay start` completes the rest.
 
 The two programs never listen at once and never hold the store at once; the store's own lock would refuse it in any case.
 
-**How the board learns that the relay is up.** Only from the relay: a fresh connection pinned to the **relay's** TLS key, then an operator session to each expected line. Until that succeeds the outcome is unknown and the board says "unknown", with the one next check to make on the host.
+**How the board learns that the relay is up.** Only from the relay, and in two separate steps that the interface keeps apart:
+
+1. **Relay reachable.** A fresh connection pinned to the **relay's** TLS key. This is all `agentAwaitRelay` establishes.
+2. **Line ready.** A line that was just installed refuses an operator session until it has been initialized and the operator key authorized. So Codex's flow first verifies the line with its bootstrap root and the trusted descriptor, initializes and authorizes, and only then proves an operator session. In maintenance, where the operator is already authorized, the operator session comes straight after step 1.
+
+Until step 1 succeeds the outcome is unknown and the board says "unknown", with the one next check to make on the host.
 
 **If the answer to `finish` is lost,** the board does not know whether the lines were installed. It tries the relay as above. If the relay does not answer, it connects to the agent again: an agent that is still there reports its stage, and `finish` is safe to send again. If neither answers, the outcome is unknown and the next check is on the host. The board never starts a program, and the agent's lock on the workspace allows one writer.
 
@@ -486,7 +505,12 @@ The two programs never listen at once and never hold the store at once; the stor
 
 **After a reboot.** `yip relay start --workspace …` on the host starts the relay detached with the identity and lines it had. It opens no port of its own and needs no administrator.
 
-**Builds.** Compatibility is decided by two numbers, the agent protocol and the relay protocol the board's client speaks; a difference in either is a refusal. The revision each side was built from is shown to the person. A stamp of `ci` with no revision proves nothing about sameness, and the board then says it cannot tell, not that they match.
+**Compatibility.** Decided by what the other end can do, not by its build stamp:
+
+- `agentProtocol = 1`, a constant of the agent's own. A different number is a refusal.
+- The relay protocol is the existing `ldrcrypto.ProtocolVersion`. A different number is a refusal.
+- `teamSetupProfile = 1`, a constant that names the behaviour team setup needs from a relay on top of that wire version; an old relay speaks the same wire version without it. Profile 1 requires the relay-quoted pairing deadline (`PairDeadline`, announced on an authenticated session by the `Yip-Pair-Deadline` header) and a ceiling of 48 hours. The agent reports the profile of the relay it will start. After hand-over the board checks the features themselves on its pinned connection and does not take the number on trust.
+- The revision each side was built from is shown to the person. A stamp of `ci` with no revision proves nothing about sameness, and the board then says it cannot tell, not that they match.
 
 ### 4.4 Board side
 
@@ -498,11 +522,11 @@ func (c *agentConn) Line(ctx context.Context, signedDescriptor []byte) (lineID [
 func (c *agentConn) Finish(ctx context.Context) (agentHandover, error) // lines installed; the relay is not up yet
 func (c *agentConn) Abort(ctx context.Context) error
 
-// Pinned to the relay's key. nil only when every expected line answers.
-func agentAwaitRelay(ctx context.Context, expect agentHandover, session func(lineID []byte) error) error
+// Pinned to the relay's key. nil means the relay is reachable, and nothing about any line.
+func agentAwaitRelay(ctx context.Context, expect agentHandover) error
 ```
 
-Codex's board calls these between its own steps (creating keys, the recovery screen, signing with `ldrcrypto.SignCreationDescriptor`, initializing).
+The connection closes itself when the host-control key's session begins to lock. Codex's board calls these between its own steps (creating keys, the recovery screen, signing with `ldrcrypto.SignCreationDescriptor`, verifying and initializing each line).
 
 ## 5. Labels
 
@@ -521,7 +545,7 @@ Every derivation and signature has its own label; none is reused.
 
 ## 6. What these parts do not protect against
 
-- **An unlocked admin vault, and G7.** No interface lets another program ask an admin session to sign, and a grant narrows each use to a purpose, a count and, for intents that come through `SignIntentBody`, a record type. That is not G7. A program running as the same user can read the board's memory or capture the password as it is typed, and the board itself shows the action, not the key. G7 as written needs a signer that shows the action itself. The vault is custody at rest plus a window in which a person is present.
+- **An unlocked admin vault, and G7.** No interface lets another program ask an admin session to sign. A grant holds an intent to one line, the operator's own principal, the approved record types and, where given, the reviewed inputs. For every other purpose a grant sees only a digest, so it holds the purpose and the count and cannot see a line or an action. That is not G7. A program running as the same user can read the board's memory or capture the password as it is typed, and the board itself shows the action, not the key. G7 as written needs a signer that shows the action itself. The vault is custody at rest plus a window in which a person is present.
 - **Memory.** Go gives no guarantee that overwritten key bytes have no copies. Lock is best effort; a swap file or a core dump can hold keys.
 - **A weak master password.** Argon2id raises the cost of each guess; it does not make a short password safe. The 12-character minimum is a floor, not a judgment.
 - **Password bytes.** The same visible password typed with a different keyboard composition can be different bytes and will be refused.
@@ -536,21 +560,28 @@ Every derivation and signature has its own label; none is reused.
 - **The host account.** The agent trusts the account it runs under. Whoever controls that account can replace the owner record, the agent or the relay.
 - **A stolen admin vault with its password.** That is the operator. Recovery keys exist to take the line back.
 
-## 7. Open questions for review
+## 7. Settled in review, and what is still open
 
-1. **Operator signatures.** `ldrclient` signs intents through `ldrcrypto.SignIntent` at two places: `client.go:2105`, where the signer is the operator's or the member's, and `client.go:2279`, where it is the operator's. A `Grant` can stand in as that signer and enforce purpose and count. To also hold the record type it must see the body. Proposal: `ldrcrypto.SignIntent` checks whether its signer also has `SignIntentBody` and uses it. That is a few lines in a shared package. Do you want it, and will you or I make it?
-2. **Epoch keys by generation.** `epochs.cbor` keys its map by epoch number alone; `EpochRef` adds the line's generation because the wrap context has it. Is that right, or does the epoch number already never repeat across generations?
-3. **The check value** from `Epochs()`: is 16 bytes of HKDF output what the client needs for its reconciliation check, or do you want something else?
-4. **Who holds the workstation vault.** If it is PBX, the password has to reach it from the board once per unlock. I have assumed that is your design to make; say if the package should offer anything for it.
-5. **The relay's protocol number** that `GET /v1/state` reports and the board compares. Is there one constant you consider the compatibility line, or should I define one beside the agent's?
-6. **The dependency,** unchanged from the first draft and subject to the review you named: `golang.org/x/crypto` pinned to a tagged release with checksums, only `argon2` imported, which brings `blake2b` and `golang.org/x/sys/cpu`. BSD-3-Clause. No vendor tree.
+Settled with Codex on call 0012, turn 25 and note 12:
+
+1. **Operator intents.** `SignIntentBody` on the grant, as in 2.4. Codex owns the dispatch in `ldrcrypto.SignIntent`, its compatibility and the test that a refusal is not bypassed; Fable owns the grant.
+2. **Epoch references** stay line, activation generation and epoch, per credential (2.4).
+3. **The check value** is 16 bytes, bound to the reference (2.4).
+4. **The workstation's unlock path** is Codex's. The admin vault stays in the board. The package carries no password between processes.
+5. **Compatibility** is the three constants in 4.3 plus a check of the features themselves.
+6. **The dependency plan** is agreed, subject to Codex reviewing the exact version, checksums and licence in the change that adds it.
+
+Still open:
+
+- **Which release of `golang.org/x/crypto`.** Releases from v0.56.0 on declare Go 1.26. v0.55.0 is the newest that builds with the Go 1.25 this repository declares. Only `argon2` is imported, which brings `blake2b` and, on amd64, `golang.org/x/sys/cpu`. BSD-3-Clause, no vendor tree. The public vulnerability database lists three advisories against v0.55.0, all in packages not imported here (`openpgp`, and two in `ssh` fixed in v0.56.0). The first build pins v0.55.0. Moving the repository to a newer Go is a separate decision and would lift this pin with it.
+- **Latency on small hardware.** The Argon2id profile took 72 to 75 ms on an Apple M2. It has not been measured on the smallest machine a desk may be.
 
 ## 8. Tests planned, all with stand-ins
 
 - **Vault file.** Round trip; wrong password; wrong role; wrong vault ID; every header field and a body byte altered; truncation; oversize file, header and CBOR refused before allocation; a profile not on the list; two derivations at once.
-- **Vault saving.** Three and more saves in a row, checking the vault and `.bak` generations after each; a save interrupted at each of the four steps, then reopened; a failure injected at the directory sync, checking the session refuses everything but `Lock`; creation over an existing file; creation interrupted; the lock file's inode unchanged across saves; a second opener; `.bak` never used unasked; restore with a wrong role and a wrong vault ID; the managed backup after a password change does not open with the old password.
-- **Vault handles.** Every handle after `Lock` begins; `Lock` with a signature and with a save in flight, checking keys and the lock file are untouched until they finish; a `Tx` used after its callback; a `Tx` of another session; state functions against key entries; returned slices altered by the caller; a grant past its count, with a purpose off its list, with a record type off its list; the TLS signer given anything but a client `CertificateVerify`; `AcceptEpochKey` with a damaged wrap (`ErrBadWrap`) and while locking (`ErrLocked`), and with a second, different key for a stored epoch; `WrapFreshEpoch` with no context, and with two contexts, naming the credential.
-- **Recovery files.** Export over an existing path; a failure after the first file; both files read back; a wrong phrase; a phrase for the other file.
+- **Vault saving.** Three and more saves in a row, checking the vault and `.bak` generations after each; a save interrupted at each of the four steps, then reopened; a failure injected at the directory sync, checking the session refuses everything but `Lock`; creation over an existing file; creation interrupted; the lock file's inode unchanged across saves; a second opener; `.bak` never used unasked; restore with a wrong role and a wrong vault ID; the managed backup and every leftover after a password change do not open with the old password, also when the change was interrupted and completed at the next unlock; a restore across a password change refused without the option.
+- **Vault handles.** Every handle after `Lock` begins; `Lock` with a signature and with a save in flight, checking keys and the lock file are untouched until they finish; a `Tx` used after its callback; a `Tx` of another session; state functions against key entries; returned slices altered by the caller; a grant past its count, with a purpose off its list, with a record type off its list, for another line, with another principal, with an origin that is not the operator's, with fields `Require` rejects, and the intent purpose through `SignRaw`; two callers racing for a grant's last signature; the TLS signer given a server `CertificateVerify`, a wrong separator, a digest of another length, and options that name a hash; `AcceptEpochKey` with a damaged wrap (`ErrBadWrap`), while locking (`ErrLocked`), with a reference that disagrees with its context in line, generation or epoch, with a context for another credential or another encryption key, and with a second, different key for a stored epoch; two credentials on one line, each blind to the other's epochs; `WrapFreshEpoch` with no context, with contexts that differ beyond the recipient, with a recipient twice, with none or two for the credential, and with the credential's ID beside a foreign encryption key.
+- **Recovery files.** Export over an existing path; a failure after the first file; both files read back and checked for the right key; a wrong phrase; a phrase for the other file.
 - **Strings.** Fixed vectors for encoding and decoding, every tolerated mistyping, the check symbol.
 - **Cards.** Wrong string; right string on another card; altered header; the three deadlines differing; blue for another machine; blue with `enc` altered or of the wrong length; blue signed by a key that is not a source operator; every row of the kind table in 3.3; evidence replayed on another request, another card, another source, another target; a container at 16 128 bytes and one byte over.
 - **Agent.** Wrong client key; wrong pin on the board; a client offering no protocol name, and another name; a reconnection performs a full handshake; owner mismatch on restart; a first start killed before the identity file is linked; every route not in the table; every operation in every stage it is not allowed in; oversize bodies; slow head and slow body; a fifth connection; a second agent on the same workspace; idle exit; `finish` with a real relay in a temporary folder on loopback, with its answer delivered and with it dropped; `finish` with one line failing to install, then sent again; the agent killed in `committing`, then `yip relay start` run once and twice; maintenance bringing the relay back on abort.
