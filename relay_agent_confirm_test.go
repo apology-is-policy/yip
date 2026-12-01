@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -394,6 +395,15 @@ func TestRIARecordingTheRunFails(t *testing.T) {
 	// writes and then fails, 3 leaves something unreadable and fails, 4 leaves
 	// a record for another relay identity and fails.
 	var mode, saves atomic.Int32
+	syncFailure := errors.New("the folder could not be synced")
+	originalSync := riaSyncDir
+	riaSyncDir = func(dir string) error {
+		if mode.Load() == 2 && filepath.Base(dir) == "agent" {
+			return syncFailure
+		}
+		return originalSync(dir)
+	}
+	t.Cleanup(func() { riaSyncDir = originalSync })
 	orig := riaSave
 	riaSave = func(path string, raw []byte) error {
 		if path != riaMarkerPath(filepath.Dir(filepath.Dir(path))) {
@@ -404,10 +414,10 @@ func TestRIARecordingTheRunFails(t *testing.T) {
 		case 1:
 			return errors.New("no space left")
 		case 2:
-			if err := orig(path, raw); err != nil {
+			if err := atomicCreate(path, raw); err != nil {
 				return err
 			}
-			return errors.New("the folder could not be synced")
+			return riaSyncDir(filepath.Dir(path))
 		case 3:
 			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 				return err
@@ -468,6 +478,21 @@ func TestRIARecordingTheRunFails(t *testing.T) {
 		t.Fatalf("the state after a record that could not be made durable: %+v", st)
 	}
 	riaRefused(t, "abort after the run was recorded", c.Abort(ctx), http.StatusConflict, "stage")
+	if _, err := c.Finish(ctx, host, lines); !errors.Is(err, errRIAIncomplete) {
+		t.Fatalf("retry while the confirmation directory cannot sync: %v", err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := riaStartWorkspace(ws, time.Second, io.Discard); !errors.Is(err, syncFailure) {
+		t.Fatalf("restart while the confirmation directory cannot sync: %v", err)
+	}
+	if riaExists(filepath.Join(riaRelayDir(ws), "lines")) || !riaExists(riaMarkerPath(ws)) {
+		t.Fatal("an unsynced confirmation must stay pending without provisioning any lines")
+	}
+	mode.Store(0)
+	r = startRIA(t, ws, b.owner, nil)
+	c = r.dial(b)
 	if h, err := c.Finish(ctx, host, lines); err != nil || !h.Done || saves.Load() != 1 {
 		t.Fatalf("finish again: %+v, %v, the record was saved %d time(s)", h, err, saves.Load())
 	}
