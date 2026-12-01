@@ -148,6 +148,9 @@ func TestOpenRefusals(t *testing.T) {
 	if _, err := RestoreBackup(filepath.Join(filepath.Dir(path), "missing"), Expect{Role: RoleAdmin, VaultID: id}, testPassword, RestoreOptions{}); !os.IsNotExist(err) {
 		t.Errorf("restore of a missing backup: %v", err)
 	}
+	if _, err := UndoRestore(filepath.Join(filepath.Dir(path), "missing"), Expect{Role: RoleAdmin, VaultID: id}, testPassword); !errors.Is(err, ErrNoUndo) {
+		t.Errorf("undo where nothing was replaced: %v", err)
+	}
 	// Asking for a vault that is not there creates nothing, not even a lock file.
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {

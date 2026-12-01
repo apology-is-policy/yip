@@ -2,6 +2,7 @@ package ldrvault
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/apology-is-policy/yip/internal/sealfile"
 )
 
 // walkFS is a set of file operations for the random walk: the n-th operation
@@ -55,6 +58,24 @@ func walkFS(n int, stop bool) *fsys {
 			}
 			return os.Remove(name)
 		},
+		readFile: func(k sealfile.Kind, name string) ([]byte, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return sealfile.ReadFile(k, name)
+		},
+		lstat: func(name string) (os.FileInfo, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return os.Lstat(name)
+		},
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return os.ReadDir(name)
+		},
 	}
 }
 
@@ -93,6 +114,21 @@ func (w *walk) read(suffix string) []byte {
 	return raw
 }
 
+// kept returns the vault file inside the replaced file, or nil when there is
+// no replaced file.
+func (w *walk) kept() []byte {
+	w.t.Helper()
+	raw := w.read(replacedSuffix)
+	if raw == nil {
+		return nil
+	}
+	_, inner, ok := unpackReplaced(raw)
+	if !ok {
+		w.failf("the file at the replaced file's name is not a replaced file")
+	}
+	return inner
+}
+
 // password returns the password for a managed file, learning the password of
 // a change in progress when a new salt appears.
 func (w *walk) password(raw []byte, what string) []byte {
@@ -114,9 +150,8 @@ func (w *walk) password(raw []byte, what string) []byte {
 
 // opens requires that a managed file is a whole vault file that opens with
 // the password of its own setting.
-func (w *walk) opens(suffix, what string) {
+func (w *walk) opens(raw []byte, what string) {
 	w.t.Helper()
-	raw := w.read(suffix)
 	if raw == nil {
 		return
 	}
@@ -136,9 +171,14 @@ func (w *walk) invariants() {
 	if w.read("") == nil {
 		w.failf("the vault is gone")
 	}
-	w.opens("", "the vault")
-	w.opens(bakSuffix, "the backup")
-	w.opens(replacedSuffix, "the replaced file")
+	w.opens(w.read(""), "the vault")
+	w.opens(w.read(bakSuffix), "the backup")
+	w.opens(w.kept(), "the replaced file")
+	// As long as an undo is owed, the file it needs is there. Nothing may
+	// remove it but a change of the vault or the undo itself.
+	if w.undoable != nil && !bytes.Equal(w.kept(), w.undoable) {
+		w.failf("the file the last restore replaced is gone, and the vault has not changed since")
+	}
 }
 
 // faulty picks where, if anywhere, the next operation is interrupted.
@@ -146,7 +186,7 @@ func (w *walk) faulty() (fs *fsys, desc string) {
 	if w.rng.IntN(100) < 55 {
 		return walkFS(0, false), "undisturbed"
 	}
-	n, stop := 1+w.rng.IntN(12), w.rng.IntN(2) == 0
+	n, stop := 1+w.rng.IntN(16), w.rng.IntN(2) == 0
 	if stop {
 		return walkFS(n, true), fmt.Sprintf("stopped dead at file operation %d", n)
 	}
@@ -186,8 +226,11 @@ func (w *walk) afterCleanUnlock() {
 			w.failf("after an unlock the backup is not under the vault's password setting")
 		}
 	}
-	if rep != nil && !bytes.Equal(cur, bak) {
-		w.failf("after an unlock a replaced file lies beside a vault that differs from its backup")
+	if rep != nil && !undoes(rep, sha256.Sum256(cur)) {
+		w.failf("after an unlock a replaced file lies beside a vault it cannot be put back over")
+	}
+	if (rep != nil) != (w.undoable != nil) {
+		w.failf("after an unlock: a replaced file is there = %v, an undo is owed = %v", rep != nil, w.undoable != nil)
 	}
 }
 
@@ -250,9 +293,9 @@ func (w *walk) step() {
 		if !stopped && err == nil {
 			w.seen["a password change"]++
 			// The change is complete: nothing managed is under the old setting.
-			for _, suffix := range []string{"", bakSuffix, replacedSuffix} {
-				if raw := w.read(suffix); raw != nil && bytes.Equal(saltOf(raw), oldSalt) {
-					w.failf("after a completed password change %q is still under the old password", "<vault>"+suffix)
+			for name, raw := range map[string][]byte{"the vault": w.read(""), "the backup": w.read(bakSuffix), "the replaced file": w.kept()} {
+				if raw != nil && bytes.Equal(saltOf(raw), oldSalt) {
+					w.failf("after a completed password change %s is still under the old password", name)
 				}
 			}
 			if left, _ := leftovers(w.path); len(left) != 0 {
@@ -280,7 +323,7 @@ func (w *walk) step() {
 			if !bytes.Equal(after, bakBefore) {
 				w.failf("a restore put something other than the backup at the vault's name")
 			}
-			if !bytes.Equal(w.read(replacedSuffix), before) {
+			if !bytes.Equal(w.kept(), before) {
 				w.failf("a restore replaced the vault without keeping what was there")
 			}
 			w.undoable = before
@@ -295,15 +338,18 @@ func (w *walk) step() {
 			w.failf("a restore reported success and the vault is not the backup")
 		case stopped || err != nil:
 			w.seen["a restore interrupted before it replaced the vault"]++
+			if errors.Is(err, ErrUnreadable) {
+				w.seen["a restore that could not read a file"]++
+			}
 		default:
 			w.seen["a restore that found its work done"]++
 		}
-		if !stopped && err != nil && !errors.Is(err, ErrNotSaved) && !errors.Is(err, ErrUncertain) {
+		if !stopped && err != nil && !errors.Is(err, ErrNotSaved) && !errors.Is(err, ErrUncertain) && !errors.Is(err, ErrUnreadable) {
 			w.failf("restore: %v", err)
 		}
 
 	case op < 9: // undo the restore
-		rep := w.read(replacedSuffix)
+		rep := w.kept()
 		pw := testPassword
 		if rep != nil {
 			pw = w.password(rep, "the replaced file")
@@ -331,13 +377,15 @@ func (w *walk) step() {
 			if stopped || err != nil {
 				w.seen["an undo interrupted after it put the vault back"]++
 			}
-		} else if rep == nil && !errors.Is(err, ErrNoUndo) {
+		} else if rep == nil && !stopped && !errors.Is(err, ErrNoUndo) && !errors.Is(err, ErrUnreadable) {
 			w.failf("an undo with no replaced file: %v", err)
 		} else if rep != nil && errors.Is(err, ErrNoUndo) {
 			w.seen["an undo refused although a replaced file lay there"]++
+		} else if errors.Is(err, ErrUnreadable) {
+			w.seen["an undo that could not read a file"]++
 		}
 		if !stopped && err != nil && !errors.Is(err, ErrNoUndo) && !errors.Is(err, ErrNotSaved) &&
-			!errors.Is(err, ErrUncertain) && !errors.Is(err, ErrCleanupIncomplete) {
+			!errors.Is(err, ErrUncertain) && !errors.Is(err, ErrCleanupIncomplete) && !errors.Is(err, ErrUnreadable) {
 			w.failf("undo: %v", err)
 		}
 
@@ -358,6 +406,9 @@ func (w *walk) step() {
 			w.failf("unlock: %v", err)
 		} else {
 			w.seen["an unlock interrupted while tidying"]++
+			if errors.Is(err, ErrUnreadable) {
+				w.seen["an unlock that could not read a file"]++
+			}
 		}
 		if !bytes.Equal(w.read(""), before) {
 			w.failf("an unlock changed the vault")
@@ -426,6 +477,7 @@ func TestFilesStayWholeOverRandomSequences(t *testing.T) {
 		"a restore interrupted before it replaced the vault", "a restore interrupted after it replaced the vault",
 		"an undo", "an undo interrupted after it put the vault back",
 		"an unlock interrupted while tidying",
+		"a restore that could not read a file", "an undo that could not read a file", "an unlock that could not read a file",
 	} {
 		if seen[what] == 0 {
 			t.Errorf("the walks never ran into %s", what)
