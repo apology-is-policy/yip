@@ -71,7 +71,12 @@ with tempfile.TemporaryDirectory(dir='/tmp', prefix='pbxr-') as tmp, ExitStack()
             command=welcome.splitlines()[-1]
             # agentapi is the simulated transport. The plugin and MCP are real.
             receiver=root/'agentapi'
-            receiver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$TRIAL_RECEIPT"\n')
+            receiver.write_text("""#!/bin/sh
+set -eu
+receipt=$(mktemp "${TRIAL_RECEIPT}.XXXXXX")
+printf '%s\\n' "$@" > "$receipt"
+mv "$receipt" "$TRIAL_RECEIPT"
+""")
             receiver.chmod(0o700)
             dest=root/'incoming'
             conv='9e409614-1234-4556-b800-7c99389142e2'
