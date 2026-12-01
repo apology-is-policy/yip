@@ -47,7 +47,7 @@ func TestOfflineOriginHandover(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if current != cd || start != anchor || d.RelayOrigin.URL != route.URL || d.RelayOrigin.SessionBinding != route.SessionBinding || d.Handover.Head != head || d.Handover.WALHash != wal || !d.Handover.Signer.Equal(root.PublicKey()) {
+			if current != cd || start != anchor || !d.RelayOrigin.Equal(route) || d.Handover.Head != head || d.Handover.WALHash != wal || !d.Handover.Signer.Equal(root.PublicKey()) {
 				t.Fatal("Line identity or handover checkpoint changed")
 			}
 			if _, _, _, _, e = VerifyCreationDescriptor(raw); e == nil {

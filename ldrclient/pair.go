@@ -276,14 +276,7 @@ func (t PairTicket) VerifyDescriptorMatchesTicket(desc ldrcrypto.CreationDescrip
 		return fmt.Errorf("%w: line ID mismatch", ErrPairOriginMismatch)
 	}
 	got := desc.RelayOrigin
-	want := t.Origin
-	if got.URL != want.URL ||
-		got.SessionBinding != want.SessionBinding ||
-		got.TLSPolicy != want.TLSPolicy ||
-		!bytes.Equal(got.TLSPin, want.TLSPin) ||
-		got.InnerServerName != want.InnerServerName ||
-		got.OuterTLSPolicy != want.OuterTLSPolicy ||
-		!bytes.Equal(got.OuterTLSPin, want.OuterTLSPin) {
+	if !got.Equal(t.Origin) {
 		return fmt.Errorf("%w: relay origin, carrier, or TLS policy mismatch", ErrPairOriginMismatch)
 	}
 	if peerSPKI != nil && got.TLSPolicy == ldrcrypto.TLSPolicyPinSPKISHA256 && !bytes.Equal(peerSPKI[:], got.TLSPin) {

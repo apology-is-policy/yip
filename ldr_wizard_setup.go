@@ -109,10 +109,7 @@ func (w wizardArgs) setup() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		got := d.RelayOrigin
-		if got.URL != o.URL || got.SessionBinding != o.SessionBinding || got.TLSPolicy != o.TLSPolicy ||
-			!bytes.Equal(got.TLSPin, o.TLSPin) || got.InnerServerName != o.InnerServerName ||
-			got.OuterTLSPolicy != o.OuterTLSPolicy || !bytes.Equal(got.OuterTLSPin, o.OuterTLSPin) {
+		if !d.RelayOrigin.Equal(o) {
 			return "", errors.New("the signed line names another relay identity")
 		}
 		if err = wizardSave(w.path("line.desc.cbor"), raw); err != nil {
