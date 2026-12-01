@@ -465,6 +465,9 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	if rep, err := sRoot.Submit(ctx, authOp2.RawBytes, nil, nil); err != nil || rep.Outcome.Kind != ldrcore.Committed {
 		t.Fatalf("authorize op2: %+v, %v", rep, err)
 	}
+	if rep, err := sRoot.doPairOperatorCall(ctx, "pair/deadline", ldrcrypto.Map{{Key: "ttl_ms", Value: uint64(60_000)}}); err != nil || rep.Code != "unauthorized_principal" || rep.ExpiresMS != 0 {
+		t.Fatalf("deadline for non-operator: %+v, %v", rep, err)
+	}
 	sRoot.Close()
 
 	sOp1, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, ldrcrypto.OperatorPrincipal(opKey1.PublicKey()), opKey1)
@@ -485,7 +488,16 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	slotB := [16]byte{0xb2}
 	slotC := [16]byte{0xc3}
 	expShort := uint64(fx.clock.wall) + 5*60*1000
-	expLong := uint64(fx.clock.wall) + uint64((48 * time.Hour).Milliseconds())
+	expLong, err := sOp1.PairDeadline(ctx, 48*time.Hour)
+	if want := uint64(fx.clock.wall) + uint64((48 * time.Hour).Milliseconds()); err != nil || expLong != want {
+		t.Fatalf("48h deadline = %d, %v; want %d on the relay clock", expLong, err, want)
+	}
+	for _, ttlMS := range []uint64{59_999, uint64(MaxPairTTL.Milliseconds()) + 1} {
+		rep, err := sOp1.doPairOperatorCall(ctx, "pair/deadline", ldrcrypto.Map{{Key: "ttl_ms", Value: ttlMS}})
+		if err != nil || rep.Code != "invalid_ttl" || rep.ExpiresMS != 0 {
+			t.Fatalf("deadline for %d ms: %+v, %v", ttlMS, rep, err)
+		}
+	}
 
 	// The longest supported invitation fits exactly. One millisecond more
 	// must be rejected without reserving a slot on this Line.
@@ -573,6 +585,9 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	}
 
 	// Capacity (2) is now filled by 2 unexpired terminal records (slotA=cancelled, slotB=completed).
+	if got, err := sOp1.PairDeadline(ctx, 5*time.Minute); err != nil || got != expShort {
+		t.Fatalf("clock quote with all slots occupied = %d, %v; want %d", got, err, expShort)
+	}
 	// Opening slotC MUST return overloaded backpressure WITHOUT evicting slotA or slotB!
 	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
 		SlotID:     slotC,

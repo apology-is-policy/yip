@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +93,7 @@ func TestWizardPairThroughRelayRestartAfterApprovalAndEncryptedCall(t *testing.T
 		t.Fatal(err)
 	}
 
+	var legacyPairing atomic.Bool
 	startRelayOn := func(ln net.Listener) (*ldrstore.FileStore, *ldrrelay.RelayEngine, *ldrrelay.RelayServer, *http.Server) {
 		st, err := ldrstore.OpenFileStore(relayDir)
 		if err != nil {
@@ -103,7 +105,20 @@ func TestWizardPairThroughRelayRestartAfterApprovalAndEncryptedCall(t *testing.T
 			t.Fatal(err)
 		}
 		rs := ldrrelay.NewRelayServer(eng)
-		hs := &http.Server{Handler: rs}
+		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if legacyPairing.Load() && strings.HasSuffix(r.URL.Path, "/session/auth") {
+				rec := httptest.NewRecorder()
+				rs.ServeHTTP(rec, r)
+				for key, values := range rec.Header() {
+					w.Header()[key] = values
+				}
+				w.Header().Del("Yip-Pair-Deadline")
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(rec.Body.Bytes())
+				return
+			}
+			rs.ServeHTTP(w, r)
+		})}
 		rs.TrackConnections(hs)
 		go func() { _ = hs.Serve(tls.NewListener(ln, tlsCfg)) }()
 		return st, eng, rs, hs
@@ -126,10 +141,33 @@ func TestWizardPairThroughRelayRestartAfterApprovalAndEncryptedCall(t *testing.T
 
 	wizard(true, "operator", "initialize", "")
 
+	legacyPairing.Store(true)
+	wizard(false, "legacy-invite", "pair-invite", "", "--setup", path("operator"), "--namespace", "legacy", "--ttl", "48h")
+	if _, err := os.Stat(path("legacy-invite", "ticket.yip")); !os.IsNotExist(err) {
+		t.Fatalf("expected no ticket on unsupported long lifetime, got %v", err)
+	}
+	legacyOutput, _ := wizard(true, "legacy-invite", "pair-invite", "")
+	extractTicketLine(t, legacyOutput)
+	legacyPairing.Store(false)
+
 	// 1. Live concurrent pairing for Alice + ticket redaction + rival single-claim check.
 	invOut, _ := wizard(true, "alice-invite", "pair-invite", "", "--setup", path("operator"), "--namespace", "alice")
 	aliceTicket := extractTicketLine(t, invOut)
 	_, aliceSecretFrag, _ := strings.Cut(aliceTicket, "#")
+
+	altered, err := ldrclient.ParsePairTicket(aliceTicket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	altered.ExpiresMS++
+	alteredTicket, err := altered.EncodeTicket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wizard(false, "wrong-expiry", "pair-join", alteredTicket, "--ticket-stdin")
+	if _, err := os.Stat(path("wrong-expiry", "client")); !os.IsNotExist(err) {
+		t.Fatalf("expected no credentials for a ticket with a different deadline, got %v", err)
+	}
 
 	// `wizard status` (next.txt) must redact the ticket secret.
 	statusOut, _ := wizard(true, "alice-invite", "status", "")
@@ -532,6 +570,8 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 	// mode 1: fail BEFORE relay processes request (network drop post-enroll, pre-complete).
 	// mode 2: let relay commit PairStateCompleted, then abort HTTP stream BEFORE client receives ack!
 	var completeFaultMode atomic.Int32
+	var dropOpenReply atomic.Bool
+	var deadlineRequests atomic.Int32
 	// Fault injection between credential_enroll (/submit #1) and key_epoch_activate:
 	// state 1 -> armed: wait for next /submit to complete, then transition to state 2;
 	// state 2 -> fail the very next /session/challenge with 503 so key_epoch_activate fails before outbox prepare!
@@ -559,6 +599,13 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 		}
 		rs := ldrrelay.NewRelayServer(eng)
 		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/pair/deadline") {
+				deadlineRequests.Add(1)
+			}
+			if strings.HasSuffix(r.URL.Path, "/pair/open") && dropOpenReply.CompareAndSwap(true, false) {
+				rs.ServeHTTP(&swallowResponseWriter{}, r)
+				panic(http.ErrAbortHandler)
+			}
 			if strings.HasSuffix(r.URL.Path, "/pair/operator-poll") {
 				sawOperatorPoll()
 			}
@@ -623,8 +670,20 @@ func TestWizardPairRecoveryRegressions(t *testing.T) {
 
 	// Regression 1: Sustained relay outage (>3x pairRetryBackoff) while BOTH pollOperator
 	// and pollJoiner are disconnected (sc == nil, pc == nil) must retry cleanly without panicking!
-	inv1Out, _ := wizard(true, "inv-outage", "pair-invite", "", "--setup", path("operator"), "--namespace", "outage-ws")
+	dropOpenReply.Store(true)
+	lostOutput, _ := wizard(false, "inv-outage", "pair-invite", "", "--setup", path("operator"), "--namespace", "outage-ws", "--ttl", "48h")
+	if strings.Contains(lostOutput, ldrclient.PairTicketScheme) {
+		t.Fatal("displayed the ticket before receiving the relay's open confirmation")
+	}
+	savedTicket, err := os.ReadFile(path("inv-outage", "ticket.yip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv1Out, _ := wizard(true, "inv-outage", "pair-invite", "", "--ttl", "1m")
 	tk1 := extractTicketLine(t, inv1Out)
+	if tk1 != strings.TrimSpace(string(savedTicket)) || deadlineRequests.Load() != 1 {
+		t.Fatal("retry after a lost open reply must reuse the exact ticket and its original relay deadline")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	var wg sync.WaitGroup
