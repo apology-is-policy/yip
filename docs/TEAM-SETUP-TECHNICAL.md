@@ -1,6 +1,6 @@
 # Team setup · technical note for the agent, the vault and the cards
 
-**Status: section 2 (the vault) and the shared conventions of section 1 are implemented, in `ldrvault` and `internal/sealfile`. Codex has reviewed the vault twice. The first review found five defects and the second found two more; all seven are repaired and section 7 lists them. Codex independently repeated the two permission failures and verified recovery after access returned, including the original vault and backup bytes. Section 3 (cards) is implemented and reviewed in `ldrcard`. Section 4 (the agent) is designed here and not implemented yet.** The design is the third draft, agreed with Codex after two rounds of review (Yip call 0012, turns 23 and 25). Where building the vault changed it, the text below says what was built, and section 7 lists the changes. It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
+**Status: section 2 (the vault) and the shared conventions of section 1 are implemented, in `ldrvault` and `internal/sealfile`. Codex has reviewed the vault twice. The first review found five defects and the second found two more; all seven are repaired and section 7 lists them. Codex independently repeated the two permission failures and verified recovery after access returned, including the original vault and backup bytes. Section 3 (cards) is implemented and reviewed in `ldrcard`. Section 4 (the agent) is implemented in `relay_agent*.go`, except maintenance of a running relay and what depends on it (the list at the end of 4.3); Codex has not reviewed it yet.** The design is the third draft, agreed with Codex after two rounds of review (Yip call 0012, turns 23 and 25). Where building a part changed it, the text below says what was built, and section 7 lists the changes. It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
 
 Reviewer's shortcut: section 6 lists what each part does **not** protect against, and section 7 lists what was settled in review and what is still open.
 
@@ -546,9 +546,32 @@ One state entry per card in the admin vault, `card/<card id>`: `{kind, ticket, d
 
 `stage` is one of `quoted`, `opened`, `published`, `reviewed`, `approved`, `admitted`, `ready`. It says where to look next and proves nothing: the slot's state comes from the relay and membership from the line.
 
-## 4. The agent · new files in package main
+## 4. The agent · `relay_agent*.go` in package main
 
-One `yip` executable, two modes that never overlap: `yip relay agent …` and the existing serving mode. The relay's listener dispatches no host-control operation, and the agent serves no relay protocol. Fable adds the `agent` case to `RelayCLI` and owns `relay_agent*.go`.
+One `yip` executable, two modes that never overlap: `yip relay agent …` and the existing serving mode. The relay's listener dispatches no host-control operation, and the agent serves no relay protocol. Fable adds the `agent` and `start` cases to `RelayCLI` and owns `relay_agent*.go`. Every name in those files begins with `ria` (relay installation agent), because package main already has `AgentState` and `agentStatePath` for Yip's own seats.
+
+**Built:** everything in this section except what the list at the end of 4.3 names as not built, which is maintenance of a running relay and the two things that depend on it, and replacing the owner.
+
+```
+yip relay agent --owner yip-admin:<64 hex> --address <host:port> [--workspace <folder>] [--listen <addr>] [--relay-listen <addr>]
+yip relay start [--workspace <folder>]
+```
+
+- `--address` is the host and port as the Switchboard will reach them. It goes into the line the agent prints. The agent listens on every interface at that port unless `--listen` says otherwise.
+- `--workspace` defaults to `yip-relay` in the home folder. The agent makes it with mode 0700 if it is missing. It refuses a folder other logins can read, a folder that holds anything else, and a folder that belongs to another yip workflow. From the first start the folder carries the mark and the layout of a relay host folder as the existing commands make it, so `host.yip` and `relay/` are where those commands look for them.
+- `--relay-listen` is where the relay listens when its address does not say it, for example behind a reverse proxy. It is written down once per folder, and another value is refused.
+- The agent's first line says where it writes: "home folder only" when the folder really is inside the home folder of its login, links followed, and the folder's path otherwise. It says "no root" unless it runs as root, and then says that it does not need to.
+
+| In the workspace | What |
+| --- | --- |
+| `role`, `host.yip`, `relay/` | The host mark, the relay's address and pin, and the relay's own folder (TLS key and certificate, store, local admin socket), as today |
+| `agent/identity` | The agent's key and its owner (4.1) |
+| `agent/staged/<line id>.cbor` | Verified signed lines waiting for `finish` |
+| `agent/committing` | The marker written when `finish` is accepted |
+| `agent/result.json` | The record of the last finished run |
+| `agent/relay.log` | What the started relay writes, mode 0600 |
+| `agent/relay-listen` | `--relay-listen`, if it was given |
+| `.wizard.lock` | The folder's guard (4.2) |
 
 ### 4.1 Identities
 
@@ -559,8 +582,8 @@ One `yip` executable, two modes that never overlap: `yip relay agent …` and th
 | Relay TLS key | Host, where it is today | The relay's. Not the agent's. |
 
 - The board makes the host-control key when "Install a relay" begins, before any host is known, and ties its entry to the agent's fingerprint at the first connection.
-- The agent's key and its owner are written together, in one create-only file, on first start. There is no state in which one exists without the other, so a first start that failed cannot be completed by a different owner. Every later start verifies `--owner` against the file and refuses a difference.
-- Replacing the owner is a separate local command on the host that says what it does and asks for confirmation. Nothing over the network can do it.
+- The agent's key and its owner are written together, in one create-only file, on first start. There is no state in which one exists without the other, so a first start that failed cannot be completed by a different owner. Every later start verifies `--owner` against the file and refuses a difference. A file that other logins can read, or that is not exactly one identity, is not used.
+- **Replacing the owner is not built.** The design is a separate local command on the host that says what it does and asks for confirmation. Until it exists, the person who holds the host account replaces the owner by removing `agent/identity`; the next start then makes a new agent key as well, so the agent's line changes. Nothing over the network can do either.
 - The agent's fingerprint is SHA-256 of its certificate's public key info, 64 hex. The agent prints `yip-ria://<address>#<fingerprint>`.
 
 ### 4.2 Transport
@@ -570,87 +593,132 @@ TLS 1.3 only, protocol name `yip-ria/1`.
 - The agent presents a self-signed certificate for its identity. The board accepts it only if the fingerprint equals the pasted one.
 - The board presents a self-signed certificate whose key is the host-control key. The agent requires a client certificate and accepts it only if its public key equals the owner's, byte for byte.
 - **Both ends check the negotiated protocol after the handshake** and close unless it is `yip-ria/1`. Go's server completes a handshake with a client that offers no protocol name, so offering the name is not enough.
-- **No resumption.** Session tickets are off on the agent and the board keeps no session cache. Every connection, including a reconnection, is a full handshake in which both certificates are checked against the same two pins.
+- **No resumption.** Session tickets are off on the agent and the board keeps no session cache. Every connection is a full handshake in which both certificates are checked against the same two pins.
+- **One connection per request on the board's side.** `riaConn` holds no open connection between calls, so there is no state in which an old connection is reused after the vault was locked and unlocked.
+- **The agent does the handshake itself,** in its own accept loop, and hands the HTTP server only connections that have passed every check above. The server is not shown that the connection is TLS: Go's HTTP server closes a TLS connection whose protocol name it has no handler for, and `yip-ria/1` is such a name.
 
 Both private keys are proven by the handshake itself. Knowing the address, the owner's public key or the agent's line opens nothing. No certificate authority, name or date is trusted on either side.
 
-**Bounds.** Handshake 10 s. Request head 10 s. Request body 30 s. Reply 30 s. An idle connection is closed after 60 s. At most 4 connections at a time, counted from accept. One operation at a time per workspace: the agent holds a lock file in the workspace for its whole life, so a second agent on the same workspace refuses to start, and a request that arrives while another runs is answered `busy`.
+**Bounds.** Handshake 10 s. Request head 10 s and 8 KiB (the library reads up to 4 KiB more before it refuses). Request body 30 s. A whole request, whether or not its body is read, 40 s. Reply 30 s. An idle connection is closed after 60 s. At most 4 connections at a time, counted from accept, whether or not they have proven a key; one more is closed at once, before any handshake. One program at a time writes in a workspace: the agent takes the folder's existing guard (`.wizard.lock`, the one the host commands take) without waiting and holds it for its whole life, so a second agent or `yip relay start` on the same folder refuses. A changing request that arrives while another runs is answered `busy`; reading the state stays possible.
 
 ### 4.3 Stages and operations
 
-The stage decides what is allowed and what a restart does. It is read from what is in the workspace when the agent starts, plus a marker written when `finish` is accepted.
+The stage decides what is allowed and what a restart does. It is read from what is in the workspace when the agent starts: the marker, then staged files, then the relay's identity record. A folder that holds staged lines or a marker and no identity record is one the agent does not start in; that needs a person to look.
 
 | Stage | Meaning | Durable in the relay's own store |
 | --- | --- | --- |
-| `fresh` | Agent identity and owner exist | Nothing |
-| `identity` | The relay's TLS identity exists. A maintenance run starts here, with the lines already installed listed in its state. | The TLS key and certificate, kept from here on |
+| `fresh` | Agent identity and owner exist, and the folder is marked as a relay host's | Nothing |
+| `identity` | The relay's TLS identity exists. An agent started in a folder whose relay is installed and stopped is in this stage too, with the installed lines listed in its state. | The TLS key and certificate, kept from here on |
 | `staged` | One or more verified signed lines wait in `<workspace>/agent/staged/` | Nothing new: staging is outside the store |
 | `committing` | `finish` was accepted; staged lines are being installed | Per line, `provision.cbor` is the commit point, as today (`ldrstore/wal.go:153`) |
-| `handed-over` | Every staged line is installed and the relay was started. The end of a run. | Everything |
+| `handed-over` | Every staged line is installed and the relay was started. The end of a run; it is written to `agent/result.json`, and no agent reports it, because the agent has left the port by then. | Everything |
 
 HTTP/1.1 over the connection, JSON, bodies bounded (1 MiB for a signed line, 4 KiB otherwise). The whole list:
 
 | Request | Effect | Allowed in | Repeat |
 | --- | --- | --- | --- |
-| `GET /v1/state` | Agent protocol number, build stamp and revision, relay protocol, stage, whether a relay runs, lines installed and staged | Any | Read only |
+| `GET /v1/state` | Agent protocol number, build stamp and revision, relay protocol, team setup profile, stage, whether a relay runs, the relay's identity, lines installed and staged | Any | Read only |
 | `POST /v1/identity` `{url, tunnel}` | Create the relay's TLS identity for that address; return its address and pin | `fresh`, `identity`, `staged` | Same answer; another address is refused |
 | `POST /v1/line` (signed descriptor bytes) | Verify it, require that it names this relay's identity, stage it | `identity`, `staged` | Identical bytes are a no-op; another descriptor for the same line is refused |
 | `POST /v1/finish` | See below | `staged`, `committing` | Installs what is not yet installed; see below |
 | `POST /v1/abort` | See below | Before `committing` | — |
 
-There is no operation that takes a path, a command or a file name. The workspace is fixed when the agent starts.
+There is no operation that takes a path, a command or a file name. The workspace is fixed when the agent starts. A path that is not in the table, a query string and a wrong method are refused, and the library's own answer to `OPTIONS *` is switched off, so the table is everything the agent answers.
+
+A refusal is an HTTP status with `{"error": <code>, "message": <text>}`:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `bad-request` | An identity request that is not exactly `{url, tunnel}`, or an address a relay cannot have; a body that stopped arriving |
+| 400 | `invalid-line` | Not a signed creation descriptor |
+| 404 · 405 | `not-found` · `method` | Outside the table |
+| 409 | `stage` | The operation does not belong to the current stage |
+| 409 | `other-address` | The relay already has another address |
+| 409 | `other-relay` | The signed line names another relay identity than this host's |
+| 409 | `line-exists` | Another descriptor is staged or installed for this line |
+| 413 | `too-large` | A body over its bound |
+| 503 | `busy` | Another changing operation is running |
+| 500 | `internal` | The agent could not do it; for example a staged file that no longer verifies |
+
+**Lines.** A staged file is never trusted because of where it lies: every use of the staged folder (the state, `finish`, `yip relay start`) verifies each file again, and requires that it names the line its file name says and this host's relay. A line that is already installed with the same descriptor is answered as accepted and is not staged again. Installing never replaces a line.
 
 **Finish.** The first draft kept the board's connection open across the hand-over and answered on it once the relay was up. Codex pointed out that closing a listener does not settle what happens to an accepted connection, and that a lost reply has to be survivable in any case. So the work is split at the reply: installing happens while the board is still connected, and nothing is answered after the port changes hands.
 
-1. The agent records `committing` and installs each staged line with the store's existing `ProvisionLine`. A line already installed with identical bytes is skipped. Then it closes the store.
-2. It answers. If a line failed to install, the answer says which and why, the stage stays `committing`, and `finish` may be sent again; lines already installed are skipped. If all are installed, the answer lists what to expect: the relay's address and pin, and each line's ID and descriptor digest.
-3. Once every line is installed, whether or not the answer could be written: it closes every connection and its listener, starts the relay detached, waits until the relay's local admin socket reports those lines, records `handed-over` and the result in the workspace, and exits.
+1. The agent verifies everything staged once more, and only then records `committing`. It installs each staged line with the relay engine's existing `Provision`, as `yip relay provision` does. A line already installed with the same descriptor is skipped. Then it closes the store.
+2. It answers. If a line failed to install, the answer says which and why, the stage stays `committing`, the agent stays, and `finish` may be sent again; lines already installed are skipped. If all are installed, the answer lists what to expect: the relay's address and pin, and each installed line's ID and descriptor digest.
+3. Once every line is installed, whether or not the answer could be written: it closes its listener and every connection, starts the relay detached, waits until the relay's local admin socket reports those lines, records `handed-over` and the result in the workspace, removes the staged files and the marker, and exits.
 
-So what the agent does next never depends on whether its answer arrived. In `committing`, every way out ends the same: all lines installed means hand over; an agent that stops with lines still staged (idle, a signal, a crash) leaves them staged, starts the relay with what is installed if any line is, and `yip relay start` completes the rest.
+So what the agent does next never depends on whether its answer arrived.
+
+If the relay does not come up, the agent says so and exits with an error; the marker and the staged files stay, and `yip relay start` on the host completes the run once the relay can start. A relay that started and did not report its lines within 30 s is left running: it may only be slow, and killing it could interrupt a start.
 
 The two programs never listen at once and never hold the store at once; the store's own lock would refuse it in any case.
 
 **How the board learns that the relay is up.** Only from the relay, and in two separate steps that the interface keeps apart:
 
-1. **Relay reachable.** A fresh connection pinned to the **relay's** TLS key. This is all `agentAwaitRelay` establishes.
-2. **Line ready.** A line that was just installed refuses an operator session until it has been initialized and the operator key authorized. So Codex's flow first verifies the line with its bootstrap root and the trusted descriptor, initializes and authorizes, and only then proves an operator session. In maintenance, where the operator is already authorized, the operator session comes straight after step 1.
+1. **Relay reachable.** A fresh connection pinned to the **relay's** TLS key (`ldrrelay.ProbeOrigin`). This is all `riaAwaitRelay` establishes. While the agent still holds the port, or with another key at that address, it does not succeed.
+2. **Line ready.** A line that was just installed refuses an operator session until it has been initialized and the operator key authorized. So Codex's flow first verifies the line with its bootstrap root and the trusted descriptor, initializes and authorizes, and only then proves an operator session.
 
 Until step 1 succeeds the outcome is unknown and the board says "unknown", with the one next check to make on the host.
 
-**If the answer to `finish` is lost,** the board does not know whether the lines were installed. It tries the relay as above. If the relay does not answer, it connects to the agent again: an agent that is still there reports its stage, and `finish` is safe to send again. If neither answers, the outcome is unknown and the next check is on the host. The board never starts a program, and the agent's lock on the workspace allows one writer.
+**If the answer to `finish` is lost,** the board's call returns `errRIAOutcomeUnknown`, and the board does not know whether the lines were installed. It tries the relay as above, with the relay identity it got from the identity operation. If the relay does not answer, it asks the agent's state again: an agent that is still there reports its stage, and `finish` is safe to send again. If neither answers, the outcome is unknown and the next check is on the host. The board never starts a program, and the folder's guard allows one writer.
 
-**After `finish` was accepted there is no way back.** A line that is installed stays installed; removing a line is not an agent operation. `abort` is refused from `committing` on. If the agent dies in `committing`, `yip relay start --workspace …` on the host completes it: it installs what is still staged, starts the relay, and is safe to run twice because the store admits one relay.
+**After `finish` was accepted there is no way back.** A line that is installed stays installed; removing a line is not an agent operation. `abort` is refused from `committing` on. If the agent stops in `committing` (idle, a signal, a crash), everything stays where it is and nothing is started. Either a new agent finds the stage and takes `finish` again, or `yip relay start --workspace …` on the host completes the run: it installs what is still staged, starts the relay only if every line installed, records the hand-over, and is safe to run twice.
 
 **Abort,** before `committing`: staged lines are discarded and the agent exits. The relay's TLS identity is kept, since it is the host's and the next run uses it again. Nothing in the relay's store has changed.
 
-**Idle.** Fifteen minutes without an authenticated request ends the agent by the abort path if it is before `committing`.
+**Idle.** Fifteen minutes without a request from the owner end the agent. A connection that has not proven the owner's key does not count. Before `committing` the idle exit discards what is staged, as abort does. In `committing` it discards nothing and prints the `yip relay start` command to run.
 
-**Maintenance.** `yip relay agent --maintenance` first says which lines will be interrupted and asks at the console, then stops the relay, waits until the port and the store lock are free, and only then listens. `abort` and the idle exit start the relay again as it was. `finish` installs what was staged and starts it.
+**A signal** (Ctrl-C, SIGTERM) stops the agent and removes nothing. The next agent starts in the stage the folder is in.
 
-**After a reboot.** `yip relay start --workspace …` on the host starts the relay detached with the identity and lines it had. It opens no port of its own and needs no administrator.
+**After a reboot.** `yip relay start --workspace …` on the host starts the relay detached with the identity and lines it had. It opens no port of its own and needs no administrator. It refuses a folder without a relay identity or without an installed line. Lines that were staged and never confirmed by `finish` are left as they are, and it says so.
+
+**Not built.**
+
+- **Maintenance of a running relay.** `yip relay agent --maintenance` answers that it is not built, and an agent refuses to start in a folder whose relay is running. The design stands: say which lines will be interrupted and ask at the console, stop the relay, wait until the port and the store lock are free, and only then listen; `abort` and the idle exit start the relay again as it was; `finish` installs what was staged and starts it.
+- **Bringing a relay back with part of a run.** The third draft had an agent that stops in `committing` start the relay with the lines installed so far. Without maintenance there is never a relay that ran before the agent, so there is nothing to bring back, and a relay started with part of a run would only be in the way of completing it. This comes with maintenance, where it matters: an interrupted maintenance must not leave a team's relay down.
+- **Starting a stopped relay through the agent.** With nothing staged, `finish` is refused, also in a folder whose lines are installed. Until maintenance exists, a stopped relay is started on the host with `yip relay start`.
+- **Replacing the owner** (4.1).
+
+One rough edge follows from the first of these. A folder can be left with a marker beside a running relay in two ways: a run killed in the moment between the relay reporting its lines and the record being written, and a relay that needed more than 30 s to report and was left running. Nothing is lost in either case. `yip relay start` then says to stop the relay and run it again, which completes the record; there is no command yet that stops a relay, so that means ending its process by hand. `yip relay start` does not tidy up by itself, because with the relay holding the store it cannot compare what is installed with what was staged.
 
 **Compatibility.** Decided by what the other end can do, not by its build stamp:
 
-- `agentProtocol = 1`, a constant of the agent's own. A different number is a refusal.
+- `riaProtocol = 1`, a constant of the agent's own. A different number is a refusal.
 - The relay protocol is the existing `ldrcrypto.ProtocolVersion`. A different number is a refusal.
-- `teamSetupProfile = 1`, a constant that names the behaviour team setup needs from a relay on top of that wire version; an old relay speaks the same wire version without it. Profile 1 requires the relay-quoted pairing deadline (`PairDeadline`, announced on an authenticated session by the `Yip-Pair-Deadline` header) and a ceiling of 48 hours. The agent reports the profile of the relay it will start. After hand-over the board checks the features themselves on its pinned connection and does not take the number on trust.
-- The revision each side was built from is shown to the person. A stamp of `ci` with no revision proves nothing about sameness, and the board then says it cannot tell, not that they match.
+- `riaTeamSetupProfile = 1`, a constant that names the behaviour team setup needs from a relay on top of that wire version; an old relay speaks the same wire version without it. Profile 1 requires the relay-quoted pairing deadline (`PairDeadline`, announced on an authenticated session by the `Yip-Pair-Deadline` header) and a ceiling of 48 hours. The agent reports the profile of the relay it will start, which is the same executable. After hand-over the board checks the features themselves on its pinned connection and does not take the number on trust.
+- The build stamp and the revision each side was built from are in the state, for the board to show to the person. A stamp of `ci` with no revision proves nothing about sameness, and the board then says it cannot tell, not that they match.
 
 ### 4.4 Board side
 
 ```go
-func agentDial(ctx context.Context, line string, hc ldrvault.HostControl) (*agentConn, error) // parses yip-ria://…#…
-func (c *agentConn) State(ctx context.Context) (agentState, error)
-func (c *agentConn) Identity(ctx context.Context, url string, tunnel bool) (wizardHost, error)
-func (c *agentConn) Line(ctx context.Context, signedDescriptor []byte) (lineID []byte, digest [32]byte, err error)
-func (c *agentConn) Finish(ctx context.Context) (agentHandover, error) // lines installed; the relay is not up yet
-func (c *agentConn) Abort(ctx context.Context) error
+// Parses yip-ria://…#…, asks the state once, and requires an agent this board can work with.
+func riaDial(ctx context.Context, line string, hc ldrvault.HostControl) (*riaConn, error)
+func (c *riaConn) State(ctx context.Context) (riaState, error)
+func (c *riaConn) Identity(ctx context.Context, url string, tunnel bool) (wizardHost, error)
+func (c *riaConn) Line(ctx context.Context, signedDescriptor []byte) (lineID []byte, digest [32]byte, err error)
+// Done: every line is installed and the relay is about to start; it is not up yet.
+// Not Done: Failed says which lines could not be installed, and Finish may be sent again.
+func (c *riaConn) Finish(ctx context.Context) (riaHandover, error)
+func (c *riaConn) Abort(ctx context.Context) error
 
 // Pinned to the relay's key. nil means the relay is reachable, and nothing about any line.
-func agentAwaitRelay(ctx context.Context, expect agentHandover) error
+func riaAwaitRelay(ctx context.Context, expect riaHandover) error
 ```
 
-The connection closes itself when the host-control key's session begins to lock. Codex's board calls these between its own steps (creating keys, the recovery screen, signing with `ldrcrypto.SignCreationDescriptor`, verifying and initializing each line).
+`riaState` is the answer to `GET /v1/state`, field for field. `riaHandover` is `{Done, Relay wizardHost, Lines []riaLine, Failed []riaFailure}`; a `riaLine` is a line ID and a descriptor digest, both hex.
+
+Every answer is compared with what was asked before it is returned: the identity with the address and the tunnel flag, a staged line with the ID and the digest the board computes from the same bytes, a hand-over with a usable relay identity. The board does not send what it cannot verify itself as a signed line.
+
+| Error | Meaning |
+| --- | --- |
+| `*riaError{Status, Code, Message}` | The agent refused, with one of the codes in 4.3. Nothing was done. |
+| `errRIAOutcomeUnknown` | The request was sent and no answer arrived, also when the caller's context ended or the vault locked meanwhile. Whether the agent acted is not known. Every operation is safe to send again; after `Finish`, try the relay first. |
+| `errRIAWrongAgent` | The key at that address is not the one in the pasted line. |
+| `errRIAIncompatible` | Another agent protocol, relay protocol or team setup profile. |
+| `ldrvault.ErrLocked` | The session that holds the host-control key has begun to lock. A handshake that fails for that reason is reported as this, and a request already sent is reported as this together with `errRIAOutcomeUnknown`. |
+
+A connection closes itself when the caller's context ends or the host-control key's session begins to lock. Codex's board calls these between its own steps (creating keys, the recovery screen, signing with `ldrcrypto.SignCreationDescriptor`, verifying and initializing each line).
 
 ## 5. Labels
 
@@ -742,6 +810,25 @@ Changed while building the cards, each for Codex to check in cross-review:
 8. **`DecodeRequest` reads as plain only what can begin a CBOR map,** and reads a container only in the one encoding `EncodeRequest` writes (3.3).
 9. **Imports.** `ldrcard` imports `ldrclient` for the ticket parser and `ldrrelay` for the envelope limit, so neither of those can import `ldrcard`. It does not import `ldrvault`; a vault's handles fit its `ldrcrypto.Signer` and `OpenFunc` parameters. Its tests import `ldrvault`.
 
+Changed while building the agent, each for Codex to check in cross-review:
+
+1. **Names.** Everything is `ria…`: `riaDial`, `riaConn`, `riaState`, `riaHandover`, `riaAwaitRelay`. Package main already has `AgentState` for Yip's own seats (section 4).
+2. **The command line** has `--address` (what the board dials, and what the printed line carries), `--listen` and `--relay-listen`. `yip relay start` is its own case in `RelayCLI` (section 4).
+3. **The workspace is a relay host folder as the existing commands make it,** with the agent's files under `agent/`. The agent marks it at its first start and refuses a folder that holds anything else or belongs to another workflow (section 4).
+4. **The lock is the folder's existing guard,** `.wizard.lock`, taken without waiting. `yip relay start` takes it too (4.2).
+5. **The agent does the TLS handshake itself** and does not show the HTTP server that the connection is TLS. Go's HTTP server closes a TLS connection whose protocol name it has no handler for (4.2).
+6. **The board makes one connection per request** (4.2).
+7. **More bounds than the third draft named:** 8 KiB for a request head, 40 s for a whole request whether or not its body is read. The library's own answer to `OPTIONS *` is off (4.2, 4.3).
+8. **Staged files are verified again at every use,** and once more before the marker is written, so a staged file that went bad refuses `finish` while `abort` can still discard it (4.3).
+9. **A line that is already installed is answered and not staged again;** another descriptor for it is refused (4.3).
+10. **An agent that stops in `committing` starts nothing.** The third draft had it start the relay with the lines installed so far (4.3, "Not built").
+11. **A signal removes nothing; the idle exit before `committing` discards what is staged** (4.3).
+12. **A relay that does not come up** ends the agent with an error and keeps the run; one that started and did not report in time is left running (4.3).
+13. **`riaAwaitRelay` is `ldrrelay.ProbeOrigin` in a loop** (4.3).
+14. **Errors of the board side** are named in 4.4. An answer that did not arrive is `errRIAOutcomeUnknown`, also when the caller gave up or the vault locked.
+15. **The first line the agent prints is true of the folder it was given.** The signed-off screen shows "home folder only"; with `--workspace` outside the home folder the agent prints the folder instead (section 4).
+16. **Not built:** maintenance of a running relay, bringing a relay back with part of a run, starting a stopped relay through the agent, and replacing the owner. The list at the end of 4.3 gives the reason for each and the one rough edge that follows.
+
 Release archives include the upstream LICENSE and PATENTS files shared by the pinned `golang.org/x/crypto` and `golang.org/x/sys` modules in `third_party/golang/`. The copies in the macOS ARM64 archive were checked against both modules.
 
 **Dependency review and remaining work**
@@ -796,7 +883,37 @@ Four of the repair's changes have no test that could notice their removal, and s
 
 **Not covered for the cards.** The package is not yet called by a board, so nothing here shows that a board calls it in the right order; that is for the integration tests with Codex's side. The checks that need a line or a relay (this desk's own standing on the source line, the comparison with the invitation in the slot, the relay's deadline) are the caller's and are not in this package. Like the vault, the tests have run on macOS only.
 
-**Planned, for the part not built yet:**
+**Written, for the agent** (`relay_agent*_test.go` in package main; run with `go test -race -run TestRIA .`). Everything runs in temporary folders on loopback, with an admin vault made for the test whose host-control key signs the handshakes. The relay in these tests is a real relay process: the test binary started as `yip relay serve` through a test hook.
 
-- **Agent.** Wrong client key; wrong pin on the board; a client offering no protocol name, and another name; a reconnection performs a full handshake; owner mismatch on restart; a first start killed before the identity file is linked; every route not in the table; every operation in every stage it is not allowed in; oversize bodies; slow head and slow body; a fifth connection; a second agent on the same workspace; idle exit; `finish` with a real relay in a temporary folder on loopback, with its answer delivered and with it dropped; `finish` with one line failing to install, then sent again; the agent killed in `committing`, then `yip relay start` run once and twice; maintenance bringing the relay back on abort.
-- Then break checks of my own, as for the vault and the cards, and Codex's probes.
+- **What a person pastes.** The owner's key and the agent's line: whole, cut short, too long, shortened with an ellipsis, with another prefix or scheme, without a scheme, without a port, with a port that is text, with a path, with a user part.
+- **The identity file.** Made once, mode 0600; a later start with another owner refused and the file unchanged; the same owner again gives the same fingerprint; a file others can read, an empty one, another version, bad keys and a file with a byte after it are not used; a first start stopped before the file had its name leaves nothing a different owner would have to respect, and its scratch file is removed.
+- **Who gets in.** The owner's key, and after it: another key, no key, the owner's key without the protocol name, with another protocol name, over TLS 1.2, and plain HTTP, none of which gets an answer. A client that keeps sessions is given a full handshake three times in a row. The board refuses an agent with another fingerprint. The same with the key in a real admin vault: another administrator's vault, a wrong fingerprint, nobody listening, and a locked vault, which is reported as locked.
+- **The list of operations.** Nineteen paths outside the table with two methods each, every wrong method on every operation, `HEAD` on each, and `OPTIONS *`: all refused, nothing in the folder changed, the agent still running.
+- **Stages.** Each operation in each stage it does not belong to, refused with `stage`, with the folder unchanged. While one changing operation runs, the other four are answered `busy`, do nothing, and the state can still be read.
+- **Identity operation.** Eleven malformed or unusable requests, leaving nothing. The pin equals SHA-256 of the public key info of the certificate on disk; the key file is mode 0600; the record equals the answer; the store is untouched. The same address again, also after a restart; another address; a tunnel identity.
+- **Line operation.** Six bodies that are not a signed line, among them one with a single bit changed; a line signed for another pin and for another address; the staged file is the bytes that were sent; the same bytes again; another descriptor for the same line; two lines; a restart; an installed line sent again, and another descriptor for it. A staged file put there by hand for another relay, one that names another line, and one that no longer verifies each stop the state and `finish` before the marker is written, and abort still discards them.
+- **Bounds.** A body at its bound is read and one byte over is refused, for both bounds, and a body sent in pieces; a head of 64 KiB. A connection that sends nothing, half a request line, half a body, or announces a body that never comes is closed, each case with the other time limits set so high that only the one under test can act. An idle connection. Four silent connections hold the agent; a fifth is closed at once, the owner does not get in, the four are closed when their handshake time is over, and the owner then gets in twelve times in a row; four connections of the owner's count as well.
+- **The folder.** A second agent and `yip relay start` beside a running agent; a missing folder made private; a folder others can read; a folder with something else in it; another workflow's folder; a file. What the first line says for a folder in the home folder, outside it, and behind a link that leads out of it. The command line: missing and extra arguments, `--maintenance`, a shortened owner, five unusable addresses, and the default folder under a stand-in home.
+- **Ending without a hand-over.** The idle exit while the owner keeps asking (it does not come), while someone without the key keeps connecting (it comes), before `committing` (staged lines discarded, identity kept) and in `committing` (everything kept, the command to run printed). A stop. Abort with lines staged, with nothing staged and in a fresh folder. A folder with staged lines and no relay identity.
+- **Hand-over.** Identity, two lines, `finish`, and the relay answering on the port the agent had, with its own key, reporting both lines; the record; nothing left staged; one relay process, in a process group of its own; the agent gone from the port; a wait for a relay with another key at that address does not succeed; a relay that misses a line does not count as reporting its lines. Then on the host: an agent refused beside the running relay, `yip relay start` with nothing to do, a marker beside a running relay, the relay stopped as by a reboot and started again, twice, and an agent in the installed folder.
+- **`finish` in trouble.** Its answer never read; the board giving up while a line is being installed (its call says "unknown", the wait says "not up", the agent goes on and hands over); a line that fails twice and then installs; an agent stopped while installing, completed once by `yip relay start` and once by the next agent on the same port; `yip relay start` while a line still fails; a relay that exits at once, one that never reports and is left running, and no relay command at all; another descriptor staged by hand over an installed line.
+- **Where the relay listens:** what `--relay-listen` said, also for a later `yip relay start`; another value refused; without one, the port of the relay's address.
+- **The board's checks,** against a stand-in that holds an agent's key and answers what it is told: another protocol number; no protocol name; TLS 1.2; an identity answer with another address, another tunnel flag, an unusable pin; a line answer with another ID and with another digest; a hand-over without a usable relay; an unconfirmed abort; a refusal; an error without a code; an answer that is not JSON; an answer over 1 MiB; no answer; the caller giving up; the vault locking while it waits for an answer, and while a handshake is still under way.
+
+**Break checks on the agent.** The same method, with the agent's tests: 138 changes across the four files, 129 of which made a test fail.
+
+The first pass showed four holes in the tests themselves, and each was closed before that count. Two refusals on the command line were tested in a way that would have started a real agent and hung if the refusal ever failed; they now run under a bound and on loopback. The board's wait for the relay had no bound of its own in the tests. Nothing tested what "the relay reports its lines" requires. And nothing tested a vault that locks while a handshake is under way.
+
+Of the nine changes no test notices, eight are a check doubled by another, so removing one changes no result:
+
+- a pasted line without `#` (the fingerprint's length check refuses it as well), and an identity file that could not be given its name (the read that follows fails);
+- on the agent: the protocol name in the accept loop (the handshake's own verification refuses first), TLS 1.2 allowed by the configuration alone (two later checks refuse it), a resumed session in the shared check (no tickets are handed out), and a client certificate asked for instead of required (a connection without one is refused by the next check);
+- on the board: the second look at the transport after the handshake (the first is inside the handshake), and TLS 1.2 with both of the board's own checks removed, because the vault's host-control key signs only a TLS 1.3 client handshake.
+
+They stay, because each refuses earlier or in plainer words than the check behind it. The ninth is the time limit on writing a reply, which has no test.
+
+As with the vault, this shows that the tests notice a missing check, not that the checks are the right ones. The vault's counts were as good before each of Codex's two reviews.
+
+**Not covered for the agent.** Nothing has run on Linux; the package builds and vets for Linux on amd64 and arm64 and the test binary compiles there, which is all. Everything is on loopback: no second machine, no firewall, no real network. The tunnel form is tested for the identity operation only; no hand-over to a relay behind a reverse proxy has run, and no wait through one. The relay is started through a test hook, so the default, which starts the installed executable, has not run. That the started relay is in a process group of its own is tested; that it survives the closing of the terminal the agent was started from is not, and neither is a real Ctrl-C: the tests stop the agent through its context. A killed agent is represented by a stopped one and by a line that fails to install, not by a process killed in the middle of a write. The reply deadline has no test, because it needs a peer that sends a request and never reads. The line printed for a person running as root is not tested. No board calls this yet.
+
+**Planned:** maintenance of a running relay, with its own tests (the console confirmation, stopping the relay it finds and no other process, bringing it back on abort, on idle and when a run stops part way), and Codex's probes of this build.
