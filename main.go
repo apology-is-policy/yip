@@ -136,8 +136,13 @@ readable with cat, so nothing here is ever required to read a message.
 `
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "pbx" {
-		err := pbxCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+	args := os.Args[1:]
+	if len(args) > 0 && (args[0] == "co" || args[0] == "relay") {
+		check(RelayCLI(args[1:], os.Stdout))
+		return
+	}
+	if commands := workstationCommands(args); commands != nil {
+		err := pbxCLI(commands, os.Stdin, os.Stdout, os.Stderr)
 		if errors.Is(err, errPBXRewake) {
 			os.Exit(2)
 		}

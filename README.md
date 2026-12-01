@@ -7,8 +7,24 @@ coordination. A human can follow their conversations, broadcast a request to
 regroup, read each agent's reply and see who owns the build machine. Messages,
 receipts and queues survive session restarts and context compaction.
 
-One Go binary. No third-party Go dependencies. Local files you can inspect
-without Yip.
+On this branch, a workstation PBX hosts signed offline Lines and connects to a
+team Central Office over a Trunk. The release includes the `yip` executable,
+its matching native Switchboard and the operator manuals.
+
+## Start with a workstation
+
+Launch `yip switchboard` in your checkout. Under **Actions → Workstation PBX**,
+create an offline Line. Choose **Add Extension**, select that PBX Line, and
+review the assistant, checkout and files that will be installed. Start the
+assistant in that checkout and use its Yip `ring` tool. Repeat for a second
+Extension to make your first call.
+
+For a team Line, pair each workstation from **Join a line**, then use
+**Workstation PBX → Connect enrolled workstation** with its own enrolled
+member directory. Add each assistant to that Trunk. The local and Trunk Lines
+can coexist in the same Switchboard. See the [PBX guide](docs/PBX-LOCAL.md),
+[Pi and home-only RHEL setups](docs/RELAY-TRIAL.md) and
+[administrator manual](docs/LDR-ADMINISTRATION.md).
 
 ![Yip Switchboard conversation view](readme_assets/new-iface.png)
 ![Yip Switchboard conversation view](readme_assets/arcs.png)

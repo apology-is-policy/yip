@@ -36,9 +36,14 @@ with tempfile.TemporaryDirectory(prefix='yip-pbx-', dir='/tmp') as tmp:
         assert command('serve', check=False).returncode != 0
         print('Eight cold starts chose one writer. A second foreground writer was refused.')
 
-        run('line', 'create', 'studio')
+        def short(*args):
+            return subprocess.run([binary, *args], capture_output=True, text=True,
+                                  env=env, cwd=root, timeout=120, check=True).stdout
+        assert 'Relay' in short('co', 'help')
+        short('line', 'create', 'studio')
+        assert 'studio' in short('line', 'list')
         for ext in ('alice', 'bob'):
-            run('ext', 'add', 'studio', ext)
+            short('ext', 'add', 'studio', ext)
             run('ext', 'bind', 'studio', ext, '--out', str(root/ext))
         alice = ('--session', str(root/'alice'))
         bob = ('--session', str(root/'bob'))
