@@ -20,7 +20,15 @@ const (
 )
 
 // Session is an unlocked vault. One process holds one at a time.
-type Session struct {
+//
+// A Session value is a reference to the unlocked vault, not the vault itself.
+// A copy of one refers to the same vault: it locks when the original locks,
+// and there is no second set of keys or counters behind it. The zero Session
+// is a locked one.
+type Session struct{ *session }
+
+// session is the one state behind every reference to an unlocked vault.
+type session struct {
 	fs   *fsys
 	path string
 	role Role // never changes
@@ -35,31 +43,42 @@ type Session struct {
 	master  []byte
 	cur     *body
 	retired []*body // bodies replaced by a transaction, wiped once nothing is in flight
-	grants  map[*Grant]struct{}
+	grants  map[*grantState]struct{}
 	lock    *os.File
 	done    chan struct{}
 	locked  chan struct{}
 }
 
 func newSession(fs *fsys, path string, h header, master []byte, b *body, lock *os.File) *Session {
-	return &Session{
+	return &Session{&session{
 		fs:     fs,
 		path:   path,
 		role:   h.role,
 		hdr:    h,
 		master: master,
 		cur:    b,
-		grants: map[*Grant]struct{}{},
+		grants: map[*grantState]struct{}{},
 		lock:   lock,
 		done:   make(chan struct{}),
 		locked: make(chan struct{}),
-	}
+	}}
 }
+
+// closedChan is what Done and Locked return for a Session that refers to no
+// vault.
+var closedChan = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
 
 // enter admits one operation. Every handle method and every transaction is
 // between an enter and a leave, so a lock can wait for exactly the work that
 // had already begun.
-func (s *Session) enter() error {
+func (s *session) enter() error {
+	if s == nil {
+		return ErrLocked
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch s.state {
@@ -73,7 +92,7 @@ func (s *Session) enter() error {
 	}
 }
 
-func (s *Session) leave() {
+func (s *session) leave() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.active--
@@ -91,13 +110,13 @@ func (s *Session) leave() {
 
 // body returns the published body. It is never changed after publication, so
 // a caller between enter and leave may read it without holding the mutex.
-func (s *Session) body() *body {
+func (s *session) body() *body {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cur
 }
 
-func (s *Session) finishLockLocked() {
+func (s *session) finishLockLocked() {
 	if s.cur != nil {
 		s.cur.wipe()
 		s.cur = nil
@@ -128,6 +147,9 @@ func (s *Session) finishLockLocked() {
 // ErrLocking; locking carries on, and the session owns the file until Locked
 // closes.
 func (s *Session) Lock(ctx context.Context) error {
+	if s == nil || s.session == nil {
+		return nil
+	}
 	s.mu.Lock()
 	if s.state == stOpen || s.state == stUncertain {
 		s.state = stLocking
@@ -158,30 +180,48 @@ func (s *Session) Lock(ctx context.Context) error {
 // Done is closed when locking begins. Whoever made a connection with a key
 // from this vault closes it when Done closes: a finished handshake outlives
 // its signer.
-func (s *Session) Done() <-chan struct{} { return s.done }
+func (s *Session) Done() <-chan struct{} {
+	if s == nil || s.session == nil {
+		return closedChan
+	}
+	return s.done
+}
 
 // Locked is closed when the keys have been overwritten and the lock file
 // released.
-func (s *Session) Locked() <-chan struct{} { return s.locked }
+func (s *Session) Locked() <-chan struct{} {
+	if s == nil || s.session == nil {
+		return closedChan
+	}
+	return s.locked
+}
 
 // Info returns the authenticated description of the open vault.
 func (s *Session) Info() Info {
+	if s == nil || s.session == nil {
+		return Info{}
+	}
 	s.mu.Lock()
 	h := s.hdr
 	s.mu.Unlock()
 	info := Info{Role: h.role, VaultID: bytes.Clone(h.vaultID), Generation: h.gen, ProfileSupported: true}
-	if _, err := os.Lstat(s.path + bakSuffix); err == nil {
-		info.HasBackup = true
-	}
+	info.HasBackup = present(s.path + bakSuffix)
+	info.HasReplaced = present(s.path + replacedSuffix)
 	info.Leftovers, _ = leftovers(s.path)
 	return info
 }
 
 // Tx is a transaction: a private copy of the vault's contents that becomes the
 // vault if the callback returns nil and the save succeeds. It is valid until
-// the callback returns.
-type Tx struct {
-	s    *Session
+// the callback returns or panics.
+//
+// A Tx value is a reference to the transaction. A copy of one ends when the
+// transaction ends.
+type Tx struct{ *txState }
+
+// txState is the one state behind every reference to a transaction.
+type txState struct {
+	s    *session
 	mu   sync.Mutex
 	live bool
 	cand *body
@@ -191,7 +231,7 @@ type Tx struct {
 // transaction used from two goroutines stays consistent, and it refuses once
 // the callback has returned.
 func (tx *Tx) do(fn func(b *body) error) error {
-	if tx == nil {
+	if tx == nil || tx.txState == nil {
 		return ErrTxDone
 	}
 	tx.mu.Lock()
@@ -202,6 +242,8 @@ func (tx *Tx) do(fn func(b *body) error) error {
 	return fn(tx.cand)
 }
 
+// end closes the transaction to every reference. It waits for a transaction
+// method that is running, so nothing is using the candidate afterwards.
 func (tx *Tx) end() {
 	tx.mu.Lock()
 	tx.live = false
@@ -210,7 +252,9 @@ func (tx *Tx) end() {
 
 // Update runs fn on a copy of the vault's contents. If fn returns nil the copy
 // is sealed as the next generation and is on disk before Update returns nil.
-// If fn returns an error nothing changes, in memory or on disk.
+// If fn returns an error or panics nothing changes, in memory or on disk; a
+// panic is passed on after the transaction has been ended and its copy of the
+// keys overwritten.
 //
 // A failed save returns ErrNotSaved (nothing changed) or ErrUncertain (the new
 // generation may or may not survive; the session then refuses everything
@@ -239,30 +283,35 @@ func (s *Session) Update(fn func(*Tx) error) error {
 	master := s.master
 	s.mu.Unlock()
 
-	tx := &Tx{s: s, live: true, cand: base.clone()}
+	tx := &Tx{&txState{s: s.session, live: true, cand: base.clone()}}
+	published := false
+	// On every way out, a panic in fn included: the transaction is ended, and
+	// a copy that did not become the vault is overwritten. The panic itself is
+	// not caught here and goes on to the caller.
+	defer func() {
+		tx.end()
+		if !published {
+			tx.cand.wipe()
+		}
+	}()
 	err := fn(tx)
 	tx.end()
 	if err != nil {
-		tx.cand.wipe()
 		return err
 	}
 	if h.gen >= maxGeneration {
-		tx.cand.wipe()
 		return ErrNotSaved
 	}
 	h.gen++
 	if h.nonce, err = sealfile.NewNonce(); err != nil {
-		tx.cand.wipe()
 		return ErrNotSaved
 	}
 	file, err := sealVault(h, master, tx.cand)
 	if err != nil {
 		// For example a vault that would exceed its size limit.
-		tx.cand.wipe()
 		return fmt.Errorf("%w: %v", ErrNotSaved, err)
 	}
 	if err := s.fs.save(s.path, file, opensUnder(master)); err != nil {
-		tx.cand.wipe()
 		s.failSave(err)
 		return err
 	}
@@ -270,6 +319,7 @@ func (s *Session) Update(fn func(*Tx) error) error {
 	s.retired = append(s.retired, s.cur)
 	s.cur = tx.cand
 	s.hdr = h
+	published = true
 	s.mu.Unlock()
 	return nil
 }
@@ -300,7 +350,7 @@ func opensUnder(master []byte) func([]byte) bool {
 
 // failSave records an uncertain save. From then on the session refuses
 // everything except Lock: what is in memory may not be what is on disk.
-func (s *Session) failSave(err error) {
+func (s *session) failSave(err error) {
 	if !isUncertain(err) {
 		return
 	}
@@ -314,10 +364,11 @@ func (s *Session) failSave(err error) {
 // ChangePassword seals the vault under a new master password.
 //
 // Afterwards no file this package manages still opens with the old password:
-// the backup is replaced by the new file and leftovers of interrupted saves
-// are removed, and the directory is synced before the call returns. If that
-// last part fails the password has still changed and the call returns
-// ErrCleanupIncomplete; the next successful unlock completes it.
+// the backup is replaced by the new file, a file that a restore replaced and
+// the scratch files of interrupted work are removed, and the directory is
+// synced before the call returns. If that last part fails the password has
+// still changed and the call returns ErrCleanupIncomplete; the next successful
+// unlock completes it.
 //
 // Copies made outside this package still open with the old password and hold
 // the same keys. If the old password may be known to someone else, the keys
@@ -430,6 +481,9 @@ func (tx *Tx) DeleteState(name string) error {
 
 // ReadState returns a copy of a state entry of the open vault.
 func (s *Session) ReadState(name string) ([]byte, bool, error) {
+	if s == nil {
+		return nil, false, ErrLocked
+	}
 	if err := s.enter(); err != nil {
 		return nil, false, err
 	}

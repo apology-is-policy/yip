@@ -190,8 +190,14 @@ type IntentInfo struct {
 // An unlocked admin vault is not a standing permission to sign as the
 // operator. Grants are made in the interactive admin flow, for an action a
 // person has just reviewed.
-type Grant struct {
-	s     *Session
+//
+// A Grant value is a reference to the permission. A copy of one draws on the
+// same count and ends with it. The zero Grant signs nothing.
+type Grant struct{ *grantState }
+
+// grantState is the one state behind every reference to a grant.
+type grantState struct {
+	s     *session
 	line  []byte
 	pub   ldrcrypto.PublicKey
 	scope Scope
@@ -200,6 +206,8 @@ type Grant struct {
 	left   int
 	closed bool
 }
+
+var errNoGrant = fmt.Errorf("%w: not a grant", ErrScope)
 
 // Approve makes a grant for an operator key of a line.
 func (s *Session) Approve(line []byte, key ldrcrypto.PublicKey, scope Scope) (*Grant, error) {
@@ -227,8 +235,8 @@ func (s *Session) Approve(line []byte, key ldrcrypto.PublicKey, scope Scope) (*G
 	if !ok {
 		return nil, ErrNotFound
 	}
-	g := &Grant{
-		s:    s,
+	g := &grantState{
+		s:    s.session,
 		line: bytes.Clone(e.line),
 		pub:  e.key.pub.Clone(),
 		// The scope is copied: changing the caller's slices afterwards changes
@@ -247,27 +255,35 @@ func (s *Session) Approve(line []byte, key ldrcrypto.PublicKey, scope Scope) (*G
 		return nil, ErrLocked
 	}
 	s.grants[g] = struct{}{}
-	return g, nil
+	return &Grant{g}, nil
 }
 
 // PublicKey returns the operator's public key.
-func (g *Grant) PublicKey() ldrcrypto.PublicKey { return g.pub.Clone() }
+func (g *Grant) PublicKey() ldrcrypto.PublicKey {
+	if g == nil || g.grantState == nil {
+		return ldrcrypto.PublicKey{}
+	}
+	return g.pub.Clone()
+}
 
-// Close ends the grant.
+// Close ends the grant, for every reference to it.
 func (g *Grant) Close() {
+	if g == nil || g.grantState == nil {
+		return
+	}
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
 	g.closed = true
 	g.left = 0
 	if g.s.grants != nil {
-		delete(g.s.grants, g)
+		delete(g.s.grants, g.grantState)
 	}
 }
 
 // take uses up one signature. It is called after every check and before the
 // signature is made, under the session's lock, so two callers cannot both
 // take the last one.
-func (g *Grant) take() error {
+func (g *grantState) take() error {
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
 	if g.s.state != stOpen {
@@ -286,7 +302,7 @@ func (g *Grant) take() error {
 	return nil
 }
 
-func (g *Grant) key() (*sigKey, error) {
+func (g *grantState) key() (*sigKey, error) {
 	e, ok := g.s.body().operators[operatorIndex(g.line, g.pub)]
 	if !ok {
 		return nil, ErrNotFound
@@ -299,10 +315,16 @@ func (g *Grant) key() (*sigKey, error) {
 // always refuses the intent purpose, so there is no way around the body check
 // of SignIntentBody.
 func (g *Grant) SignRaw(msg []byte) ([]byte, error) {
+	if g == nil || g.grantState == nil {
+		return nil, errNoGrant
+	}
 	if err := g.s.enter(); err != nil {
 		return nil, err
 	}
 	defer g.s.leave()
+	// One private copy is checked and signed. The caller's slice is not looked
+	// at again, so changing it meanwhile changes nothing.
+	msg = bytes.Clone(msg)
 	purpose, err := precommitPurpose(msg)
 	if err != nil {
 		return nil, err
@@ -330,11 +352,19 @@ var intentLimits = ldrcrypto.DefaultLimits()
 // origin is the operator's, the principal is this operator key, the record
 // type is allowed, and Require, if set, accepts. Then it signs exactly
 // ldrcrypto.IntentSigningMessage(body).
+//
+// The body is copied once on entry. Every check, Require and the signature
+// work on that copy, so what is signed is what was checked even if the caller
+// changes its slice meanwhile.
 func (g *Grant) SignIntentBody(body []byte) ([]byte, error) {
+	if g == nil || g.grantState == nil {
+		return nil, errNoGrant
+	}
 	if err := g.s.enter(); err != nil {
 		return nil, err
 	}
 	defer g.s.leave()
+	body = bytes.Clone(body)
 	dec, err := ldrcrypto.UnmarshalCBOR(body, intentLimits)
 	if err != nil {
 		return nil, fmt.Errorf("%w: intent body: %v", ErrScope, err)
@@ -403,6 +433,7 @@ func (p *purposeSigner) SignRaw(msg []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer p.leave()
+	msg = bytes.Clone(msg) // checked and signed from one private copy
 	purpose, err := precommitPurpose(msg)
 	if err != nil {
 		return nil, err

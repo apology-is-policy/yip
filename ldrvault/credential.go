@@ -177,7 +177,7 @@ func (s *Session) Credential(ref CredRef) (Credential, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return &credHandle{s: s, info: c.info()}, nil
+	return &credHandle{s: s.session, info: c.info()}, nil
 }
 
 // Credentials lists the credentials the vault holds for a line.
@@ -197,7 +197,7 @@ func (s *Session) Credentials(line []byte) ([]CredentialInfo, error) {
 }
 
 type credHandle struct {
-	s    *Session
+	s    *session
 	info CredentialInfo
 }
 
@@ -281,8 +281,17 @@ func checkWrapContext(c *credEntry, ref EpochRef, ctx ldrcrypto.EpochWrapContext
 	return nil
 }
 
+// cloneWrapContext copies the parts of a wrap context that the caller could
+// still change.
+func cloneWrapContext(c ldrcrypto.EpochWrapContext) ldrcrypto.EpochWrapContext {
+	c.LineID = bytes.Clone(c.LineID)
+	c.OpIdentityBytes = bytes.Clone(c.OpIdentityBytes)
+	c.RecipientEncKey = c.RecipientEncKey.Clone()
+	return c
+}
+
 func (h *credHandle) AcceptEpochKey(tx *Tx, ref EpochRef, wrap []byte, ctx ldrcrypto.EpochWrapContext) error {
-	if tx == nil {
+	if tx == nil || tx.txState == nil {
 		return ErrTxDone
 	}
 	if tx.s != h.s {
@@ -292,6 +301,11 @@ func (h *credHandle) AcceptEpochKey(tx *Tx, ref EpochRef, wrap []byte, ctx ldrcr
 		return err
 	}
 	defer h.s.leave()
+	// What is checked below is what is unwrapped: private copies, so the
+	// caller's slices are not looked at again.
+	ref.Line = bytes.Clone(ref.Line)
+	wrap = bytes.Clone(wrap)
+	ctx = cloneWrapContext(ctx)
 	return tx.do(func(b *body) error {
 		c, err := h.entry(b)
 		if err != nil {
@@ -335,6 +349,12 @@ func (h *credHandle) WrapFreshEpoch(ctxs []ldrcrypto.EpochWrapContext) ([][]byte
 	if len(ctxs) == 0 {
 		return nil, fmt.Errorf("%w: no recipients", ErrContextMismatch)
 	}
+	// The contexts checked below are the ones wrapped for: private copies.
+	own := make([]ldrcrypto.EpochWrapContext, len(ctxs))
+	for i, x := range ctxs {
+		own[i] = cloneWrapContext(x)
+	}
+	ctxs = own
 	first := ctxs[0]
 	seenID := map[[32]byte]bool{}
 	seenKey := map[string]bool{}
@@ -445,7 +465,7 @@ func (h *credHandle) Epoch(ref EpochRef) (EpochKey, error) {
 }
 
 type epochHandle struct {
-	s   *Session
+	s   *session
 	idx string
 }
 
@@ -488,7 +508,8 @@ func (h *credHandle) OpenSealedToMe(info, aad, sealed []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	pt, err := ldrcrypto.HPKEOpenBase(priv, sealed[:hpkeEncSize], info, aad, sealed[hpkeEncSize:])
+	// The label is the constant, not the caller's slice, which was only compared.
+	pt, err := ldrcrypto.HPKEOpenBase(priv, sealed[:hpkeEncSize], []byte(LabelBlueCard), aad, sealed[hpkeEncSize:])
 	if err != nil {
 		return nil, sealfile.ErrOpen
 	}
