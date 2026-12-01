@@ -16,6 +16,54 @@ import (
 	"time"
 )
 
+type testIntentBodySigner struct {
+	Signer
+	authorize func([]byte) ([]byte, error)
+}
+
+func (s testIntentBodySigner) SignIntentBody(body []byte) ([]byte, error) { return s.authorize(body) }
+
+func (s testIntentBodySigner) SignRaw([]byte) ([]byte, error) {
+	panic("a body-aware signer must never be retried through SignRaw")
+}
+
+func TestIntentBodySigner(t *testing.T) {
+	key, err := GenerateEd25519Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := MarshalCBOR(Map{{Key: "op_type", Value: "credential_enroll"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := SignIntent(key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped := testIntentBodySigner{Signer: key, authorize: func(b []byte) ([]byte, error) {
+		if !bytes.Equal(b, body) {
+			t.Fatal("signer did not receive the exact canonical intent body")
+		}
+		return SignDomain(key, PurposeIntentSignatureDigest, 1, b)
+	}}
+	got, err := SignIntent(scoped, body)
+	if err != nil || !bytes.Equal(got.RawBytes, legacy.RawBytes) {
+		t.Fatalf("body-aware signing changed the Ed25519 wire envelope: %v", err)
+	}
+	denied := errors.New("intent outside approved scope")
+	scoped.authorize = func([]byte) ([]byte, error) { return nil, denied }
+	if _, err := SignIntent(scoped, body); !errors.Is(err, denied) {
+		t.Fatalf("expected the scope refusal, got %v", err)
+	}
+	scoped.authorize = func(b []byte) ([]byte, error) {
+		b[len(b)-1] ^= 1
+		return SignDomain(key, PurposeIntentSignatureDigest, 1, b)
+	}
+	if _, err := SignIntent(scoped, body); !errors.Is(err, ErrInvalidSignature) || !bytes.Equal(body, legacy.BodyBytes) {
+		t.Fatalf("signer changed the body authorized by the caller: %v", err)
+	}
+}
+
 func TestEndToEndProfileV1Workflow(t *testing.T) {
 	// 1. Mixed equal 1-of-2 roots: Root A (Ed25519) + Root B (ECDSA P-256).
 	rootA, err := GenerateEd25519Key()

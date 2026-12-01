@@ -921,6 +921,13 @@ type SignedIntent struct {
 	RawBytes  []byte // exact canonical wire bytes I_bytes when marshaled/unmarshaled
 }
 
+// IntentBodySigner lets a signer inspect and authorize the canonical intent
+// body before signing its IntentSigningMessage. A refusal is final.
+type IntentBodySigner interface {
+	Signer
+	SignIntentBody(body []byte) ([]byte, error)
+}
+
 // SignIntent signs canonical bodyBytes using IntentSigningMessage (bounded SHA-512
 // pre-commitment) and produces the immutable canonical SignedIntent I.
 func SignIntent(signer Signer, bodyBytes []byte) (SignedIntent, error) {
@@ -938,7 +945,16 @@ func SignIntent(signer Signer, bodyBytes []byte) (SignedIntent, error) {
 	if err := pub.ValidateSigningKey(); err != nil {
 		return SignedIntent{}, err
 	}
-	sig, err := SignDomain(signer, PurposeIntentSignatureDigest, 1, bodyBytes)
+	var sig []byte
+	var err error
+	if scoped, ok := signer.(IntentBodySigner); ok {
+		sig, err = scoped.SignIntentBody(bytes.Clone(bodyBytes))
+		if err == nil {
+			err = VerifyDomain(pub, PurposeIntentSignatureDigest, 1, bodyBytes, sig)
+		}
+	} else {
+		sig, err = SignDomain(signer, PurposeIntentSignatureDigest, 1, bodyBytes)
+	}
 	if err != nil {
 		return SignedIntent{}, err
 	}
