@@ -64,6 +64,7 @@ type connClosedKey struct{}
 // Challenges and sessions are bound to one TLS connection. Drop their slots
 // when that connection closes, including clients that disconnect without logout.
 func (s *RelayServer) TrackConnections(server *http.Server) {
+	server.RegisterOnShutdown(s.modems.shutdown)
 	previous := server.ConnContext
 	server.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		if previous != nil {
@@ -80,7 +81,7 @@ func (s *RelayServer) TrackConnections(server *http.Server) {
 		return context.WithValue(ctx, connClosedKey{}, (<-chan struct{})(closedCh))
 	}
 	server.ConnState = func(c net.Conn, state http.ConnState) {
-		if state != http.StateClosed {
+		if state != http.StateClosed && state != http.StateHijacked {
 			return
 		}
 		s.mu.Lock()

@@ -949,6 +949,10 @@ void config_form(View v, DialogFooter &footer) {
             ImGui::TextWrapped("Apply hands this terminal to the assistant. Choose a checkout without existing Yip hooks. Open another board for the second Extension.");
             if (action.label == "Launch Claude with Channels")
                 ImGui::TextWrapped("Enables the Yip development channel for idle wakeups.");
+        } else if (action.label == "Send a parcel" || action.label == "Receive a parcel") {
+            ImGui::TextWrapped("Ask the peer to choose the matching transfer within 30 seconds. Each side receives the file digest. Received parcels go into the private PBX drops folder.");
+        } else if (action.label == "Offer a Git export" || action.label == "Fetch a Git branch") {
+            ImGui::TextWrapped("The sender chooses a dedicated bare repository. Fetch writes the branch to refs/yip/PEER/BRANCH in this checkout. Start both ends within 30 seconds.");
         } else if (action.label == "Connect enrolled workstation") {
             ImGui::TextWrapped("Choose the client directory created by Join a line and a local name for this Trunk. After connecting, F8 sets up an Extension.");
         } else if (action.label == "Disconnect Trunk") {

@@ -80,6 +80,7 @@ func workstationCommands(args []string) []string {
 }
 
 type pbxSession struct {
+	modem         bool
 	listenCommand string
 	callTools     bool
 	bays          bool

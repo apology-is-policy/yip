@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -531,6 +533,9 @@ func newLDRBridgeFixtureWithLineIDLen(t *testing.T, lineIDLen int) *ldrBridgeFix
 }
 
 func newLDRBridgeFixtureWithHandler(t *testing.T, lineIDLen int, wrap func(http.Handler) http.Handler) *ldrBridgeFixture {
+	return newLDRBridgeCarrier(t, lineIDLen, wrap, false)
+}
+func newLDRBridgeCarrier(t *testing.T, lineIDLen int, wrap func(http.Handler) http.Handler, tunneled bool) *ldrBridgeFixture {
 	t.Helper()
 	origActiveLine := activeLine
 	origYipHome := os.Getenv("YIP_HOME")
@@ -575,6 +580,7 @@ func newLDRBridgeFixtureWithHandler(t *testing.T, lineIDLen int, wrap func(http.
 		handler = wrap(rs)
 	}
 	hs := &http.Server{Handler: handler}
+	rs.TrackConnections(hs)
 	go func() { _ = hs.Serve(tlsLn) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -597,6 +603,24 @@ func newLDRBridgeFixtureWithHandler(t *testing.T, lineIDLen int, wrap func(http.
 		TLSPolicy:      ldrcrypto.TLSPolicyPinSPKISHA256,
 		TLSPin:         pin[:],
 		SessionBinding: ldrcrypto.SessionBindingTLS13Exporter,
+	}
+	if tunneled {
+		inner, err := ldrrelay.InnerTunnelServerTLSConfig(certP, keyP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tunnel, err := ldrrelay.NewWSTunnelServer(rs, inner, "/v1/tunnel", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edge := httptest.NewTLSServer(tunnel)
+		t.Cleanup(func() { edge.Close(); tunnel.Shutdown(context.Background()) })
+		pin := sha256.Sum256(edge.Certificate().RawSubjectPublicKeyInfo)
+		origin.URL = edge.URL + "/v1/tunnel"
+		origin.OuterTLSPolicy = ldrcrypto.TLSPolicyPinSPKISHA256
+		origin.OuterTLSPin = pin[:]
+		origin.InnerServerName = "localhost"
+		origin.SessionBinding = ldrcrypto.SessionBindingWSTLS13Exporter
 	}
 	desc := ldrcrypto.CreationDescriptor{
 		Version:     1,

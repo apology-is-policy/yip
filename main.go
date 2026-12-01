@@ -137,6 +137,14 @@ readable with cat, so nothing here is ever required to read a message.
 
 func main() {
 	args := os.Args[1:]
+	if filepath.Base(os.Args[0]) == "git-remote-yip" {
+		check(modemGitHelper(args, os.Stdin, os.Stdout, os.Stderr))
+		return
+	}
+	if first(args) == "modem" {
+		check(modemCLI(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		return
+	}
 	if len(args) > 0 && (args[0] == "co" || args[0] == "relay") {
 		check(RelayCLI(args[1:], os.Stdout))
 		return

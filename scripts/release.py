@@ -40,7 +40,7 @@ metadata = {'version': args.version, 'go': subprocess.check_output([go,'version'
             'runtime_qualification':'See docs/RELEASE.md; cross-compilation is not runtime qualification.'}
 files = ['README.md','LICENSE','docs/RELEASE.md','docs/RESOURCE-CONFIG.md','docs/delivery-and-broadcasts.md',
          'docs/LDR-TEAM-DEPLOYMENT.md','docs/LDR-QUICKSTART.md','docs/RELAY-TRIAL.md',
-         'docs/LDR-ADMINISTRATION.md','docs/LDR-CLIENT.md','docs/PBX-LOCAL.md',
+         'docs/LDR-ADMINISTRATION.md','docs/LDR-CLIENT.md','docs/PBX-LOCAL.md','docs/MODEMS.md',
          'examples/resources.json','scripts/install-binary.sh']
 files += ['third_party/imtui/'+f for f in ('LICENSE','imgui/LICENSE.txt','KORRE-LICENSE','README.md')]
 host_os, host_arch = subprocess.check_output([go,'env','GOHOSTOS','GOHOSTARCH'],text=True).split()
@@ -86,6 +86,11 @@ with tempfile.TemporaryDirectory(prefix='yip-release-') as tmp:
                         info.size=len(data); info.mtime=0
                         info.mode=0o755 if path in ('yip',renderer,'scripts/install-binary.sh') else 0o644
                         tar.addfile(info,io.BytesIO(data))
+                    helper=tarfile.TarInfo(name+'/git-remote-yip')
+                    helper.type=tarfile.SYMTYPE
+                    helper.linkname='yip'
+                    helper.mode=0o755
+                    tar.addfile(helper)
         # Output may be on another filesystem; copy to a sibling temporary file
         # and rename, never publish a partial archive under its final name.
         stage_out=out/(archive.name+'.partial')

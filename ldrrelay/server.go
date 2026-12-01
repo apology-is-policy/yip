@@ -89,6 +89,7 @@ type RelayServer struct {
 	connClosed         map[net.Conn]chan struct{}
 	authSlots          chan struct{}
 	pairWaitSlots      chan struct{}
+	modems             modemExchange
 	lineWaits          waitAdmission
 	pairMaxSlotWaiters int
 	perLine            int
@@ -288,6 +289,8 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 	bodyLimit := int64(maxHTTPBodyBytes)
 	if strings.HasPrefix(endpoint, "pair/") {
 		bodyLimit = maxPairHTTPBodyBytes
+	} else if endpoint == "modem" {
+		bodyLimit = 1024
 	} else if endpoint == "wait" {
 		bodyLimit = 512
 	}
@@ -299,6 +302,8 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 	reqDigest := sha256.Sum256(body)
 
 	switch endpoint {
+	case "modem":
+		s.handleModem(w, r, lineID, cb, body)
 	case "session/challenge":
 		s.handleChallenge(w, lineID, cb, body, conn)
 	case "session/auth":
@@ -993,6 +998,7 @@ type SessionClient struct {
 	principal  ldrcrypto.Principal
 	signer     ldrcrypto.Signer
 
+	raw         net.Conn
 	httpClient  *http.Client
 	transport   *http.Transport
 	closeConn   func()
@@ -1099,6 +1105,13 @@ func dialOriginTLS(dialCtx context.Context, origin ldrcrypto.RelayOrigin, innerT
 // binding from the origin-terminated TLS 1.3 connection, runs the single-use
 // challenge/auth handshake, and returns an authenticated SessionClient.
 func DialSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byte, profDigest [32]byte, gen uint64, principal ldrcrypto.Principal, signer ldrcrypto.Signer) (*SessionClient, error) {
+	return dialSession(ctx, origin, lineID, profDigest, gen, principal, signer, false)
+}
+
+func DialModemSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byte, profDigest [32]byte, gen uint64, principal ldrcrypto.Principal, signer ldrcrypto.Signer) (*SessionClient, error) {
+	return dialSession(ctx, origin, lineID, profDigest, gen, principal, signer, true)
+}
+func dialSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byte, profDigest [32]byte, gen uint64, principal ldrcrypto.Principal, signer ldrcrypto.Signer, http1 bool) (*SessionClient, error) {
 	innerTLSCfg, err := ClientTLSConfig(origin)
 	if err != nil {
 		return nil, err
@@ -1135,6 +1148,10 @@ func DialSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byt
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedTransport, origin.SessionBinding)
 	}
 
+	if http1 {
+		innerTLSCfg.NextProtos = []string{"http/1.1"}
+		forceH2 = false
+	}
 	var dialMu sync.Mutex
 	var dialedOnce bool
 	var capturedCB [32]byte
@@ -1289,6 +1306,7 @@ func DialSession(ctx context.Context, origin ldrcrypto.RelayOrigin, lineID []byt
 		return nil, err
 	}
 	sc.sessionID = bytes.Clone(sid)
+	sc.raw = activeConn
 	return sc, nil
 }
 

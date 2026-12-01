@@ -77,6 +77,7 @@ var exchangeFolder = pathField("Authenticated exchange folder", "--exchange")
 var pbxLineField = field("PBX Line", "")
 var pbxExtension = field("Extension name", "")
 var pbxSessionFile = pathField("Private session file", "--session")
+var modemPeer = field("Peer Extension", "")
 var pbxCheckout = pathField("Working directory", "--workspace")
 
 var actions = []boardAction{
@@ -88,6 +89,10 @@ var actions = []boardAction{
 	form("Workstation PBX", "Launch Codex", "pbx launch codex", pbxSessionFile, pbxCheckout),
 	form("Workstation PBX", "Launch Claude", "pbx launch claude", pbxSessionFile, pbxCheckout),
 	form("Workstation PBX", "Launch Claude with Channels", "pbx launch claude-channels", pbxSessionFile, pbxCheckout),
+	form("Workstation PBX", "Send a parcel", "modem send", modemPeer, pathField("File in this checkout", ""), pbxSessionFile),
+	form("Workstation PBX", "Receive a parcel", "modem receive", modemPeer, pbxSessionFile),
+	form("Workstation PBX", "Offer a Git export", "modem export", modemPeer, pathField("Dedicated bare repository", ""), pbxSessionFile),
+	form("Workstation PBX", "Fetch a Git branch", "modem fetch", modemPeer, field("Branch", ""), pbxSessionFile),
 	form("Workstation PBX", "Show MCP configuration", "pbx mcp-config", pbxSessionFile),
 	form("Workstation PBX", "Show Line and Extensions", "pbx line info", pbxLineField),
 	form("Workstation PBX", "List PBX Lines", "pbx line list"),

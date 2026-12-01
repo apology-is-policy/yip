@@ -40,6 +40,7 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
+	Modem         bool   `json:"modem,omitempty"`
 	CallTools     bool   `json:"call_tools,omitempty"`
 	Waiting       bool   `json:"waiting,omitempty"`
 	Bays          bool   `json:"bays,omitempty"`
@@ -61,6 +62,7 @@ type pbxReply struct {
 	Notices       []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
+	modemSlots  chan struct{}
 	bayMu       sync.Mutex
 	ctx         context.Context
 	publishMu   sync.Mutex
@@ -175,7 +177,7 @@ func pbxServe(parent context.Context, home string) (result error) {
 		return err
 	}
 	defer api.Close()
-	p := &pbxService{ctx: ctx, trunks: make(map[string]*pbxTrunk), home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32), watchSlots: make(chan struct{}, 96)}
+	p := &pbxService{modemSlots: make(chan struct{}, 8), ctx: ctx, trunks: make(map[string]*pbxTrunk), home: home, admin: admin, pin: pin, engine: engine, stop: cancel, slots: make(chan struct{}, 32), watchSlots: make(chan struct{}, 96)}
 	if err = p.initBays(); err != nil {
 		return err
 	}
@@ -205,10 +207,14 @@ func pbxServe(parent context.Context, home string) (result error) {
 }
 
 func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v2/extension/modem" {
+		p.handleModem(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers", "call-tools"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers", "call-tools", "modem"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -365,6 +371,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.Collaboration = true
 			resp.Bays = true
 			resp.CallTools = true
+			resp.Modem = true
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
 			resp.Workspace, resp.Provider = b.Workspace, b.Provider
 		} else if req.Op == "deliveries" && line.ClientDir != "" {

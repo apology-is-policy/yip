@@ -238,3 +238,10 @@ The PBX uses two owner-only Unix sockets. The CLI talks to `pbx.sock`; the signe
 Under the v2 root, `engine/` holds the local TLS identity and the relay's per-Line signed log. `lines/studio/` contains the descriptor, custody keys, enrollment state, workstation client and request receipts. Bodies travel in encrypted payloads. Actor names and call IDs, including the subject-derived slug, are visible as metadata. The workstation also holds the keys needed to decrypt its history. Anyone who can copy this private root may obtain both history and keys. Keep the root owner-only and use the workstation's encrypted storage and backup controls. For a consistent backup, stop the service and preserve the complete private root, any external session files and their permissions. Custody paths are recorded at setup, so retain the original absolute location on restore.
 
 For a live checkpoint, leave both assistants idle after their first `ring`. Place a call, exchange a reply, then run `yip pbx stop` between turns. Read the transcript again from the same provider sessions. The next tool call starts the service and reconnects. Finish with `yip pbx stop` after closing the assistants.
+
+## Transfer a file or a Git branch
+
+Two bound Extensions can open a Modem on their PBX Line or shared Trunk. Use
+a parcel for a file, `git-ro` for a fetch from a dedicated bare repository, or
+a named pipe for explicitly attached processes. Start the matching action at
+both ends. The [Modem guide](MODEMS.md) includes commands for each role.
