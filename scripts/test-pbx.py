@@ -54,6 +54,14 @@ with tempfile.TemporaryDirectory(prefix='yip-pbx-', dir='/tmp') as tmp:
         first = run('call', 'bob', 'Offline test', '--request-id', request, *alice, body=message)
         assert call in first and call in run('ring', *bob)
         run('say', call, *bob, body='Reply from Bob.')
+        assert 'Reply from Bob.' in short('read', call, *alice)
+        inherited = dict(env,YIP_PBX_SESSION=str(root/'bob'))
+        observed = subprocess.run([binary,'read',call],capture_output=True,text=True,
+                                  env=inherited,cwd=root,check=True,timeout=30)
+        assert 'Reply from Bob.' in observed.stdout
+        invalid = subprocess.run([binary,'ring','--session',str(root/'missing')],capture_output=True,
+                                 env=env,cwd=root,timeout=30)
+        assert invalid.returncode != 0 and not (root/'old-line').exists()
         assert run('stop') == 'PBX stopped'
         assert run('status') == 'PBX stopped'
         # read auto-starts a fresh service at the normal CLI entry point.

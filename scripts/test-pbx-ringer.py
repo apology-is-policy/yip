@@ -29,6 +29,7 @@ if args[:1] == ['queue']:
         print(json.dumps([args[2], args[4]]), file=output)
     sys.exit(0)
 assert os.path.samefile(os.getcwd(), os.environ['TRIAL_CHECKOUT'])
+assert Path(os.environ['YIP_PBX_SESSION']).is_file()
 if Path(sys.argv[0]).name == 'codex':
     assert args[::2] == ['-c'] * 4
     config = dict(s.split('=', 1) for s in args[1::2])
