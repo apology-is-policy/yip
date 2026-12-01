@@ -115,7 +115,7 @@ func TestReviewRIAFinishAfterStoreContention(t *testing.T) {
 	_, err = c.Finish(ctx, host, lines)
 	state := riaMustState(t, c)
 	closeErr := held.Close()
-	if !errors.Is(err, errRIAIncomplete) || !riaNeedsReconciling(err) || state.Stage != riaStageCommitting || !riaSameLines(state.LinesConfirmed, lines...) {
+	if !errors.Is(err, errRIAIncomplete) || !riaNeedsReconciling(err) || state.Stage != riaStageCommitting || !riaSameLines(state.Confirmed, lines...) {
 		t.Fatalf("Finish during contention: state=%+v err=%v", state, err)
 	}
 	if closeErr != nil {
