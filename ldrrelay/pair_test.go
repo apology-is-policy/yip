@@ -485,7 +485,18 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 	slotB := [16]byte{0xb2}
 	slotC := [16]byte{0xc3}
 	expShort := uint64(fx.clock.wall) + 5*60*1000
-	expLong := uint64(fx.clock.wall) + 20*60*1000
+	expLong := uint64(fx.clock.wall) + uint64((48 * time.Hour).Milliseconds())
+
+	// The longest supported invitation fits exactly. One millisecond more
+	// must be rejected without reserving a slot on this Line.
+	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
+		SlotID:     slotB,
+		PairPub:    pairSignerB.PublicKey(),
+		ExpiresMS:  expLong + 1,
+		Invitation: []byte("inv-b"),
+	}); err != nil || rep.Code != "ttl_too_long" {
+		t.Fatalf("open beyond two days: %+v, %v", rep, err)
+	}
 
 	// Slot A opened by op1; op2 cannot poll/reopen/challenge/complete it, but CAN cancel it.
 	if rep, err := sOp1.PairOpen(ctx, PairOpenRequest{
@@ -608,5 +619,26 @@ func TestPairTerminalCapacityReservationAndOperatorOwnership(t *testing.T) {
 		Invitation: []byte("inv-b"),
 	}); err != nil || rep.Code != "slot_closed" {
 		t.Fatalf("slotB must still be retained and closed, got %+v, %v", rep, err)
+	}
+
+	fx.clock.wall = int64(expLong) - 1
+	// Reconnect: the original operator session has a shorter lifetime than the card.
+	nextSession, err := DialSession(ctx, fx.origin, fx.lineID, fx.profDigest, 1, ldrcrypto.OperatorPrincipal(opKey1.PublicKey()), opKey1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nextSession.Close()
+	newSlot := PairOpenRequest{
+		SlotID:     [16]byte{0xd4},
+		PairPub:    pairSignerA.PublicKey(),
+		ExpiresMS:  expLong + 60_000,
+		Invitation: []byte("inv-d"),
+	}
+	if rep, err := nextSession.PairOpen(ctx, newSlot); err != nil || rep.Code != "overloaded" {
+		t.Fatalf("capacity just before expiry: %+v, %v", rep, err)
+	}
+	fx.clock.wall = int64(expLong)
+	if rep, err := nextSession.PairOpen(ctx, newSlot); err != nil || rep.State != PairStateOpen {
+		t.Fatalf("capacity at expiry: %+v, %v", rep, err)
 	}
 }

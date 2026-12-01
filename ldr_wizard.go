@@ -119,7 +119,7 @@ func wizardCLIWithIO(ctx context.Context, args []string, in io.Reader, out, prog
 		f.StringVar(&a.namespace, "namespace", "", "workstation namespace")
 		f.Uint64Var(&a.limit, "actor-limit", 4, "maximum actors")
 		f.BoolVar(&a.noReader, "no-reader", false, "omit content access")
-		f.StringVar(&a.ttlStr, "ttl", "", "ticket lifetime (default 30m, max 2h)")
+		f.StringVar(&a.ttlStr, "ttl", "", "ticket lifetime (default 30m, max 48h)")
 		f.StringVar(&a.code, "code", "", "confirmed workstation code")
 		f.BoolVar(&a.wait, "wait", false, "wait up to two minutes for the workstation")
 	case "pair-cancel":
