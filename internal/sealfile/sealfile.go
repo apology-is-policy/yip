@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 )
 
 const (
@@ -97,18 +96,14 @@ func Split(k Kind, raw []byte) (header, sealed, aad []byte, err error) {
 // ReadFile reads a whole file of kind k. The size is taken from the open
 // descriptor and compared with the kind's limit before a byte is read.
 //
-// Only a regular file is opened. Opening a named pipe would wait for a writer
-// for as long as nobody comes, so what the path names is looked at first; the
-// open descriptor is checked again, because the name can change in between.
+// Only a regular file is read, and the open itself never waits. A named pipe
+// put where a file is expected would otherwise hold the caller for as long as
+// nobody writes to it. On Unix the file is opened without blocking and the
+// open descriptor is then examined, so it does not matter what the name
+// pointed to a moment earlier. Other systems get a weaker check, described at
+// openForRead.
 func ReadFile(k Kind, path string) ([]byte, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: not a regular file", ErrFormat)
-	}
-	f, err := os.Open(path)
+	f, err := openForRead(path)
 	if err != nil {
 		return nil, err
 	}

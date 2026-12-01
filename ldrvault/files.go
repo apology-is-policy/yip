@@ -1,6 +1,7 @@
 package ldrvault
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -18,17 +19,76 @@ import (
 
 // Files this package manages for a vault at <vault>:
 //
-//	<vault>          the vault; a new inode after every save
-//	<vault>.lock     the lock file; created once, never renamed or removed
-//	<vault>.bak      the generation before the newest save
-//	<vault>.bak.new  the backup while it is being refreshed
-//	<vault>.tmp-*    a generation while it is being written
+//	<vault>           the vault; a new file after every save
+//	<vault>.lock      the lock file; created once, never renamed or removed
+//	<vault>.bak       the generation before the newest save
+//	<vault>.replaced  what the last restore replaced, until the vault next changes
+//	<vault>.bak.new   scratch: the backup while it is being refreshed
+//	<vault>.tmp-<16 lowercase hex digits>
+//	                  scratch: a file while it is being written
+//
+// The two scratch names are the only files this package ever removes as
+// leftovers. A file beside the vault whose name merely begins the same way,
+// such as <vault>.tmp-notes, is not this package's and is never touched.
+//
+// The vault, the backup and the replaced file are each changed in one way
+// only: a complete, synced scratch file is renamed over the name. None of them
+// is ever open for writing.
 const (
-	lockSuffix   = ".lock"
-	bakSuffix    = ".bak"
-	bakNewSuffix = ".bak.new"
-	tmpInfix     = ".tmp-"
+	lockSuffix     = ".lock"
+	bakSuffix      = ".bak"
+	bakNewSuffix   = ".bak.new"
+	replacedSuffix = ".replaced"
+	tmpInfix       = ".tmp-"
+	tmpRandomLen   = 16
 )
+
+// checkPath refuses a vault path whose name is one this package would use
+// beside another vault. With that rule the files of two vaults in one folder
+// never coincide: no vault can sit at another vault's backup name, and no two
+// vaults share a lock, backup or scratch name.
+//
+// The comparison ignores case, because on a file system that does (the usual
+// one on a Mac) "a.BAK" and "a.bak" are one file.
+func checkPath(path string) error {
+	if path == "" {
+		return fmt.Errorf("%w: no vault path", ErrInvalid)
+	}
+	base := strings.ToLower(filepath.Base(path))
+	for _, suf := range []string{lockSuffix, bakSuffix, bakNewSuffix, replacedSuffix} {
+		if strings.HasSuffix(base, suf) {
+			return fmt.Errorf("%w: a vault's file name may not end in %q", ErrInvalid, suf)
+		}
+	}
+	if i := strings.LastIndex(base, tmpInfix); i >= 0 && isScratchRandom(base[i+len(tmpInfix):]) {
+		return fmt.Errorf("%w: a vault's file name may not have the form of a scratch file", ErrInvalid)
+	}
+	return nil
+}
+
+// isScratchRandom reports whether s is what tmpName puts after ".tmp-":
+// exactly 16 lowercase hexadecimal digits.
+func isScratchRandom(s string) bool {
+	if len(s) != tmpRandomLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isScratch reports whether name is a scratch file of the vault called base.
+func isScratch(base, name string) bool {
+	if name == base+bakNewSuffix {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, base+tmpInfix)
+	return ok && isScratchRandom(rest)
+}
 
 // fsys is the set of file operations a save is made of. Tests replace single
 // operations to interrupt a save at a chosen step.
@@ -51,7 +111,7 @@ func defaultFS() *fsys {
 }
 
 func tmpName(path string) (string, error) {
-	var rnd [8]byte
+	var rnd [tmpRandomLen / 2]byte
 	if _, err := io.ReadFull(rand.Reader, rnd[:]); err != nil {
 		return "", err
 	}
@@ -81,6 +141,39 @@ func (fs *fsys) writeNew(name string, data []byte) error {
 	return nil
 }
 
+// writeScratch writes data to a fresh scratch file of the vault at path, syncs
+// it and returns its name.
+func (fs *fsys) writeScratch(path string, data []byte) (string, error) {
+	tmp, err := tmpName(path)
+	if err != nil {
+		return "", err
+	}
+	if err := fs.writeNew(tmp, data); err != nil {
+		return "", err
+	}
+	return tmp, nil
+}
+
+// removeIfPresent removes name and reports whether there was something to
+// remove.
+func (fs *fsys) removeIfPresent(name string) (bool, error) {
+	if _, err := os.Lstat(name); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := fs.remove(name); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	return true, nil
+}
+
+func present(name string) bool {
+	_, err := os.Lstat(name)
+	return err == nil
+}
+
 // linkUnsupported reports an error that means the file system has no hard
 // links, as opposed to a link that failed for another reason.
 func linkUnsupported(err error) bool {
@@ -89,15 +182,12 @@ func linkUnsupported(err error) bool {
 }
 
 // createNew publishes a new vault at path. It never overwrites: the whole file
-// is built under a temporary name and linked to path, which fails if path
+// is built under a scratch name and linked to path, which fails if path
 // exists. An interrupted creation leaves no vault or a whole one.
 func (fs *fsys) createNew(path string, file []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := tmpName(path)
+	tmp, err := fs.writeScratch(path, file)
 	if err != nil {
-		return err
-	}
-	if err := fs.writeNew(tmp, file); err != nil {
 		return err
 	}
 	err = fs.link(tmp, path)
@@ -154,19 +244,16 @@ func (fs *fsys) refreshBackup(path string, keep func(current []byte) bool) error
 
 // save installs file as the next generation of the vault at path.
 //
-//  1. Write <vault>.tmp-<random>, sync, close.
+//  1. Write a scratch file, sync, close.
 //  2. Refresh the backup: a synced copy of the current file.
-//  3. Rename the temporary file over the vault. This is the commit point.
+//  3. Rename the scratch file over the vault. This is the commit point.
 //  4. Sync the directory.
 //
 // A failure in steps 1 or 2 is ErrNotSaved: the vault is as it was. A failure
 // in step 3 or 4 is ErrUncertain: the new generation may or may not survive.
 func (fs *fsys) save(path string, file []byte, keep func(current []byte) bool) error {
-	tmp, err := tmpName(path)
+	tmp, err := fs.writeScratch(path, file)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrNotSaved, err)
-	}
-	if err := fs.writeNew(tmp, file); err != nil {
 		return fmt.Errorf("%w: %v", ErrNotSaved, err)
 	}
 	if err := fs.refreshBackup(path, keep); err != nil {
@@ -180,10 +267,34 @@ func (fs *fsys) save(path string, file []byte, keep func(current []byte) bool) e
 	if err := fs.syncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("%w: %v", ErrUncertain, err)
 	}
+	// The vault has changed, so what a restore replaced can no longer be put
+	// back. This removal may fail without harm: the file is usable only while
+	// the vault equals its backup, which it no longer does, and the next unlock
+	// removes it.
+	_, _ = fs.removeIfPresent(path + replacedSuffix)
 	return nil
 }
 
-// leftovers lists what interrupted saves left next to the vault.
+// publish puts a complete file at the vault's name without touching the
+// backup: write a scratch file and sync it, rename it over the vault, sync the
+// directory. A failure before the rename is ErrNotSaved, from the rename on
+// ErrUncertain.
+func (fs *fsys) publish(path string, file []byte) error {
+	tmp, err := fs.writeScratch(path, file)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrNotSaved, err)
+	}
+	if err := fs.rename(tmp, path); err != nil {
+		return fmt.Errorf("%w: %v", ErrUncertain, err)
+	}
+	if err := fs.syncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%w: %v", ErrUncertain, err)
+	}
+	return nil
+}
+
+// leftovers lists the scratch files that interrupted work left next to the
+// vault. Only regular files with exactly a scratch name count.
 func leftovers(path string) ([]string, error) {
 	dir, base := filepath.Dir(path), filepath.Base(path)
 	entries, err := os.ReadDir(dir)
@@ -192,17 +303,16 @@ func leftovers(path string) ([]string, error) {
 	}
 	var out []string
 	for _, e := range entries {
-		name := e.Name()
-		if name == base+bakNewSuffix || strings.HasPrefix(name, base+tmpInfix) {
-			out = append(out, filepath.Join(dir, name))
+		if e.Type().IsRegular() && isScratch(base, e.Name()) {
+			out = append(out, filepath.Join(dir, e.Name()))
 		}
 	}
 	sort.Strings(out)
 	return out, nil
 }
 
-// removeLeftovers deletes what interrupted saves left behind. The caller holds
-// the vault's lock, so nothing is being written.
+// removeLeftovers deletes the scratch files that interrupted work left behind.
+// The caller holds the vault's lock, so nothing is being written.
 func (fs *fsys) removeLeftovers(path string) (removed bool, err error) {
 	names, err := leftovers(path)
 	if err != nil {
@@ -217,80 +327,100 @@ func (fs *fsys) removeLeftovers(path string) (removed bool, err error) {
 	return removed, nil
 }
 
-// backupClaims returns the salt and the generation the managed backup claims,
-// if there is a readable backup.
-func backupClaims(path string) (salt []byte, gen uint64, ok bool) {
-	raw, err := sealfile.ReadFile(vaultKind, path+bakSuffix)
-	if err != nil {
-		return nil, 0, false
-	}
-	h, _, _, err := parseVault(raw)
-	if err != nil {
-		return nil, 0, false
-	}
-	return h.salt, h.gen, true
-}
-
-// tidyAfterOpen runs after a vault has opened. Leftovers of interrupted saves
-// are removed.
+// tidyAfterOpen runs after the vault has opened. vault is the file that
+// opened, and opens reports whether a file opens under the same password
+// setting. Nothing here goes by what a file claims about itself.
 //
-// A backup under another password setting that is not newer than the vault is
-// what an interrupted password change leaves. It is replaced by a copy of the
-// vault, so no managed file keeps opening with the older password.
-//
-// A backup under another password setting that is newer than the vault is
-// what a restore across a password change leaves: the generation the restore
-// replaced. It stays until the next save, as after any restore, so the restore
-// can still be undone.
-func (fs *fsys) tidyAfterOpen(path string, salt []byte, gen uint64) error {
+//   - Scratch files of interrupted work are removed.
+//   - The file a restore replaced is kept only while the vault still equals
+//     its backup, which is how a restore leaves them. Once the vault has
+//     changed, that file can no longer be put back and is removed.
+//   - A backup that does not open under this password setting is replaced by
+//     a copy of the vault. It is what an interrupted password change leaves,
+//     or a damaged file; either way it is of no use and may open with an older
+//     password.
+func (fs *fsys) tidyAfterOpen(path string, vault []byte, opens func([]byte) bool) error {
+	dir := filepath.Dir(path)
 	changed, err := fs.removeLeftovers(path)
 	if err != nil {
 		return err
 	}
-	if bs, bgen, ok := backupClaims(path); ok && string(bs) != string(salt) && bgen <= gen {
+	bak, bakErr := sealfile.ReadFile(vaultKind, path+bakSuffix)
+	if present(path+replacedSuffix) && (bakErr != nil || !bytes.Equal(bak, vault)) {
+		if _, err := fs.removeIfPresent(path + replacedSuffix); err != nil {
+			return err
+		}
+		// Gone for good before the backup can become a copy of the vault below:
+		// a replaced file beside a vault that equals its backup is taken for
+		// what the last restore replaced.
+		if err := fs.syncDir(dir); err != nil {
+			return err
+		}
+	}
+	if bakErr == nil && !opens(bak) {
 		if err := fs.refreshBackup(path, nil); err != nil {
 			return err
 		}
 		changed = true
 	}
 	if changed {
-		return fs.syncDir(filepath.Dir(path))
+		return fs.syncDir(dir)
 	}
 	return nil
 }
 
-// retireOldPassword runs after a password change has been saved: the backup
-// becomes the new file, leftovers go, and the directory is synced.
+// retireOldPassword runs after a password change has been saved. What a
+// restore replaced goes first, then the backup becomes a copy of the new file,
+// scratch files go, and the directory is synced.
 func (fs *fsys) retireOldPassword(path string) error {
+	dir := filepath.Dir(path)
+	removed, err := fs.removeIfPresent(path + replacedSuffix)
+	if err != nil {
+		return err
+	}
+	if removed {
+		if err := fs.syncDir(dir); err != nil {
+			return err
+		}
+	}
 	if err := fs.refreshBackup(path, nil); err != nil {
 		return err
 	}
 	if _, err := fs.removeLeftovers(path); err != nil {
 		return err
 	}
-	return fs.syncDir(filepath.Dir(path))
+	return fs.syncDir(dir)
 }
 
-// installRestore makes the backup's bytes the vault, by the same four steps as
-// a save, so the generation it replaces becomes the backup.
-func (fs *fsys) installRestore(path string, backup []byte) error {
-	if _, err := os.Lstat(path); err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		// No vault to keep as a backup: publish the backup's bytes, never
-		// overwriting.
-		tmp, err := tmpName(path)
+// installRestore makes source, the backup's bytes, the vault. The backup is
+// not touched at any step, so the file being restored stays at its own name
+// whatever happens here.
+//
+//  1. keep, the file being replaced, is put at <vault>.replaced. With nothing
+//     to keep, an older replaced file is removed. The directory is synced, so
+//     that this is settled before the vault's name changes.
+//  2. source is written to a scratch file, synced, and renamed over the vault.
+//     The directory is synced.
+//
+// A failure in step 1 or in the write of step 2 is ErrNotSaved. From the
+// rename on it is ErrUncertain. In both cases the same restore can simply be
+// asked for again.
+func (fs *fsys) installRestore(path string, source, keep []byte) error {
+	replaced := path + replacedSuffix
+	if keep != nil {
+		tmp, err := fs.writeScratch(path, keep)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", ErrNotSaved, err)
 		}
-		if err := fs.writeNew(tmp, backup); err != nil {
-			return err
+		if err := fs.rename(tmp, replaced); err != nil {
+			_ = fs.remove(tmp)
+			return fmt.Errorf("%w: %v", ErrNotSaved, err)
 		}
-		if err := fs.rename(tmp, path); err != nil {
-			return fmt.Errorf("%w: %v", ErrUncertain, err)
-		}
-		return fs.syncDir(filepath.Dir(path))
+	} else if _, err := fs.removeIfPresent(replaced); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotSaved, err)
 	}
-	return fs.save(path, backup, nil)
+	if err := fs.syncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotSaved, err)
+	}
+	return fs.publish(path, source)
 }

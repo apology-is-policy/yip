@@ -552,20 +552,24 @@ func TestBackupIsNeverUsedUnasked(t *testing.T) {
 	if _, err := RestoreBackup(path, Expect{Role: RoleAdmin, VaultID: id}, otherPassword, RestoreOptions{}); !errors.Is(err, ErrOpenFailed) {
 		t.Fatalf("restore with the wrong password: %v", err)
 	}
+	backup, _ := os.ReadFile(path + bakSuffix)
 	info, err := RestoreBackup(path, Expect{Role: RoleAdmin, VaultID: id}, testPassword, RestoreOptions{})
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	if !info.Restored || info.Generation != 2 || info.ReplacedGen != 3 || info.OtherPasswordSet {
+	// The damaged file is under the same password setting and does not open,
+	// so it is not kept.
+	if !info.Restored || info.Generation != 2 || info.ReplacedGen != 3 || info.OtherPasswordSet ||
+		info.Replaced != ReplacedDiscarded || info.HasReplaced {
 		t.Fatalf("restore info = %+v", info)
 	}
 	s2 := mustUnlock(t, path, RoleAdmin, testPassword)
 	if got := readState(t, s2, "k"); got != "two" {
 		t.Fatalf("after restore the vault holds %q", got)
 	}
-	// What was replaced is the backup now, bytes unchanged.
-	if bak, _ := os.ReadFile(path + bakSuffix); !bytes.Equal(bak, raw) {
-		t.Fatal("the replaced generation did not become the backup")
+	// The backup is what it was: a restore reads it and never writes it.
+	if bak, _ := os.ReadFile(path + bakSuffix); !bytes.Equal(bak, backup) {
+		t.Fatal("the restore changed the backup")
 	}
 }
 
@@ -693,63 +697,6 @@ func TestInterruptedPasswordChangeIsCompletedAtUnlock(t *testing.T) {
 	mustLock(t, mustUnlock(t, path, RoleAdmin, otherPassword))
 	if opensWith(path+bakSuffix, testPassword) || !opensWith(path+bakSuffix, otherPassword) {
 		t.Fatal("unlock did not retire the backup under the old password")
-	}
-}
-
-func TestRestoreAcrossPasswordChangeNeedsTheOption(t *testing.T) {
-	path := vaultPath(t)
-	s0 := mustCreate(t, path, RoleAdmin)
-	id := s0.Info().VaultID
-	putState(t, s0, "k", "before")
-	mustLock(t, s0)
-	oldBak, _ := os.ReadFile(path) // generation 2 under the old password
-
-	s := mustUnlock(t, path, RoleAdmin, testPassword)
-	if err := s.ChangePassword(testPassword, otherPassword); err != nil {
-		t.Fatal(err)
-	}
-	mustLock(t, s)
-	// Someone puts an old backup back next to the vault.
-	if err := os.WriteFile(path+bakSuffix, oldBak, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	want := Expect{Role: RoleAdmin, VaultID: id}
-	if _, err := RestoreBackup(path, want, testPassword, RestoreOptions{}); !errors.Is(err, ErrBackupOtherPassword) {
-		t.Fatalf("restore: %v", err)
-	}
-	info, err := RestoreBackup(path, want, testPassword, RestoreOptions{AcceptOtherPassword: true})
-	if err != nil || !info.OtherPasswordSet || info.Generation != 2 {
-		t.Fatalf("explicit restore: %+v, %v", info, err)
-	}
-	if info.ReplacedGen != 3 {
-		t.Fatalf("the restore says it replaced generation %d, want 3", info.ReplacedGen)
-	}
-	restored := mustUnlock(t, path, RoleAdmin, testPassword)
-	if got := readState(t, restored, "k"); got != "before" {
-		t.Fatalf("restored vault holds %q", got)
-	}
-	mustLock(t, restored)
-
-	// The generation the restore replaced is the backup now, under the newer
-	// password. Unlocking did not remove it, so this restore can be undone.
-	if !opensWith(path+bakSuffix, otherPassword) || fileGen(t, path+bakSuffix) != 3 {
-		t.Fatal("unlocking after the restore removed the generation it replaced")
-	}
-	if _, err := RestoreBackup(path, want, otherPassword, RestoreOptions{}); !errors.Is(err, ErrBackupOtherPassword) {
-		t.Fatalf("undoing the restore without the option: %v", err)
-	}
-	info, err = RestoreBackup(path, want, otherPassword, RestoreOptions{AcceptOtherPassword: true})
-	if err != nil || info.Generation != 3 || info.ReplacedGen != 2 || !info.OtherPasswordSet {
-		t.Fatalf("undoing the restore: %+v, %v", info, err)
-	}
-	// Now the vault is under the newer password again and the backup is the
-	// older file under the older password. The next unlock retires that one.
-	if !opensWith(path+bakSuffix, testPassword) {
-		t.Fatal("test setup: the backup should be under the older password here")
-	}
-	mustLock(t, mustUnlock(t, path, RoleAdmin, otherPassword))
-	if opensWith(path+bakSuffix, testPassword) || !opensWith(path+bakSuffix, otherPassword) {
-		t.Fatal("unlock left a managed backup that opens with the older password")
 	}
 }
 

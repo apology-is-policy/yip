@@ -84,17 +84,17 @@ func (s *Session) HostControl(h HostRef) (HostControl, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return &hostHandle{s: s, ref: h, pub: e.key.pub.Clone()}, nil
+	return &hostHandle{s: s.session, ref: h, pub: e.key.pub.Clone()}, nil
 }
 
 type hostHandle struct {
-	s   *Session
+	s   *session
 	ref HostRef
 	pub ldrcrypto.PublicKey
 }
 
 func (h *hostHandle) PublicKey() ldrcrypto.PublicKey { return h.pub.Clone() }
-func (h *hostHandle) Done() <-chan struct{}          { return h.s.Done() }
+func (h *hostHandle) Done() <-chan struct{}          { return h.s.done }
 
 func (h *hostHandle) key() (*sigKey, error) {
 	e, ok := h.s.body().hosts[h.ref]
@@ -190,6 +190,7 @@ func (t *tlsClientSigner) Sign(_ io.Reader, msg []byte, opts crypto.SignerOpts) 
 	if _, isOpts := opts.(*ed25519.Options); isOpts {
 		return nil, fmt.Errorf("%w: unexpected signing options", ErrScope)
 	}
+	msg = bytes.Clone(msg) // checked and signed from one private copy
 	if !isClientCertificateVerify(msg) {
 		return nil, fmt.Errorf("%w: not a TLS 1.3 client handshake", ErrScope)
 	}
