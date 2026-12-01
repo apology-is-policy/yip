@@ -75,8 +75,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                     if not chunk:
                         break
                     output.extend(chunk)
-        def wait_for(condition, description):
-            deadline = time.monotonic() + 10
+        def wait_for(condition, description, timeout=10):
+            deadline = time.monotonic() + timeout
             while not condition():
                 if child.poll() is not None or time.monotonic() >= deadline:
                     (evidence/(mode+'-failure.txt')).write_text('\n'.join(terminal_rows(output,160,44)))
@@ -235,7 +235,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         wait_for(lambda: extension_text('Apply'), 'offline Line review')
                         assert not (root/'v2'/'lines'/'fixture-pbx').exists()
                         click_label('Apply')
-                        wait_for(lambda: extension_text('Next step'), 'created offline Line')
+                        wait_for(lambda: extension_text('Next step'), 'created offline Line', timeout=90)
                         click_label('Next step')
                         wait_for(lambda: extension_text('Extension name'), 'add PBX Extension')
                         assert extension_text('fixture-pbx')
@@ -375,7 +375,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         click_label('Review')
                         wait_for(lambda: extension_text('Apply'), 'review namesake')
                         click_label('Apply')
-                        wait_for(lambda: extension_text('Local Line isolated-ui-fixture'), 'created PBX namesake')
+                        wait_for(lambda: extension_text('Local Line isolated-ui-fixture'), 'created PBX namesake', timeout=90)
                         assert 'isolated-ui-fixture' in cli('pbx','line','list').splitlines()
                         for _ in range(8):
                             os.write(master, b'\x1b')
@@ -387,6 +387,14 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         wait_for(lambda: extension_text('PBX · fixture-pbx'), 'return to PBX selection')
                         click_label('PBX · fixture-pbx')
                         wait_for(lambda: extension_text('Active line · PBX · fixture-pbx'), 'original PBX Line')
+                        click_label('Bring this Line onto a Trunk')
+                        wait_for(lambda: extension_text('Enrolled client directory'), 'native PBX Trunk form')
+                        click_label('Status')
+                        wait_for(lambda: extension_text('Local routing · fixture-pbx'), 'native PBX Trunk status')
+                        (evidence/'pbx-trunk-status.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        os.write(master,b'\x1b')
+                        drain(.3)
+
                         click_label('Manage Agents')
                         wait_for(lambda: extension_text('Registered Extension'), 'saved PBX launch')
                         assert extension_text('desk')

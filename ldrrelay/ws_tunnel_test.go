@@ -221,7 +221,9 @@ func TestWSTunnelCarrierFramingFragmentationControlFramesAndLimits(t *testing.T)
 		}
 		sRaw := <-srvCh
 
-		clientWS := newWSConn(cRaw, bufio.NewReader(cRaw), true, 25*time.Millisecond, nil)
+		// This sender never reads peer traffic. An unread Pong at TCP close can
+		// cause a reset. Interleaved Ping/Pong has its own duplex case below.
+		clientWS := newWSConn(cRaw, bufio.NewReader(cRaw), true, 0, nil)
 		serverWS := newWSConn(sRaw, bufio.NewReader(sRaw), false, 0, nil)
 		defer clientWS.Close()
 		defer serverWS.Close()
