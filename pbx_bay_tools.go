@@ -12,6 +12,9 @@ import (
 // Polls take short RPCs and reauthenticate the binding each time. A waiting
 // Extension occupies neither a PBX request slot nor the Line's command lock.
 func pbxExtensionRPC(ctx context.Context, token string, r pbxRequest) (pbxReply, error) {
+	if r.Op == "wait" {
+		return pbxWaitForCall(ctx, token, r)
+	}
 	if r.waitSeconds < 0 || r.waitSeconds > 60 {
 		return pbxReply{}, errors.New("Bay wait must be 0 through 60 seconds")
 	}

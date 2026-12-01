@@ -40,6 +40,8 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
+	CallTools     bool   `json:"call_tools,omitempty"`
+	Waiting       bool   `json:"waiting,omitempty"`
 	Bays          bool   `json:"bays,omitempty"`
 	BayQueued     bool   `json:"bay_queued,omitempty"`
 	BayTicket     string `json:"bay_ticket,omitempty"`
@@ -206,7 +208,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers", "call-tools"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -362,6 +364,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.Trunk = line.ClientDir != ""
 			resp.Collaboration = true
 			resp.Bays = true
+			resp.CallTools = true
 			resp.Message = "Bound to " + line.Name + " as " + req.Ext
 			resp.Workspace, resp.Provider = b.Workspace, b.Provider
 		} else if req.Op == "deliveries" && line.ClientDir != "" {

@@ -39,7 +39,7 @@ else:
     assert args[2] == '--allowedTools'
     tools = args[3].split(',')
     expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack', 'note', 'busy', 'presence',
-                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history'}
+                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history', 'dispute', 'measure', 'attach', 'inbox', 'wait', 'call_status'}
     if '--dangerously-load-development-channels' in args:
         expected.add('channel_ack')
     assert set(tools) == {'mcp__yip__' + name for name in expected}
@@ -244,6 +244,24 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     bob.tool('delivery_ack', id=event)
     assert event not in bob.tool('deliveries')
 
+    assert cid in alice.tool('inbox') and cid in bob.tool('inbox')
+    assert 'floor bob' in bob.tool('wait',call=cid,timeout_s=0)
+    assert 'Still waiting' in alice.tool('wait',call=cid,timeout_s=0)
+    dispute = dict(call=cid,claim='What did the run measure?',request_id=secrets.token_hex(16))
+    assert alice.tool('dispute',**dispute) == alice.tool('dispute',**dispute)
+    assert 'What did the run measure?' in bob.tool('dispute',call=cid)
+    proposal=dict(call=cid,cmd="Read the fixture's exit status",request_id=secrets.token_hex(16))
+    assert bob.tool('measure',**proposal) == bob.tool('measure',**proposal)
+    assert proposal['cmd'] in alice.tool('dispute',call=cid)
+    (checkout/'result.bin').write_bytes(bytes(range(256)))
+    attachment=dict(call=cid,path='result.bin',request_id=secrets.token_hex(16))
+    assert alice.tool('attach',**attachment) == alice.tool('attach',**attachment)
+    assert 'result.bin' in bob.tool('read',call=cid)
+    alice.tool('attach',call=cid,path='../alice',fail=True)
+    state=dict(call=cid,state='deferred',reason='Restoring the lab fixture',request_id=secrets.token_hex(16))
+    assert bob.tool('call_status',**state) == bob.tool('call_status',**state)
+    assert 'deferred' in alice.tool('wait',call=cid,timeout_s=0)
+    bob.tool('call_status',call=cid,state='open',reason='Fixture ready')
     note = dict(call=cid, body='A side note from Alice', request_id=secrets.token_hex(16))
     noted = alice.tool('note', **note)
     assert noted == alice.tool('note', **note)

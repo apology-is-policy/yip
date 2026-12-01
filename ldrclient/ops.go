@@ -361,9 +361,21 @@ func (c *Client) SubmitCallRatify(ctx context.Context, sess *ldrrelay.SessionCli
 
 // SubmitCallStatus transitions a call's explicit lifecycle state (open/resolved/deferred/archived/linked).
 func (c *Client) SubmitCallStatus(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, state, reason, related string) (OpCommitResult, error) {
+	opID, err := c.ComposeCallStatus("", actor, callID, state, reason, related)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_status")
+}
+
+// ComposeCallStatus stages the operation under the caller's durable action identifier.
+func (c *Client) ComposeCallStatus(action string, actor, callID, state, reason, related string) (string, error) {
+	if action == "" {
+		action = "call_status:" + callID
+	}
 	call := c.State().Calls[callID]
 	if call == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown call %q", callID)
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
 	}
 	fields := ldrcrypto.Map{
 		{Key: "call_id", Value: callID},
@@ -373,8 +385,8 @@ func (c *Client) SubmitCallStatus(ctx context.Context, sess *ldrrelay.SessionCli
 		fields = append(fields, ldrcrypto.MapEntry{Key: "related", Value: related})
 	}
 	pt, _ := json.Marshal(map[string]string{"reason": reason})
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:  "call_status:" + callID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:  action,
 		Origin:  ldrcore.OriginActor,
 		OpType:  "call_status",
 		ActorID: actor,
@@ -389,8 +401,20 @@ func (c *Client) SubmitCallStatus(ctx context.Context, sess *ldrrelay.SessionCli
 
 // SubmitCallAttach attaches an encrypted inline file snapshot to callID.
 func (c *Client) SubmitCallAttach(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, filename string, data []byte) (OpCommitResult, error) {
+	opID, err := c.ComposeCallAttach("", actor, callID, filename, data)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "call_attach")
+}
+
+// ComposeCallAttach stages the operation under the caller's durable action identifier.
+func (c *Client) ComposeCallAttach(action string, actor, callID, filename string, data []byte) (string, error) {
+	if action == "" {
+		action = "call_attach:" + callID
+	}
 	if c.State().Calls[callID] == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown call %q", callID)
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
 	}
 	desc, _, _, _ := c.Descriptor()
 	pt, _ := json.Marshal(map[string]string{
@@ -399,10 +423,10 @@ func (c *Client) SubmitCallAttach(ctx context.Context, sess *ldrrelay.SessionCli
 		"data":     base64.StdEncoding.EncodeToString(data),
 	})
 	if uint64(len(pt)) > desc.Profile.MaxAttachmentBytes {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: attachment payload %d exceeds profile inline limit %d", len(pt), desc.Profile.MaxAttachmentBytes)
+		return "", fmt.Errorf("ldrclient: attachment payload %d exceeds profile inline limit %d", len(pt), desc.Profile.MaxAttachmentBytes)
 	}
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "call_attach:" + callID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "call_attach",
 		ActorID:   actor,
@@ -414,19 +438,11 @@ func (c *Client) SubmitCallAttach(ctx context.Context, sess *ldrrelay.SessionCli
 // SubmitDisputeOpen opens a dispute on callID and returns the commit result + the
 // exact dispute ID assigned at the caller's committed sequence number.
 func (c *Client) SubmitDisputeOpen(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, claim string) (OpCommitResult, string, error) {
-	call := c.State().Calls[callID]
-	if call == nil {
-		return OpCommitResult{}, "", fmt.Errorf("ldrclient: unknown call %q", callID)
+	opID, err := c.ComposeDisputeOpen("", actor, callID, claim)
+	if err != nil {
+		return OpCommitResult{}, "", err
 	}
-	pt, _ := json.Marshal(map[string]string{"claim": claim})
-	res, err := c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "dispute_open:" + callID,
-		Origin:    ldrcore.OriginActor,
-		OpType:    "dispute_open",
-		ActorID:   actor,
-		Fields:    ldrcrypto.Map{{Key: "call_id", Value: callID}},
-		Plaintext: pt,
-	})
+	res, err := c.sendAndSync(ctx, sess, opID, "dispute_open")
 	if err != nil {
 		return OpCommitResult{}, "", err
 	}
@@ -435,6 +451,26 @@ func (c *Client) SubmitDisputeOpen(ctx context.Context, sess *ldrrelay.SessionCl
 		return res, "", err
 	}
 	return res, dispID, nil
+}
+
+// ComposeDisputeOpen stages the operation under the caller's durable action identifier.
+func (c *Client) ComposeDisputeOpen(action string, actor, callID, claim string) (string, error) {
+	if action == "" {
+		action = "dispute_open:" + callID
+	}
+	call := c.State().Calls[callID]
+	if call == nil {
+		return "", fmt.Errorf("ldrclient: unknown call %q", callID)
+	}
+	pt, _ := json.Marshal(map[string]string{"claim": claim})
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
+		Origin:    ldrcore.OriginActor,
+		OpType:    "dispute_open",
+		ActorID:   actor,
+		Fields:    ldrcrypto.Map{{Key: "call_id", Value: callID}},
+		Plaintext: pt,
+	})
 }
 
 func (c *Client) disputeIDAtSeq(callID string, seq uint64) (string, error) {
@@ -452,14 +488,26 @@ func (c *Client) disputeIDAtSeq(callID string, seq uint64) (string, error) {
 
 // SubmitDisputeMeasure records actor's proposed measurement on disputeID.
 func (c *Client) SubmitDisputeMeasure(ctx context.Context, sess *ldrrelay.SessionClient, actor, callID, disputeID, cmd string) (OpCommitResult, error) {
+	opID, err := c.ComposeDisputeMeasure("", actor, callID, disputeID, cmd)
+	if err != nil {
+		return OpCommitResult{}, err
+	}
+	return c.sendAndSync(ctx, sess, opID, "dispute_measure")
+}
+
+// ComposeDisputeMeasure stages the operation under the caller's durable action identifier.
+func (c *Client) ComposeDisputeMeasure(action string, actor, callID, disputeID, cmd string) (string, error) {
+	if action == "" {
+		action = "dispute_measure:" + callID + ":" + disputeID
+	}
 	call := c.State().Calls[callID]
 	if call == nil || call.Disputes[disputeID] == nil {
-		return OpCommitResult{}, fmt.Errorf("ldrclient: unknown dispute %q on call %q", disputeID, callID)
+		return "", fmt.Errorf("ldrclient: unknown dispute %q on call %q", disputeID, callID)
 	}
 	disp := call.Disputes[disputeID]
 	pt, _ := json.Marshal(map[string]string{"cmd": cmd})
-	return c.submitAndSync(ctx, sess, ComposeParams{
-		Action:    "dispute_measure:" + callID + ":" + disputeID,
+	return c.ComposeAndPersist(ComposeParams{
+		Action:    action,
 		Origin:    ldrcore.OriginActor,
 		OpType:    "dispute_measure",
 		ActorID:   actor,
@@ -735,6 +783,8 @@ type TranscriptDispute struct {
 }
 
 type CallTranscript struct {
+	MoreEvents  bool   `json:",omitempty"`
+	EventCursor uint64 `json:",omitempty"`
 	ID          string
 	From        string
 	To          string
@@ -849,7 +899,7 @@ func (c *Client) checkReadReadyLocked() error {
 // ReadCallTranscript builds a verified, decrypted transcript for callID directly
 // from local verified.wal entries and epoch-verified payload reads.
 func (c *Client) ReadCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string) (*CallTranscript, error) {
-	return c.readCallTranscript(ctx, sess, callID, 0, 0, 0, 0)
+	return c.readCallTranscript(ctx, sess, callID, 0, 0, 0, 0, callExtras{})
 }
 
 // ReadCallTurnPage reads the opening metadata and at most limit numbered turns
@@ -858,7 +908,7 @@ func (c *Client) ReadCallTurnPage(ctx context.Context, sess *ldrrelay.SessionCli
 	if after < 0 || limit < 1 {
 		return nil, errors.New("invalid transcript page")
 	}
-	return c.readCallTranscript(ctx, sess, callID, after, limit, 0, 0)
+	return c.readCallTranscript(ctx, sess, callID, after, limit, 0, 0, callExtras{})
 }
 
 // ReadCallPage includes independent bounded pages of turns and notes.
@@ -866,9 +916,31 @@ func (c *Client) ReadCallPage(ctx context.Context, sess *ldrrelay.SessionClient,
 	if after < 0 || afterNote < 0 || limit < 1 {
 		return nil, errors.New("invalid transcript page")
 	}
-	return c.readCallTranscript(ctx, sess, callID, after, limit, afterNote, limit)
+	return c.readCallTranscript(ctx, sess, callID, after, limit, afterNote, limit, callExtras{})
 }
-func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit, afterNote, noteLimit int) (*CallTranscript, error) {
+
+// ReadCallEventPage includes a bounded page of attachment and lifecycle records
+// alongside the existing turn and note pages. Event cursors are verified log sequences.
+func (c *Client) ReadCallEventPage(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, note int, event uint64, limit int) (*CallTranscript, error) {
+	if after < 0 || note < 0 || limit < 1 {
+		return nil, errors.New("invalid call page")
+	}
+	return c.readCallTranscript(ctx, sess, callID, after, limit, note, limit, callExtras{events: true, after: event})
+}
+func (c *Client) ReadCallDisputes(ctx context.Context, sess *ldrrelay.SessionClient, callID string) ([]TranscriptDispute, error) {
+	tr, err := c.readCallTranscript(ctx, sess, callID, 0, 0, 0, 0, callExtras{disputesOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return tr.Disputes, nil
+}
+
+type callExtras struct {
+	events, disputesOnly bool
+	after                uint64
+}
+
+func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionClient, callID string, after, limit, afterNote, noteLimit int, extras callExtras) (*CallTranscript, error) {
 	c.mu.Lock()
 	if err := c.checkReadReadyLocked(); err != nil {
 		c.mu.Unlock()
@@ -879,7 +951,7 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 		c.mu.Unlock()
 		return nil, fmt.Errorf("ldrclient: unknown call %q", callID)
 	}
-	tr := &CallTranscript{
+	tr := &CallTranscript{EventCursor: extras.after,
 		ID:        callID,
 		From:      call.From,
 		To:        call.To,
@@ -898,12 +970,16 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 	c.mu.Unlock()
 
 	disputes := map[string]*TranscriptDispute{}
+	eventCount := 0
 	disputeSeq := 0
 	turnNo := 0
 	noteNo := 0
 
 	for _, e := range matching {
 		r := e.decoded.Record
+		if extras.disputesOnly && !strings.HasPrefix(r.Type, "dispute_") {
+			continue
+		}
 		if r.Type == "call_open" || r.Type == "call_turn" {
 			turnNo++
 		}
@@ -914,7 +990,17 @@ func (c *Client) readCallTranscript(ctx context.Context, sess *ldrrelay.SessionC
 		if limit > 0 && r.Type != "call_open" {
 			turnInPage := r.Type == "call_turn" && turnNo > after && turnNo-after <= limit
 			noteInPage := isNote && noteNo > afterNote && noteNo-afterNote <= noteLimit
-			if !turnInPage && !noteInPage {
+			eventInPage := false
+			if extras.events && (r.Type == "call_status" || r.Type == "call_attach") && e.frame.Seq > extras.after {
+				eventCount++
+				if eventCount <= limit {
+					eventInPage = true
+					tr.EventCursor = e.frame.Seq
+				} else {
+					tr.MoreEvents = true
+				}
+			}
+			if !turnInPage && !noteInPage && !eventInPage {
 				continue
 			}
 		}
