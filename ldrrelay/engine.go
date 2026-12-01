@@ -69,6 +69,7 @@ type ControlFrameWire struct {
 // LineStatus summarizes one provisioned line for operator diagnostics.
 type LineStatus struct {
 	LineID            string      `json:"line_id"`
+	DescriptorDigest  string      `json:"descriptor_digest"`
 	Generation        uint64      `json:"generation"`
 	HeadSeq           uint64      `json:"head_seq"`
 	Head              string      `json:"head"`
@@ -1474,6 +1475,7 @@ func (e *RelayEngine) Status() []LineStatus {
 		h := rt.heads[curSeq]
 		out = append(out, LineStatus{
 			LineID:            rt.hexID,
+			DescriptorDigest:  hex.EncodeToString(rt.cd[:]),
 			Generation:        uint64(rt.state.Line.Generation),
 			HeadSeq:           curSeq,
 			Head:              hex.EncodeToString(h[:]),
