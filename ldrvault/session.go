@@ -3,6 +3,7 @@ package ldrvault
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -36,10 +37,13 @@ type session struct {
 	// updMu serializes transactions and password changes.
 	updMu sync.Mutex
 
-	mu      sync.Mutex
-	state   int
-	active  int // operations in flight, each counted from enter to leave
-	hdr     header
+	mu     sync.Mutex
+	state  int
+	active int // operations in flight, each counted from enter to leave
+	hdr    header
+	// fileSum is the SHA-256 of the vault file this session last read or
+	// wrote, for telling whether a replaced file still belongs to it.
+	fileSum [sha256.Size]byte
 	master  []byte
 	cur     *body
 	retired []*body // bodies replaced by a transaction, wiped once nothing is in flight
@@ -49,18 +53,19 @@ type session struct {
 	locked  chan struct{}
 }
 
-func newSession(fs *fsys, path string, h header, master []byte, b *body, lock *os.File) *Session {
+func newSession(fs *fsys, path string, h header, master []byte, b *body, lock *os.File, fileSum [sha256.Size]byte) *Session {
 	return &Session{&session{
-		fs:     fs,
-		path:   path,
-		role:   h.role,
-		hdr:    h,
-		master: master,
-		cur:    b,
-		grants: map[*grantState]struct{}{},
-		lock:   lock,
-		done:   make(chan struct{}),
-		locked: make(chan struct{}),
+		fs:      fs,
+		path:    path,
+		role:    h.role,
+		hdr:     h,
+		fileSum: fileSum,
+		master:  master,
+		cur:     b,
+		grants:  map[*grantState]struct{}{},
+		lock:    lock,
+		done:    make(chan struct{}),
+		locked:  make(chan struct{}),
 	}}
 }
 
@@ -202,11 +207,11 @@ func (s *Session) Info() Info {
 		return Info{}
 	}
 	s.mu.Lock()
-	h := s.hdr
+	h, sum := s.hdr, s.fileSum
 	s.mu.Unlock()
 	info := Info{Role: h.role, VaultID: bytes.Clone(h.vaultID), Generation: h.gen, ProfileSupported: true}
 	info.HasBackup = present(s.path + bakSuffix)
-	info.HasReplaced = present(s.path + replacedSuffix)
+	info.HasReplaced = undoOnOffer(s.path, sum)
 	info.Leftovers, _ = leftovers(s.path)
 	return info
 }
@@ -319,6 +324,7 @@ func (s *Session) Update(fn func(*Tx) error) error {
 	s.retired = append(s.retired, s.cur)
 	s.cur = tx.cand
 	s.hdr = h
+	s.fileSum = sha256.Sum256(file)
 	published = true
 	s.mu.Unlock()
 	return nil
@@ -428,10 +434,11 @@ func (s *Session) ChangePassword(old, new []byte) error {
 	oldMaster := s.master
 	s.master = newMaster
 	s.hdr = h
+	s.fileSum = sha256.Sum256(file)
 	s.mu.Unlock()
 	sealfile.Wipe(oldMaster)
 
-	if err := s.fs.retireOldPassword(s.path); err != nil {
+	if err := s.fs.retireOldPassword(s.path, file); err != nil {
 		return ErrCleanupIncomplete
 	}
 	return nil

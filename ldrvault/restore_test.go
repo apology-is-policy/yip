@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/apology-is-policy/yip/internal/sealfile"
 )
 
 var errInjected = errors.New("injected")
@@ -19,6 +21,24 @@ func mustRead(t *testing.T, name string) []byte {
 		t.Fatalf("read %s: %v", filepath.Base(name), err)
 	}
 	return raw
+}
+
+// kept returns the vault file that a restore kept beside the vault at path,
+// or nil when there is none.
+func kept(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path + replacedSuffix)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the replaced file: %v", err)
+	}
+	_, inner, ok := unpackReplaced(raw)
+	if !ok {
+		t.Fatal("the file at the replaced file's name is not a replaced file")
+	}
+	return inner
 }
 
 func mustWrite(t *testing.T, name string, data []byte) {
@@ -42,11 +62,18 @@ func threeGenerations(t *testing.T) (path string, want Expect, gen2, gen3 []byte
 }
 
 // failingFS returns file operations of which the n-th does not happen,
-// counted from one over all kinds together, and the number of operations that
-// were asked for. With stop set, the n-th operation panics instead of
-// returning an error: nothing after it runs, not even the tidying that
-// follows a reported failure, which is what the files look like when the
+// counted from one over all kinds together, reads included, and the number of
+// operations that were asked for. With stop set, the n-th operation panics
+// instead of returning an error: nothing after it runs, not even the tidying
+// that follows a reported failure, which is what the files look like when the
 // process dies at that point.
+//
+// A read that does not happen fails the way a disk error or a refused
+// permission does. It is not "no such file".
+//
+// Syncs are counted and can be the operation that fails, but they do not go
+// to the disk: nothing here has to survive the test, and a real sync costs
+// more than everything else in these tests together.
 func failingFS(n int, stop bool) (*fsys, *int) {
 	ops := new(int)
 	hit := func() bool {
@@ -62,13 +89,13 @@ func failingFS(n int, stop bool) (*fsys, *int) {
 			if hit() {
 				return errInjected
 			}
-			return d.syncFile(f)
+			return nil
 		},
 		syncDir: func(dir string) error {
 			if hit() {
 				return errInjected
 			}
-			return d.syncDir(dir)
+			return nil
 		},
 		rename: func(from, to string) error {
 			if hit() {
@@ -88,7 +115,53 @@ func failingFS(n int, stop bool) (*fsys, *int) {
 			}
 			return d.remove(name)
 		},
+		readFile: func(k sealfile.Kind, name string) ([]byte, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return d.readFile(k, name)
+		},
+		lstat: func(name string) (os.FileInfo, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return d.lstat(name)
+		},
+		readDir: func(name string) ([]os.DirEntry, error) {
+			if hit() {
+				return nil, errInjected
+			}
+			return d.readDir(name)
+		},
 	}, ops
+}
+
+// quietFS returns file operations that never fail and whose syncs do not go
+// to the disk, for the many repetitions of the tests that break an operation
+// at each step.
+func quietFS() *fsys {
+	fs, _ := failingFS(0, false)
+	return fs
+}
+
+// cloneVault copies the files beside a vault, the lock file aside, into a
+// fresh folder and returns the vault's path there. Nothing in a vault's files
+// depends on where they lie.
+func cloneVault(t *testing.T, path string) string {
+	t.Helper()
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := t.TempDir()
+	for _, e := range entries {
+		if e.Name() == filepath.Base(path)+lockSuffix {
+			continue
+		}
+		mustWrite(t, filepath.Join(to, e.Name()), mustRead(t, filepath.Join(dir, e.Name())))
+	}
+	return filepath.Join(to, filepath.Base(path))
 }
 
 // stoppedAt runs fn and reports whether it ended in the panic of a failingFS
@@ -195,8 +268,7 @@ func (st restoreSetup) check(t *testing.T, when string) {
 		t.Fatalf("%s: the vault's name holds neither the old file nor the restored one", when)
 	}
 	if st.kept {
-		rep, _ := os.ReadFile(st.path + replacedSuffix)
-		if !bytes.Equal(cur, st.before) && !bytes.Equal(rep, st.before) {
+		if !bytes.Equal(cur, st.before) && !bytes.Equal(kept(t, st.path), st.before) {
 			t.Fatalf("%s: the file being replaced is gone from both names", when)
 		}
 	}
@@ -211,11 +283,13 @@ func TestRestoreInterruptedAtEachStep(t *testing.T) {
 	for _, setup := range restoreSetups {
 		for _, mode := range faultModes {
 			t.Run(setup.name+", "+mode.name, func(t *testing.T) {
+				built := setup.build(t)
 				for n := 1; ; n++ {
 					if n > 40 {
 						t.Fatal("the restore never ran to its end")
 					}
-					st := setup.build(t)
+					st := built
+					st.path = cloneVault(t, built.path)
 					when := fmt.Sprintf("fault at operation %d", n)
 					fs, ops := failingFS(n, mode.stop)
 					stopped, err := stoppedAt(func() error {
@@ -236,10 +310,24 @@ func TestRestoreInterruptedAtEachStep(t *testing.T) {
 						}
 						return
 					}
-					if !stopped && !errors.Is(err, ErrNotSaved) && !errors.Is(err, ErrUncertain) {
+					switch {
+					case stopped, errors.Is(err, ErrNotSaved), errors.Is(err, ErrUncertain):
+					case errors.Is(err, ErrUnreadable):
+						// A file could not be read. That is no reason to treat it
+						// as absent or bad: nothing may have changed.
+						if !errors.Is(err, errInjected) {
+							t.Fatalf("%s: the cause is missing from %v", when, err)
+						}
+						if cur, _ := os.ReadFile(st.path); !bytes.Equal(cur, st.before) {
+							t.Fatalf("%s: a restore that could not read a file changed the vault", when)
+						}
+						if present(st.path + replacedSuffix) {
+							t.Fatalf("%s: a restore that could not read a file wrote a replaced file", when)
+						}
+					default:
 						t.Fatalf("%s: reported as %v", when, err)
 					}
-					info, err := RestoreBackup(st.path, st.want, testPassword, opt)
+					info, err := restoreWith(quietFS(), st.path, st.want, testPassword, opt)
 					if err != nil || !info.Restored || info.Generation != 2 {
 						t.Fatalf("%s: asking again: %+v, %v", when, info, err)
 					}
@@ -247,17 +335,20 @@ func TestRestoreInterruptedAtEachStep(t *testing.T) {
 					if !bytes.Equal(mustRead(t, st.path), st.gen2) {
 						t.Fatalf("%s: asking again did not restore the backup", when)
 					}
-					rep, err := os.ReadFile(st.path + replacedSuffix)
+					rep := kept(t, st.path)
 					if st.kept && !bytes.Equal(rep, st.before) {
-						t.Fatalf("%s: the replaced file did not survive the fault and the retry (%v)", when, err)
+						t.Fatalf("%s: the replaced file did not survive the fault and the retry", when)
 					}
-					if !st.kept && !os.IsNotExist(err) {
+					if !st.kept && rep != nil {
 						t.Fatalf("%s: a file that was not worth keeping is kept as the replaced file", when)
 					}
 					if info.HasReplaced != st.kept {
 						t.Fatalf("%s: HasReplaced = %v", when, info.HasReplaced)
 					}
-					s := mustUnlock(t, st.path, RoleAdmin, testPassword)
+					s, err := unlockWith(quietFS(), st.path, Expect{Role: RoleAdmin}, testPassword)
+					if err != nil {
+						t.Fatalf("%s: unlock after the retry: %v", when, err)
+					}
 					if got := readState(t, s, "k"); got != "two" {
 						t.Fatalf("%s: the restored vault holds %q", when, got)
 					}
@@ -298,7 +389,7 @@ func TestFailedRestoreDoesNotChangeWhatARetryRestores(t *testing.T) {
 	if !bytes.Equal(mustRead(t, path), gen2) || !bytes.Equal(mustRead(t, path+bakSuffix), gen2) {
 		t.Fatal("the retry did not restore generation 2")
 	}
-	if !bytes.Equal(mustRead(t, path+replacedSuffix), gen3) {
+	if !bytes.Equal(kept(t, path), gen3) {
 		t.Fatal("generation 3 was not kept")
 	}
 }
@@ -354,11 +445,11 @@ func TestRestoreSaysWhatItReplaced(t *testing.T) {
 			if st.kept != (w.replaced == ReplacedKept) {
 				t.Fatal("the setup and the expectation disagree about keeping")
 			}
-			rep, err := os.ReadFile(st.path + replacedSuffix)
+			rep := kept(t, st.path)
 			if st.kept && !bytes.Equal(rep, st.before) {
-				t.Fatalf("the replaced file was not kept: %v", err)
+				t.Fatal("the replaced file was not kept")
 			}
-			if !st.kept && !os.IsNotExist(err) {
+			if !st.kept && rep != nil {
 				t.Fatal("a file not worth keeping was kept")
 			}
 			if !bytes.Equal(mustRead(t, st.path+bakSuffix), st.gen2) {
@@ -371,7 +462,7 @@ func TestRestoreSaysWhatItReplaced(t *testing.T) {
 			if err != nil || again.Replaced != ReplacedSame || again.Generation != 2 || again.HasReplaced != st.kept {
 				t.Fatalf("a second restore: %+v, %v", again, err)
 			}
-			if rep2, _ := os.ReadFile(st.path + replacedSuffix); !bytes.Equal(rep2, rep) {
+			if !bytes.Equal(kept(t, st.path), rep) {
 				t.Fatal("a second restore changed the replaced file")
 			}
 		})
@@ -401,7 +492,7 @@ func TestUndoRestorePutsBackWhatWasReplaced(t *testing.T) {
 	_, err = UndoRestore(path, want, testPassword)
 	wantErr(t, "undo while the vault is open", err, ErrInUse)
 	mustLock(t, s)
-	if !bytes.Equal(mustRead(t, path+replacedSuffix), gen3) {
+	if !bytes.Equal(kept(t, path), gen3) {
 		t.Fatal("the replaced file changed")
 	}
 
@@ -411,7 +502,7 @@ func TestUndoRestorePutsBackWhatWasReplaced(t *testing.T) {
 	wantErr(t, "undo with the wrong role", err, ErrWrongRole)
 	_, err = UndoRestore(path, want, otherPassword)
 	wantErr(t, "undo with the wrong password", err, ErrOpenFailed)
-	if !bytes.Equal(mustRead(t, path), gen2) || !bytes.Equal(mustRead(t, path+replacedSuffix), gen3) {
+	if !bytes.Equal(mustRead(t, path), gen2) || !bytes.Equal(kept(t, path), gen3) {
 		t.Fatal("a refused undo changed a file")
 	}
 
@@ -439,21 +530,22 @@ func TestUndoRestorePutsBackWhatWasReplaced(t *testing.T) {
 func TestUndoInterruptedAtEachStep(t *testing.T) {
 	for _, mode := range faultModes {
 		t.Run(mode.name, func(t *testing.T) {
+			built, want, gen2, gen3 := threeGenerations(t)
+			if _, err := RestoreBackup(built, want, testPassword, RestoreOptions{}); err != nil {
+				t.Fatal(err)
+			}
 			for n := 1; ; n++ {
 				if n > 40 {
 					t.Fatal("the undo never ran to its end")
 				}
-				path, want, gen2, gen3 := threeGenerations(t)
-				if _, err := RestoreBackup(path, want, testPassword, RestoreOptions{}); err != nil {
-					t.Fatal(err)
-				}
+				path := cloneVault(t, built)
 				check := func(when string) {
 					t.Helper()
 					if !bytes.Equal(mustRead(t, path+bakSuffix), gen2) {
 						t.Fatalf("%s: the backup changed", when)
 					}
 					cur := mustRead(t, path)
-					rep, _ := os.ReadFile(path + replacedSuffix)
+					rep := kept(t, path)
 					if !bytes.Equal(cur, gen2) && !bytes.Equal(cur, gen3) {
 						t.Fatalf("%s: the vault's name holds neither generation", when)
 					}
@@ -482,9 +574,12 @@ func TestUndoInterruptedAtEachStep(t *testing.T) {
 				}
 				switch {
 				case stopped:
-				case errors.Is(err, ErrNotSaved):
+				case errors.Is(err, ErrNotSaved), errors.Is(err, ErrUnreadable):
 					if !bytes.Equal(mustRead(t, path), gen2) {
-						t.Fatalf("%s: reported as not saved, but the vault changed", when)
+						t.Fatalf("%s: reported as %v, but the vault changed", when, err)
+					}
+					if !bytes.Equal(kept(t, path), gen3) {
+						t.Fatalf("%s: reported as %v, but the replaced file is gone", when, err)
 					}
 				case errors.Is(err, ErrUncertain):
 				case errors.Is(err, ErrCleanupIncomplete):
@@ -496,7 +591,7 @@ func TestUndoInterruptedAtEachStep(t *testing.T) {
 				}
 				// Asked for again, the undo completes, or finds it has nothing
 				// left to do.
-				_, err = UndoRestore(path, want, testPassword)
+				_, err = undoWith(quietFS(), path, want, testPassword)
 				if err != nil && !(errors.Is(err, ErrNoUndo) && bytes.Equal(mustRead(t, path), gen3)) {
 					t.Fatalf("%s: asking again: %v", when, err)
 				}
@@ -504,7 +599,11 @@ func TestUndoInterruptedAtEachStep(t *testing.T) {
 				if !bytes.Equal(mustRead(t, path), gen3) || present(path+replacedSuffix) {
 					t.Fatalf("%s: asking again did not finish the undo", when)
 				}
-				mustLock(t, mustUnlock(t, path, RoleAdmin, testPassword))
+				s, err := unlockWith(quietFS(), path, Expect{Role: RoleAdmin}, testPassword)
+				if err != nil {
+					t.Fatalf("%s: unlock after the retry: %v", when, err)
+				}
+				mustLock(t, s)
 				if left, _ := leftovers(path); len(left) != 0 {
 					t.Fatalf("%s: scratch files remain after an unlock: %v", when, left)
 				}
@@ -599,22 +698,6 @@ func TestNothingToUndoOnceTheVaultHasChanged(t *testing.T) {
 			t.Fatal("a file under the old password outlived the password change")
 		}
 	})
-	t.Run("a restore over a damaged vault drops an older replaced file", func(t *testing.T) {
-		path, want, gen2, _ := threeGenerations(t)
-		if _, err := RestoreBackup(path, want, testPassword, RestoreOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		damaged := bytes.Clone(gen2)
-		damaged[len(damaged)-1] ^= 1
-		mustWrite(t, path, damaged)
-		info, err := RestoreBackup(path, want, testPassword, RestoreOptions{})
-		if err != nil || info.Replaced != ReplacedDiscarded || info.HasReplaced {
-			t.Fatalf("restore over the damaged vault: %+v, %v", info, err)
-		}
-		if present(path + replacedSuffix) {
-			t.Fatal("a replaced file from before the damage is offered as what this restore replaced")
-		}
-	})
 }
 
 // The whole way there and back across a password change.
@@ -635,7 +718,7 @@ func TestRestoreAcrossAPasswordChangeAndBack(t *testing.T) {
 		t.Fatalf("restored vault holds %q", got)
 	}
 	mustLock(t, s)
-	if !bytes.Equal(mustRead(t, path+replacedSuffix), gen3) || !bytes.Equal(mustRead(t, path+bakSuffix), gen2) {
+	if !bytes.Equal(kept(t, path), gen3) || !bytes.Equal(mustRead(t, path+bakSuffix), gen2) {
 		t.Fatal("unlocking after the restore changed the kept files")
 	}
 

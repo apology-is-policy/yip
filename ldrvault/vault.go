@@ -12,6 +12,7 @@ package ldrvault
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +91,11 @@ var (
 	// ErrNoUndo reports that there is no restore to undo: nothing was replaced,
 	// or the vault has changed since.
 	ErrNoUndo = errors.New("ldrvault: there is no restore to undo")
+	// ErrUnreadable reports that a file of the vault could not be examined, for
+	// example because permission was refused or the disk reported an error. It
+	// says nothing about what the file holds. The operation stopped before it
+	// changed anything and can be asked for again; the cause is in the chain.
+	ErrUnreadable = errors.New("ldrvault: a file of the vault could not be read; nothing was changed")
 	// ErrCleanupIncomplete reports a change that is in place, with a file it
 	// should have removed possibly still there until the next unlock.
 	ErrCleanupIncomplete = errors.New("ldrvault: the change is in place, but a file it should have removed may remain until the next unlock")
@@ -332,8 +338,9 @@ type Info struct {
 	ProfileSupported bool
 	// HasBackup reports whether the managed backup file exists.
 	HasBackup bool
-	// HasReplaced reports whether the file the last restore replaced is still
-	// kept. UndoRestore needs it.
+	// HasReplaced reports whether UndoRestore has something to put back: a
+	// file that a restore replaced lies beside the vault, and it belongs to
+	// the vault file as it is now.
 	HasReplaced bool
 	// Leftovers lists scratch files left by interrupted work. They are never
 	// read as a vault.
@@ -344,12 +351,12 @@ type Info struct {
 	// Replaced says what was at the vault's name before.
 	Replaced Replaced
 	// ReplacedGen is the generation that file claimed, or zero when it was
-	// absent or could not be read.
+	// absent or not a vault file.
 	ReplacedGen uint64
 	// OtherPasswordSet says that file was under another password setting than
 	// the vault now is.
 	OtherPasswordSet bool
-	// PasswordSetUnknown says that file could not be read as a vault, so
+	// PasswordSetUnknown says that what was there is not a vault file, so
 	// whether the restore brought an older password back is not known.
 	PasswordSetUnknown bool
 }
@@ -367,8 +374,10 @@ const (
 	// ReplacedKept: a vault file, now kept beside the vault until the vault
 	// next changes. UndoRestore puts it back.
 	ReplacedKept Replaced = "kept"
-	// ReplacedDiscarded: a file that is not a vault, or that provably does not
-	// open under the backup's password setting. It was not kept.
+	// ReplacedDiscarded: a file that was read and is not a vault file, or that
+	// provably does not open under the backup's password setting. It was not
+	// kept. A file that could not be read is never discarded: the restore
+	// stops with ErrUnreadable.
 	ReplacedDiscarded Replaced = "discarded"
 	// ReplacedIsBackup: set by UndoRestore. The file it replaced is the same
 	// as the managed backup, which stays.
@@ -403,17 +412,17 @@ func createWith(fs *fsys, path string, role Role, password []byte) (*Session, er
 			releaseLock(lock)
 		}
 	}()
-	if _, err := os.Lstat(path); err == nil {
-		return nil, ErrExists
-	} else if !os.IsNotExist(err) {
+	if there, err := fs.exists(path); err != nil {
 		return nil, err
+	} else if there {
+		return nil, ErrExists
 	}
 	// The first save of the new vault would replace these.
 	for _, suf := range []string{bakSuffix, replacedSuffix} {
-		if _, err := os.Lstat(path + suf); err == nil {
-			return nil, ErrBackupPresent
-		} else if !os.IsNotExist(err) {
+		if there, err := fs.exists(path + suf); err != nil {
 			return nil, err
+		} else if there {
+			return nil, ErrBackupPresent
 		}
 	}
 	vid, err := randomBytes(vaultIDSize)
@@ -441,7 +450,7 @@ func createWith(fs *fsys, path string, role Role, password []byte) (*Session, er
 		return nil, err
 	}
 	ok = true
-	return newSession(fs, path, h, master, b, lock), nil
+	return newSession(fs, path, h, master, b, lock, sha256.Sum256(file)), nil
 }
 
 // Unlock opens an existing vault. It reads the vault's own name only: it never
@@ -456,8 +465,10 @@ func unlockWith(fs *fsys, path string, want Expect, password []byte) (*Session, 
 		return nil, err
 	}
 	// Nothing is created for a path that holds no vault, not even a lock file.
-	if _, err := os.Lstat(path); err != nil {
+	if there, err := fs.exists(path); err != nil {
 		return nil, err
+	} else if !there {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
 	}
 	lock, err := acquireLock(path + lockSuffix)
 	if err != nil {
@@ -469,7 +480,7 @@ func unlockWith(fs *fsys, path string, want Expect, password []byte) (*Session, 
 			releaseLock(lock)
 		}
 	}()
-	raw, err := sealfile.ReadFile(vaultKind, path)
+	raw, err := fs.read(vaultKind, path)
 	if err != nil {
 		return nil, err
 	}
@@ -479,20 +490,21 @@ func unlockWith(fs *fsys, path string, want Expect, password []byte) (*Session, 
 	}
 	// The vault opened, so whatever an interrupted save or an interrupted
 	// password change left behind is of no use and may still open with an
-	// older password. Deal with it now.
+	// older password. Deal with it now. If a neighbouring file cannot be read,
+	// the unlock fails with ErrUnreadable and has changed nothing.
 	if err := fs.tidyAfterOpen(path, raw, opensUnder(master)); err != nil {
 		b.wipe()
 		sealfile.Wipe(master)
 		return nil, err
 	}
 	ok = true
-	return newSession(fs, path, h, master, b, lock), nil
+	return newSession(fs, path, h, master, b, lock, sha256.Sum256(raw)), nil
 }
 
 // Inspect reads what a vault file claims about itself, without a password and
 // without taking the lock. Nothing it returns has been verified.
 func Inspect(path string) (Info, error) {
-	raw, err := sealfile.ReadFile(vaultKind, path)
+	raw, err := defaultFS().read(vaultKind, path)
 	if err != nil {
 		return Info{}, err
 	}
@@ -502,7 +514,7 @@ func Inspect(path string) (Info, error) {
 	}
 	info := Info{Role: h.role, VaultID: bytes.Clone(h.vaultID), Generation: h.gen, ProfileSupported: profileAccepted(h.prof)}
 	info.HasBackup = present(path + bakSuffix)
-	info.HasReplaced = present(path + replacedSuffix)
+	info.HasReplaced = undoOnOffer(path, sha256.Sum256(raw))
 	info.Leftovers, _ = leftovers(path)
 	return info, nil
 }
@@ -511,10 +523,13 @@ func Inspect(path string) (Info, error) {
 type RestoreOptions struct {
 	// AcceptOtherPassword allows a restore that may bring an older password
 	// back: the backup is under another password setting than the file it
-	// replaces (refused as ErrBackupOtherPassword without this), or that file
-	// cannot be read as a vault, so its setting is not known (refused as
-	// ErrBackupPasswordUnknown). A restore never undoes a password change
-	// silently.
+	// replaces (refused as ErrBackupOtherPassword without this), or what it
+	// replaces was read and is not a vault file, so its setting is not known
+	// (refused as ErrBackupPasswordUnknown). A restore never undoes a password
+	// change silently.
+	//
+	// It does not allow a restore over a file that could not be read. That is
+	// ErrUnreadable with or without this option.
 	AcceptOtherPassword bool
 }
 
@@ -522,16 +537,22 @@ type RestoreOptions struct {
 // backup is ever used. want.VaultID is required, and the backup must open with
 // password.
 //
-// The backup itself is not changed, moved or removed at any step. An
-// interrupted restore therefore leaves it where it was, and the same call can
-// be made again.
+// A restore removes nothing. The backup is not changed, moved or removed at
+// any step, so an interrupted restore leaves it where it was and the same call
+// can be made again.
 //
 // The file being replaced is kept beside the vault as <vault>.replaced when
 // it is a vault file that may still open: one that opens with password, or
 // one under another password setting, which cannot be checked here. It stays
-// until the vault next changes, and UndoRestore puts it back. A file that is
-// not a vault, or that provably does not open, is not kept. Info.Replaced
-// says which it was.
+// until the vault next changes, and UndoRestore puts it back. A file that was
+// read and is not a vault file, or that provably does not open, is not kept.
+// Info.Replaced says which it was. If the file cannot be read at all, for
+// example for lack of permission, the restore stops with ErrUnreadable and has
+// changed nothing: that file may be the newest generation there is.
+//
+// With nothing to keep, a replaced file from an earlier restore is left as it
+// is. Info.HasReplaced says whether it can be put back over the vault as this
+// restore leaves it.
 //
 // After a restore, everything callers kept as state in the vault is a hint to
 // be checked against the line and the relay, never a fact.
@@ -547,8 +568,10 @@ func restoreWith(fs *fsys, path string, want Expect, password []byte, opt Restor
 		return Info{}, fmt.Errorf("%w: the expected vault ID is required", ErrInvalid)
 	}
 	// Nothing is created for a path without a backup, not even a lock file.
-	if _, err := os.Lstat(path + bakSuffix); err != nil {
+	if there, err := fs.exists(path + bakSuffix); err != nil {
 		return Info{}, err
+	} else if !there {
+		return Info{}, &os.PathError{Op: "open", Path: path + bakSuffix, Err: os.ErrNotExist}
 	}
 	lock, err := acquireLock(path + lockSuffix)
 	if err != nil {
@@ -556,7 +579,7 @@ func restoreWith(fs *fsys, path string, want Expect, password []byte, opt Restor
 	}
 	defer releaseLock(lock)
 
-	src, err := sealfile.ReadFile(vaultKind, path+bakSuffix)
+	src, err := fs.read(vaultKind, path+bakSuffix)
 	if err != nil {
 		return Info{}, err
 	}
@@ -569,14 +592,18 @@ func restoreWith(fs *fsys, path string, want Expect, password []byte, opt Restor
 
 	info := Info{Role: sh.role, VaultID: bytes.Clone(sh.vaultID), Generation: sh.gen, ProfileSupported: true, HasBackup: true, Restored: true}
 
-	// What is at the vault's name now, and is it worth keeping?
+	// What is at the vault's name now, and is it worth keeping? A file that
+	// cannot be read may be the newest generation there is, so the restore
+	// stops there and has changed nothing.
 	var keep []byte
-	cur, err := sealfile.ReadFile(vaultKind, path)
+	cur, curIs, err := fs.look(vaultKind, path)
 	switch {
-	case err != nil && os.IsNotExist(err):
-		info.Replaced = ReplacedNothing
 	case err != nil:
-		// Too large, not a regular file, or unreadable.
+		return Info{}, err
+	case curIs == foundNothing:
+		info.Replaced = ReplacedNothing
+	case curIs == foundOther:
+		// Over the size limit or not a regular file: not a vault file.
 		info.Replaced, info.PasswordSetUnknown = ReplacedDiscarded, true
 	case bytes.Equal(cur, src):
 		info.Replaced, info.ReplacedGen = ReplacedSame, sh.gen
@@ -615,18 +642,24 @@ func restoreWith(fs *fsys, path string, want Expect, password []byte, opt Restor
 	} else if err := fs.installRestore(path, src, keep); err != nil {
 		return Info{}, err
 	}
-	info.HasReplaced = present(path + replacedSuffix)
+	info.HasReplaced = undoOnOffer(path, sha256.Sum256(src))
 	return info, nil
 }
 
-// UndoRestore puts back the file the last RestoreBackup replaced. want.VaultID
-// is required, and that file must open with password, which is its own
-// password and not necessarily the backup's.
+// UndoRestore puts back the file a RestoreBackup replaced. want.VaultID is
+// required, and that file must open with password, which is its own password
+// and not necessarily the backup's.
 //
-// It works only while the vault is still exactly what the restore made it,
-// that is, while it equals its backup. After any save or password change
-// there is nothing to undo (ErrNoUndo). Afterwards the vault and the backup
-// are as they were before the restore.
+// It works only while the vault is still exactly the file that restore
+// installed. The replaced file carries a note of which file that was, so this
+// is checked against the vault itself. After any save or password change
+// there is nothing to undo (ErrNoUndo). The undo is also refused when the
+// backup is not a copy of the vault as it is now, because the undo replaces
+// that file and would then destroy its only copy. Afterwards the vault and the
+// backup are as they were before the restore.
+//
+// If one of the three files cannot be read, the undo stops with ErrUnreadable
+// and has changed nothing.
 //
 // ErrCleanupIncomplete means the vault was put back and the kept file could
 // not be removed; the next unlock removes it.
@@ -642,11 +675,11 @@ func undoWith(fs *fsys, path string, want Expect, password []byte) (Info, error)
 		return Info{}, fmt.Errorf("%w: the expected vault ID is required", ErrInvalid)
 	}
 	replaced := path + replacedSuffix
-	if _, err := os.Lstat(replaced); err != nil {
-		if os.IsNotExist(err) {
-			return Info{}, ErrNoUndo
-		}
+	// Nothing is created where nothing was replaced, not even a lock file.
+	if there, err := fs.exists(replaced); err != nil {
 		return Info{}, err
+	} else if !there {
+		return Info{}, ErrNoUndo
 	}
 	lock, err := acquireLock(path + lockSuffix)
 	if err != nil {
@@ -654,9 +687,23 @@ func undoWith(fs *fsys, path string, want Expect, password []byte) (Info, error)
 	}
 	defer releaseLock(lock)
 
-	src, err := sealfile.ReadFile(vaultKind, replaced)
+	// Look at all three files before deciding anything. One that cannot be read
+	// ends the undo with ErrUnreadable.
+	rep, repIs, err := fs.look(replacedKind, replaced)
 	if err != nil {
 		return Info{}, err
+	}
+	cur, curIs, err := fs.look(vaultKind, path)
+	if err != nil {
+		return Info{}, err
+	}
+	bak, bakIs, err := fs.look(vaultKind, path+bakSuffix)
+	if err != nil {
+		return Info{}, err
+	}
+	installed, src, ok := unpackReplaced(rep)
+	if repIs != foundFile || !ok {
+		return Info{}, fmt.Errorf("%w: what lies at the replaced file's name is not a replaced file", ErrNoUndo)
 	}
 	sh, master, b, err := openVault(src, want, password)
 	if err != nil {
@@ -666,19 +713,23 @@ func undoWith(fs *fsys, path string, want Expect, password []byte) (Info, error)
 	sealfile.Wipe(master)
 
 	info := Info{Role: sh.role, VaultID: bytes.Clone(sh.vaultID), Generation: sh.gen, ProfileSupported: true, Restored: true}
-	cur, curErr := sealfile.ReadFile(vaultKind, path)
-	bak, bakErr := sealfile.ReadFile(vaultKind, path+bakSuffix)
 	switch {
-	case curErr == nil && bytes.Equal(cur, src):
+	case curIs == foundFile && bytes.Equal(cur, src):
 		// The vault already is that file: an earlier undo was interrupted after
 		// it had been put back, or a restore before it replaced anything.
 		info.Replaced, info.ReplacedGen = ReplacedSame, sh.gen
 		if err := fs.syncDir(filepath.Dir(path)); err != nil {
 			return Info{}, fmt.Errorf("%w: %v", ErrUncertain, err)
 		}
-	case curErr != nil || bakErr != nil || !bytes.Equal(cur, bak):
-		// The vault is no longer what the restore made it.
+	case curIs != foundFile || sha256.Sum256(cur) != installed:
+		// The vault is no longer the file that restore installed.
 		return Info{}, ErrNoUndo
+	case bakIs != foundFile || !bytes.Equal(bak, cur):
+		// Putting the file back replaces the vault as it is now. After a
+		// restore that is the backup's own content, so nothing is lost. Here
+		// the backup is not a copy of it, and the undo would destroy the only
+		// one.
+		return Info{}, fmt.Errorf("%w: the backup is not a copy of the vault as it is now, which the undo would replace", ErrNoUndo)
 	default:
 		info.Replaced = ReplacedIsBackup
 		if ch, _, _, err := parseVault(cur); err == nil {
@@ -689,14 +740,13 @@ func undoWith(fs *fsys, path string, want Expect, password []byte) (Info, error)
 			return Info{}, err
 		}
 	}
-	info.HasBackup = present(path + bakSuffix)
+	info.HasBackup = bakIs != foundNothing
 	// The vault holds the file now, so the kept copy has done its work.
 	_, err = fs.removeIfPresent(replaced)
 	if err == nil {
 		err = fs.syncDir(filepath.Dir(path))
 	}
 	if err != nil {
-		info.HasReplaced = present(replaced)
 		return info, ErrCleanupIncomplete
 	}
 	return info, nil
