@@ -1,5 +1,7 @@
 # Yip relay administration manual
 
+To move an existing offline PBX Line and retain its signed history, follow the [Line publication and handover procedure](PBX-LOCAL.md#publish-this-offline-line-to-a-central-office).
+
 Use this manual to put a project line into service, admit colleagues, keep the relay running, and handle loss of a host or key. It describes the commands shipped with this release. A successful installation ends with two independently enrolled workstations exchanging an encrypted call and receiving a reply after reconnect. Opening a port is only the first of those checks.
 
 | If you are here to… | Start here |

@@ -269,7 +269,7 @@ func InitClientDir(opts InitDirOptions) (*Client, error) {
 		return nil, fmt.Errorf("ldrclient: invalid dir_kind %q", kind)
 	}
 
-	desc, cd, genesis, _, err := ldrcrypto.VerifyCreationDescriptor(opts.SignedDescriptor)
+	desc, cd, genesis, _, err := ldrcrypto.VerifyLineBootstrap(opts.SignedDescriptor)
 	if err != nil {
 		return nil, err
 	}
@@ -727,7 +727,7 @@ func configuredDescriptor(dir string) (persistedConfig, ldrcrypto.CreationDescri
 	if err != nil {
 		return cfg, ldrcrypto.CreationDescriptor{}, err
 	}
-	desc, cd, genesis, _, err := ldrcrypto.VerifyCreationDescriptor(cfg.SignedDescriptor)
+	desc, cd, genesis, _, err := ldrcrypto.VerifyLineBootstrap(cfg.SignedDescriptor)
 	if err != nil || !bytes.Equal(desc.LineID, cfg.LineID) || cd != cfg.DescriptorDigest || genesis != cfg.GenesisAnchor {
 		return cfg, ldrcrypto.CreationDescriptor{}, fmt.Errorf("ldrclient: pinned config descriptor verification failed: %v", err)
 	}
@@ -1029,6 +1029,12 @@ func (c *Client) Sync(ctx context.Context, sess *ldrrelay.SessionClient) (int, e
 		}
 	}
 
+	c.mu.Lock()
+	pending := c.awaitingHandoverLocked()
+	c.mu.Unlock()
+	if pending {
+		return applied, errors.New("relay history ends before the signed handover")
+	}
 	// Unwrap any epoch activations naming this credential whose key we don't yet hold.
 	if err := c.unwrapAvailableEpochs(ctx, sess); err != nil {
 		return applied, err
@@ -1428,6 +1434,13 @@ func (c *Client) ReconcileDurability() error {
 // Fails closed if Halted, Suspect, or stopped (G2 / Rule 8).
 func (c *Client) Anchor(ctx context.Context, sess *ldrrelay.SessionClient) (ldrrelay.AnchorReply, error) {
 	c.mu.Lock()
+	if c.awaitingHandoverLocked() {
+		c.mu.Unlock()
+		if _, err := c.Sync(ctx, sess); err != nil {
+			return ldrrelay.AnchorReply{}, err
+		}
+		c.mu.Lock()
+	}
 	if c.outboxUncertain {
 		c.mu.Unlock()
 		return ldrrelay.AnchorReply{}, ErrOutboxUncertain
@@ -1572,6 +1585,9 @@ func (c *Client) verifyAndApplyFrameLocked(fr ldrrelay.ControlFrameWire, persist
 		}
 	}
 
+	if err := ldrrelay.VerifyHandoverFrame(c.desc.Handover, fr.Seq, fr.Head, next); err != nil {
+		return err
+	}
 	// Single durable step: persist verified frame BEFORE updating in-memory checkpoint.
 	if persist {
 		if err := appendVerifiedFrameWAL(c.walPath(), fr); err != nil {
@@ -1984,6 +2000,9 @@ func (c *Client) ComposeAndPersist(p ComposeParams) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.awaitingHandoverLocked() {
+		return "", ErrFailClosed
+	}
 	if c.outboxUncertain {
 		return "", ErrOutboxUncertain
 	}
@@ -2130,6 +2149,9 @@ func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.awaitingHandoverLocked() {
+		return "", nil, ErrFailClosed
+	}
 	if c.outboxUncertain {
 		return "", nil, ErrOutboxUncertain
 	}
@@ -2349,6 +2371,13 @@ func storedSubmitReply(e *OutboxEntry) ldrrelay.SubmitReply {
 // slots owned by newer operations. Never re-signs or alters bytes!
 func (c *Client) Send(ctx context.Context, sess *ldrrelay.SessionClient, opID string) (ldrrelay.SubmitReply, error) {
 	c.mu.Lock()
+	if c.awaitingHandoverLocked() {
+		c.mu.Unlock()
+		if _, err := c.Sync(ctx, sess); err != nil {
+			return ldrrelay.SubmitReply{}, err
+		}
+		c.mu.Lock()
+	}
 	if c.outboxUncertain {
 		c.mu.Unlock()
 		return ldrrelay.SubmitReply{}, ErrOutboxUncertain
@@ -2480,6 +2509,13 @@ func (c *Client) ResolveAll(ctx context.Context, sess *ldrrelay.SessionClient, s
 	isReconciler := sessPrincipal.Kind == ldrcrypto.PrincipalRoot || sessPrincipal.Kind == ldrcrypto.PrincipalOperator
 
 	c.mu.Lock()
+	if c.awaitingHandoverLocked() {
+		c.mu.Unlock()
+		if _, err := c.Sync(ctx, sess); err != nil {
+			return err
+		}
+		c.mu.Lock()
+	}
 	if c.outboxUncertain {
 		c.mu.Unlock()
 		return ErrOutboxUncertain

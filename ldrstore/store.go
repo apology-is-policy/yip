@@ -47,6 +47,7 @@ type SidecarBlob struct {
 // ProvisionedLine is the immutable generation-1 bootstrap configuration
 // installed by local host administration before line_init commits.
 type ProvisionedLine struct {
+	handover         *ldrcrypto.OriginHandover
 	LineID           []byte
 	SignedDescriptor []byte
 	DescriptorDigest [32]byte

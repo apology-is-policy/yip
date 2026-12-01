@@ -24,6 +24,7 @@ import (
 
 const relayUsage = `yip relay -- operator-hosted Long Distance Relay (TLS 1.3 + CRC32C WAL).
 
+  yip co accept-handover --workspace <host-folder> --in <transfer-folder> --expect <trusted-bundle-sha256>
   yip relay init --dir <data_dir> [--hosts 127.0.0.1,localhost]
       Generate TLS 1.3 self-signed server certificate/key and print pin_spki_sha256.
 
@@ -51,6 +52,8 @@ func RelayCLI(args []string, out io.Writer) error {
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
+	case "accept-handover":
+		return acceptHandoverCLI(rest, out)
 	case "init":
 		return relayCLIInit(rest, out)
 	case "provision":

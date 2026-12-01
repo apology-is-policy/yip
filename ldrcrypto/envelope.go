@@ -602,6 +602,7 @@ func profileAllowsSigningAlg(p Profile, alg string) bool {
 
 // CreationDescriptor is the canonical `ldr.creation-descriptor.v1` body.
 type CreationDescriptor struct {
+	Handover    *OriginHandover // Set only when verifying a published offline Line.
 	Version     uint64
 	LineID      []byte
 	Generation  uint64
@@ -612,6 +613,9 @@ type CreationDescriptor struct {
 
 // MarshalBody encodes the canonical creation descriptor body C (normalizing RootKeys order).
 func (d CreationDescriptor) MarshalBody() ([]byte, error) {
+	if d.Handover != nil {
+		return nil, errors.New("cannot sign a published origin as a new genesis")
+	}
 	if d.Version != 1 {
 		return nil, fmt.Errorf("%w: descriptor version must be 1", ErrInvalidDescriptor)
 	}
@@ -801,6 +805,10 @@ func VerifyCreationDescriptor(raw []byte) (desc CreationDescriptor, cd [32]byte,
 	if !ok {
 		return desc, cd, genesis, signerKey, fmt.Errorf("%w: signed descriptor must be map", ErrInvalidDescriptor)
 	}
+	return verifyCreationMap(m)
+}
+
+func verifyCreationMap(m map[string]any) (desc CreationDescriptor, cd, genesis [32]byte, signerKey PublicKey, err error) {
 	if err := RequireExactKeys(m, []string{"body", "sig", "signer", "v"}); err != nil {
 		return desc, cd, genesis, signerKey, err
 	}

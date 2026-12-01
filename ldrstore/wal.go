@@ -2,6 +2,7 @@ package ldrstore
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -17,6 +18,7 @@ import (
 )
 
 const (
+	OriginFence   = "origin-handover.cbor"
 	walMagic      = "LDRW"
 	walVersion    = byte(1)
 	walHeaderSize = 12 // 4B magic + 1B ver + 1B kind + 2B flags + 4B len
@@ -633,6 +635,13 @@ func (s *FileStore) LoadLine(lineID []byte) (*LineSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The source records its irreversible handover decision before moving the
+	// store out of the live namespace. A crash between these operations must fence it.
+	if _, err := os.Lstat(filepath.Join(s.lineDir(hexID), OriginFence)); err == nil {
+		return nil, errors.New("Line frozen for origin handover; resume publication")
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	provRaw, err := os.ReadFile(s.provisionPath(hexID))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -671,6 +680,10 @@ func (s *FileStore) LoadLine(lineID []byte) (*LineSnapshot, error) {
 		return nil, err
 	}
 
+	if h := prov.handover; h != nil && (h.WALSize > uint64(len(data)) || sha256.Sum256(data[:h.WALSize]) != h.WALHash) {
+		wf.Close()
+		return nil, fmt.Errorf("%w: WAL differs from root-signed handover", ErrCorruptWAL)
+	}
 	snap := &LineSnapshot{
 		Provisioned: prov,
 		LogIndex:    make(map[StoredOpKey]CommittedReceipt),
@@ -945,7 +958,7 @@ func decodeProvisionedLine(raw []byte) (ProvisionedLine, error) {
 	if err != nil {
 		return ProvisionedLine{}, err
 	}
-	desc, cd, genesis, _, err := ldrcrypto.VerifyCreationDescriptor(descBytes)
+	desc, cd, genesis, _, err := ldrcrypto.VerifyLineBootstrap(descBytes)
 	if err != nil {
 		return ProvisionedLine{}, fmt.Errorf("%w: descriptor verification failed: %v", ErrCorruptWAL, err)
 	}
@@ -953,6 +966,7 @@ func decodeProvisionedLine(raw []byte) (ProvisionedLine, error) {
 		return ProvisionedLine{}, fmt.Errorf("%w: provision.cbor digest mismatch", ErrCorruptWAL)
 	}
 	return ProvisionedLine{
+		handover:         desc.Handover,
 		LineID:           bytes.Clone(lineID),
 		SignedDescriptor: bytes.Clone(descBytes),
 		DescriptorDigest: cd,

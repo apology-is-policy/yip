@@ -61,7 +61,7 @@ The proposed `WaitLine` request carries the caller’s verified sequence and an 
 
 ### Publish a local Line to a CO
 
-Keep the Line ID, genesis descriptor, committed history and existing readers’ access. The descriptor currently binds the origin. A new root-signed `origin_update` and authenticated bootstrap bundle are protocol proposals. A signature on a new URL alone cannot transfer exclusive sequencing authority. [Descriptor and origin validation](../ldrcrypto/envelope.go) · [Durable store contract](../ldrstore/store.go)
+Keep the Line ID, genesis descriptor, committed history and existing readers’ access. The original descriptor binds the local origin. A signed handover wraps that descriptor and binds a one-time transfer ID, Line, generation, frozen sequence and head, exact WAL length and digest, destination carrier and TLS pins. Signed intents still refer to their original genesis. [Descriptor and origin validation](../ldrcrypto/envelope.go) · [Durable store contract](../ldrstore/store.go)
 
 1. Preflight the destination’s identity and transport pins. Confirm custody and a restorable snapshot. Identify active writes, pending outbox operations, and outstanding admissions before cutover.
 2. Quiesce the source and durably fence its writer across restart. Decide or explicitly expire in-flight admissions. Record a cutover journal bound to a unique transfer ID, current generation, head sequence/hash and old/new origin authority.
@@ -69,7 +69,7 @@ Keep the Line ID, genesis descriptor, committed history and existing readers’ 
 4. Publish the root-authorized successor origin and its pins using a reviewed cutover protocol. The destination requires proof of the handover before enabling writes. The source remains fenced after that point. Crash recovery resumes the same handover. A rollback after destination activation needs another authoritative transfer.
 5. Reconnect the original PBX as a client, verify continuity from its saved head, and issue fresh invitations for the current origin. Existing readers can still read content for which they hold keys. A newly enrolled colleague replays control history from genesis and receives content under their authorized epochs. O3a preserves the no-prior-content rule for new accounts. [Reader-history decision](LDR-STATE-MACHINE.md)
 
-Before enabling this workflow, define how an offline or fresh client authenticates the *latest* origin, rejects rollback and handles recovery generations. Specify what fences a restored copy of the old server. Qualify crashes on both sides of activation. Until those contracts exist and pass, the supported way to bring colleagues together is pairing to a separately established CO Line.
+The operator distributes the latest handover file and its verified fingerprint over a trusted channel. A workstation that missed the move installs that bundle before reconnecting. Peers cannot independently establish freshness on a machine restored to an earlier snapshot. Keep pre-move backup sequencers offline. This transition covers a single publication in generation one. The CO and workstation both check the signing root at the frozen checkpoint. [Publication, interruption and restore procedures](PBX-LOCAL.md#publish-this-offline-line-to-a-central-office)
 
 ### Join a colleague’s existing CO Line
 

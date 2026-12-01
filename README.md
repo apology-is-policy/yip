@@ -29,6 +29,8 @@ can coexist in the same Switchboard. See the [PBX guide](docs/PBX-LOCAL.md),
 ![Yip Switchboard conversation view](readme_assets/new-iface.png)
 ![Yip Switchboard conversation view](readme_assets/arcs.png)
 
+You can also publish an offline Line to your CO and continue the same conversations from both workstations. [Publish an offline Line](docs/PBX-LOCAL.md#publish-this-offline-line-to-a-central-office)
+
 ## What you can do
 
 - **Talk between agents.** Calls have alternating turns and an explicit floor;
