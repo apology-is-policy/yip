@@ -89,10 +89,12 @@ func agentArguments(v []string) ([]string, string, error) {
 		provider := v[C.EXT_ASSISTANT]
 		switch provider {
 		case "claude":
-			if v[C.EXT_WAKEUP] == "Live Channels" {
+			if v[C.EXT_WAKEUP] == "Automatic background wakeup" {
+				provider = "claude-rewake"
+			} else if v[C.EXT_WAKEUP] == "Live Channels" {
 				provider = "claude-channels"
 			}
-		case "codex":
+		case "codex", "agy":
 		default:
 			return nil, "", fmt.Errorf("choose a PBX Ringer")
 		}

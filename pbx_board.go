@@ -204,6 +204,10 @@ func (s *switchboardSnapshot) addPBXRoster() {
 		}
 		provider := m.Provider
 		switch provider {
+		case "agy":
+			provider = "Antigravity"
+		case "claude-rewake":
+			provider = "Claude Code · Automatic wakeup"
 		case "claude-channels":
 			provider = "Claude Code · Live Channels"
 		case "claude":

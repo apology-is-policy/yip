@@ -666,9 +666,7 @@ void extension_form(DialogFooter &footer) {
         auto lines = known_lines;
         lines.insert(lines.end(), pbx_lines.begin(), pbx_lines.end());
         extension_control(f[EXT_LINE], "Line", lines);
-        if (pbx_label(f[EXT_LINE].value.data()))
-            extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex"});
-        else extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
+        extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
         if (focus_extension_name) {
             ImGui::SetKeyboardFocusHere();
             focus_extension_name = false;
@@ -703,10 +701,12 @@ void extension_form(DialogFooter &footer) {
             ImGui::TextWrapped("Use the checkout where you opened Switchboard. Different assistants can share it.");
         }
         if (pbx) {
-            extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout", "Use launcher only"});
+            if (assistant == "agy")
+                extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout"});
+            else extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout", "Use launcher only"});
             ImGui::TextWrapped(std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only" ? "Launch from Switchboard to allow Yip tools for that session." : "Start the assistant here. Setup registers Yip, allows its MCP tools and adds instructions to AGENTS.md.");
             if (assistant == "claude")
-                extension_control(f[EXT_WAKEUP], "Wakeup", {"During active turns", "Live Channels"});
+                extension_control(f[EXT_WAKEUP], "Wakeup", {"Automatic background wakeup", "During active turns", "Live Channels"});
         } else if (assistant == "claude") {
             ImGui::TextWrapped("Claude defaults to automatic background wakeup and checkout-local settings.");
             if (ImGui::CollapsingHeader("Advanced Claude settings")) {

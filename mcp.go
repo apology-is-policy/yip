@@ -288,6 +288,7 @@ type server struct {
 	codexSend            deliverySender // nil = codex queue; injectable for tests
 	codexRecoveryRelease func()         // dispatch-loop-owned fallback watch
 	// Antigravity (serve --agy); see agy.go / agy_live.go.
+	pbxHook  bool
 	agyMode  bool
 	agyConv  string // per tools/call: root conversation UUID from _meta
 	subagent bool
@@ -315,7 +316,7 @@ func serveMCP(me, mode string, input io.Reader, output io.Writer, pbx *pbxSessio
 		return err
 	}
 	channels := mode == serveChannels
-	s := &server{me: me, pbx: pbx, enc: json.NewEncoder(output), channelMode: channels, codexMode: mode == serveCodex, agyMode: mode == serveAgy, started: time.Now()}
+	s := &server{me: me, pbx: pbx, enc: json.NewEncoder(output), channelMode: channels, codexMode: mode == serveCodex, agyMode: mode == serveAgy, pbxHook: mode == pbxRewake, started: time.Now()}
 	if pbx == nil {
 		if mode == serveClaude || mode == serveAgy {
 			s.startClaude(me)
