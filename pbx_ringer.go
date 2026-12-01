@@ -243,6 +243,13 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 	if _, err = session.rpc(ctx, pbxRequest{Op: "check"}); err != nil {
 		return err
 	}
+	boundPath, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("YIP_PBX_SESSION", boundPath); err != nil {
+		return err
+	}
 	if dir != "" {
 		if err = os.Chdir(dir); err != nil {
 			return err

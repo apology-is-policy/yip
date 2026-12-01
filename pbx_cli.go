@@ -60,7 +60,15 @@ func workstationCommands(args []string) []string {
 	if len(args) == 0 {
 		return nil
 	}
-	switch args[0] {
+	op := args[0]
+	switch op {
+	case "ring", "call", "say", "bye", "read", "result", "roadmap", "broadcast":
+		return boundWorkstationCommand(args)
+	}
+	if pbxCallTool(op) || isPBXCollaborationOp(op) || bayExtensionOp(op) {
+		return boundWorkstationCommand(args)
+	}
+	switch op {
 	case "pbx":
 		return args[1:]
 	case "line":
@@ -79,6 +87,25 @@ func workstationCommands(args []string) []string {
 		}
 	}
 	return nil
+}
+
+// A bare project command keeps its existing meaning. A session is an explicit
+// selection of the workstation PBX, including in a provider's child shell.
+func boundWorkstationCommand(args []string) []string {
+	rest, _ := takeFlag(args[1:], "--session", "")
+	if len(rest) != len(args)-1 || hasFlag(rest, "--session") {
+		return args
+	}
+	if os.Getenv("YIP_PBX_SESSION") == "" {
+		return nil
+	}
+	for _, selector := range []string{"--line", "--as"} {
+		remaining, _ := takeFlag(rest, selector, "")
+		if len(remaining) != len(rest) {
+			return nil
+		}
+	}
+	return args
 }
 
 type pbxSession struct {

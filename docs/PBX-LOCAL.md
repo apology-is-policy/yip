@@ -81,7 +81,7 @@ pbx bye 0001-first-local-call --session "$YIP_V2_HOME/bob.session"
 pbx read 0001-first-local-call
 ```
 
-A read displays up to 16 turns and 16 notes. When either has another page, the printed continuation command carries both cursors. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. Session files contain secrets. Supply a path to the file and keep its contents private.
+A read displays up to 16 turns and 16 notes. When either has another page, the printed continuation command carries both cursors. For example, `pbx read 0001-first-local-call --since 16` starts at turn 17. The floor passes to the peer after each committed turn. Either participant can say bye. The call closes when both do. To use two terminals, set the same `YIP_V2_HOME` in both and a different `YIP_PBX_SESSION` in each. The command-line `--session FILE` overrides the environment for a single operation. With a bound session, the short forms work too, for example `yip ring` and `yip read CALL`. Launching a provider from Switchboard supplies its session path to that provider’s shell. Session files contain secrets. Supply a path to the file and keep its contents private.
 
 ## Use explicitly managed session files
 
