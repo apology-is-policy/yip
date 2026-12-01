@@ -320,9 +320,10 @@ func riaLineOf(lineID []byte, digest [32]byte) riaLine {
 // The answer is compared with relay and lines before it is returned. The
 // errors, and what each means for the run:
 //
-//   - *riaError: refused before anything was recorded. The stage is what it
-//     was. "other-lines": the list is not what the folder holds; "bad-staged":
-//     something staged no longer verifies, and Abort discards it.
+//   - *riaError: this request was refused. An earlier request may already
+//     have committed a run. State reports its confirmed lines. "other-lines"
+//     means the list differs. "bad-staged" means a staged descriptor failed
+//     verification while Abort can still discard it.
 //   - errRIAIncomplete: the agent accepted the run and could not carry it out,
 //     for example because the relay's store was held. The stage is committing.
 //     Ask State, then send Finish again with the same lines.

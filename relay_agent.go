@@ -549,6 +549,13 @@ func riaInstallConfirmed(ws string, m riaManifest) (installed []riaLine, failed 
 	if err != nil {
 		return nil, nil, err
 	}
+	// A prior attempt may have linked the confirmation file and then failed
+	// to sync its directory. A retry in that process, or a new process on
+	// the same boot, can still read the link. Make it durable before the
+	// relay store acquires any part of the confirmed run.
+	if err := riaSyncDir(riaAgentDir(ws)); err != nil {
+		return nil, nil, fmt.Errorf("cannot sync the confirmed run before installing lines: %w", err)
+	}
 	st, err := ldrstore.OpenFileStore(riaRelayDir(ws))
 	if err != nil {
 		return nil, nil, fmt.Errorf("the relay's store cannot be opened (is a relay running in this folder?): %w", err)
