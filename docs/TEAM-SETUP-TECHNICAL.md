@@ -1,6 +1,6 @@
 # Team setup · technical note for the agent, the vault and the cards
 
-**Status: section 2 (the vault) and the shared conventions of section 1 are implemented, in `ldrvault` and `internal/sealfile`. Codex has reviewed the vault twice. The first review found five defects and the second found two more; all seven are repaired and section 7 lists them. The second repair is with Codex to check. Sections 3 (cards) and 4 (the agent) are designed here and not implemented yet.** The design is the third draft, agreed with Codex after two rounds of review (Yip call 0012, turns 23 and 25). Where building the vault changed it, the text below says what was built, and section 7 lists the changes. It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
+**Status: section 2 (the vault) and the shared conventions of section 1 are implemented, in `ldrvault` and `internal/sealfile`. Codex has reviewed the vault twice. The first review found five defects and the second found two more; all seven are repaired and section 7 lists them. The second repair is with Codex to check. Section 3 (cards) is implemented in `ldrcard`; Codex has not reviewed it yet. Section 4 (the agent) is designed here and not implemented yet.** The design is the third draft, agreed with Codex after two rounds of review (Yip call 0012, turns 23 and 25). Where building the vault changed it, the text below says what was built, and section 7 lists the changes. It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
 
 Reviewer's shortcut: section 6 lists what each part does **not** protect against, and section 7 lists what was settled in review and what is still open.
 
@@ -387,7 +387,7 @@ func OpenRecoveryKey(file []byte, phrase string) (RecoverySigner, error) // in m
 
 ### 3.1 Red card
 
-Magic `YIPCARD\0`, version 1. Header `{color: "red", card_id (16 random bytes), expires_ms, nonce}`.
+Magic `YIPCARD\0`, version 1. Header `{card_id, color: "red", expires_ms, nonce}`. The card ID is 16 random bytes from `NewCardID`. The issuer chooses it before sealing, because the operator's record of the card (3.4) is written under that ID before the slot is opened and before a card exists.
 
 `k = HKDF(the 15 string bytes, salt = card_id, info = "yip.card.v1.red")`. The string has 120 bits of entropy, so a search of the file is out of reach and no password hardening is used here.
 
@@ -398,9 +398,10 @@ Sealed body:
 | `schema` | `"yip.card.red.v1"` |
 | `card_id` | Same as the header |
 | `ticket` | The existing `yip-pair://` ticket: line ID, relay origin with its pin, expiry, 256-bit slot secret |
-| `namespace` | Workstation name, for display |
-| `grant` | Actor limit and reader flag, for display |
+| `grant` | The whole join grant as the invitation offers it: workstation name, actor limit, capabilities, reader flag. For display. |
 | `issued_ms`, `expires_ms` | `expires_ms` equals the header's and the ticket's |
+
+The first draft had the workstation name as a key of its own beside a shortened grant. The card now carries `ldrcrypto.JoinGrant` whole, so there is one thing to compare with the invitation and nothing to keep in step.
 
 **The header before opening.** `PeekHeader` returns claims. A board may say "this card says it expired on Thursday" and must still let the person try, because nothing has verified that line yet.
 
@@ -413,13 +414,18 @@ Sealed body:
 
 A lost reply is retried with the saved bytes and the saved deadline. Nothing asks for a new deadline once a ticket is saved, so a retry days later cannot revive an expired card. This package takes the deadline it is given and refuses a card whose three copies of it (header, body, ticket) differ, at sealing and at opening.
 
+**The package reads no clock.** It never says a card has expired. The relay's slot enforces the deadline, and a board that wants to say "expired" compares the opened card's deadline with its own clock and words it as its own reading.
+
 A red card is therefore the existing pairing ticket inside a second lock. After opening, the joining desk runs the existing pairing exchange unchanged. The display fields are checked against the operator's encrypted invitation fetched from the slot; a difference refuses the card.
 
 ```go
-func SealRed(c RedCard) (file []byte, unlock string, err error) // makes the card ID and the string itself
-func PeekHeader(file []byte) (Header, error)                    // claims only
+func NewCardID() (CardID, error)
+func SealRed(c RedCard) (file []byte, unlock string, err error) // c.CardID from NewCardID; makes the string itself
+func PeekHeader(file []byte) (Header, error)                    // claims only, either colour
 func OpenRed(file []byte, unlock string) (RedCard, error)
 ```
+
+What `OpenRed` reports, in the order it finds out: `sealfile.ErrStringMistyped` for a string whose check symbol is wrong, before the file is looked at; `sealfile.ErrTooLarge` and `ErrNotACard` for bytes that are not a card; `ErrWrongColor` for a blue card; `ErrNotOpened` for a wrong string and for a card with any byte changed, which cannot be told apart; `ErrNotACard` and `ErrInconsistent` for a card that opened and whose contents break the rules above. The last two can only come from whoever held the string.
 
 ### 3.2 Blue card
 
@@ -443,19 +449,32 @@ HPKE base mode says nothing about who sealed, which is why the body carries the 
 **Opening, on the joining machine, in this order.** Each step is a refusal on failure.
 
 1. Framing and limits. The header is read as claims.
-2. `source_cred_id` names a credential in this desk's vault. The seal is opened through `Credential.OpenSealedToMe`, so the X25519 key never leaves the vault.
-3. The inner card ID and deadline equal the header's; the ticket is for `target_line_id` and carries the same deadline.
+2. `source_line_id` and `source_cred_id` name a credential in this desk's vault. The seal is opened through `Credential.OpenSealedToMe`, so the X25519 key never leaves the vault.
+3. The inner card ID and deadline equal the header's; the ticket is for `target_line_id` and carries the same deadline; header and body are exactly the bytes this package would write for those values.
 4. The source line is synced now and verified. `issuer_key` is one of its operators now, and this desk's credential is present and not revoked there. A source line that cannot be synced gives "this card cannot be checked yet", never a pass.
 5. `sig` verifies under `issuer_key`.
 6. The target's invitation is fetched from the slot. Its descriptor digest, its operator's key and its grant equal the card's.
 
 Only then does the board show what the card asks for, and the person confirms.
 
+Steps 1 to 3 are `OpenBlue`. Step 5 and the operator half of step 4 are `VerifyIssuer`. The sync itself, this desk's own standing on the source line, and step 6 are the caller's, because they need the line and the relay, which this package does not import.
+
 ```go
-func SealBlue(c BlueCard, recipientEnc ldrcrypto.PublicKey, issuer ldrcrypto.Signer) ([]byte, error)
-func OpenBlue(file []byte, open func(info, aad, sealed []byte) ([]byte, error)) (BlueCard, error) // steps 1 to 3; returns issuer_key and sig unverified
-func (c BlueCard) VerifyIssuer(isSourceOperatorNow func(ldrcrypto.PublicKey) bool) error            // steps 4 and 5; the caller has just synced
+type Recipient struct{ SigningKey, EncryptionKey ldrcrypto.PublicKey } // the two public keys of a credential
+type OpenFunc func(info, aad, sealed []byte) ([]byte, error)           // Credential.OpenSealedToMe is one
+
+func SealBlue(c BlueCard, to Recipient, issuer ldrcrypto.Signer) ([]byte, error)
+func OpenBlue(file []byte, find func(sourceLine []byte, sourceCred [32]byte) (OpenFunc, error)) (BlueCard, error)
+func (c BlueCard) VerifyIssuer(isOperatorNow func(sourceLine []byte, key ldrcrypto.PublicKey) bool) error
+func (c BlueCard) Issued() IssuedBlue // what names this card in its evidence (3.3)
 ```
+
+Where the built package differs from the third draft, and why:
+
+- **`SealBlue` takes both public keys of the recipient's credential,** and refuses unless they give the credential ID the card names (`ldrcrypto.DeriveCredID`). With the encryption key alone, a card could name one credential and be sealed to another.
+- **`SealBlue` verifies the signature it was given** under the signer's own public key before sealing. A signer that returns something else fails on the operator's desk, where it can be dealt with, and not later on the joining one. `issuer` is a vault grant for `yip.card.blue.issue`, good for one signature.
+- **`OpenBlue` takes a lookup, not an opener.** Which credential opens the card is said by the header, so the package reads the header and asks the caller for that credential's opener. An error from the lookup, such as a locked vault or no such credential, comes back unchanged, so the board can tell "this card is for another machine" from "unlock first". A card that does not open under the credential is `ErrNotOpened`.
+- **`VerifyIssuer` checks the card as it is at that moment.** The signature is a private field of `BlueCard`, and it is verified over the card's fields encoded again. So a `BlueCard` built by hand never passes, and neither does one with a field changed after opening. This is sound because `OpenBlue` has refused any card whose header or body is not byte for byte this package's encoding of its values (step 3). The callback is given the source line as well as the key, so one callback cannot answer for the wrong line.
 
 ### 3.3 Blue evidence
 
@@ -475,13 +494,22 @@ D         = the request digest returned by ldrcrypto.VerifyJoinRequest
 **Size.** The container is the plaintext of a pairing envelope, and `PairMaterial.Seal` refuses a plaintext over `MaxPairEnvelopeBytes − 256` = 16 128 bytes (`ldrclient/pair.go:351`). `EncodeRequest` refuses at the same number, so an oversize request fails when it is built on the joining desk and not at the relay.
 
 ```go
+type IssuedBlue struct { CardID CardID; SourceLineID []byte; SourceCredID [32]byte; TargetLineID []byte }
+type Evidence   struct { CardID CardID; SourceLineID []byte; SourceCredID [32]byte; Sig []byte }
+
+func SignEvidence(src ldrcrypto.Signer, card IssuedBlue, requestDigest [32]byte) (Evidence, error)
+func VerifyEvidence(ev Evidence, expect IssuedBlue, requestDigest [32]byte, source Recipient) error
 func EncodeRequest(signedRequest []byte, ev Evidence) ([]byte, error)
-func DecodeRequest(raw []byte) (kind string, signedRequest []byte, ev *Evidence, err error) // kind "" for today's plain request
-func SignEvidence(src ldrcrypto.Signer, cardID, sourceLine []byte, sourceCred [32]byte, targetLine []byte, requestDigest [32]byte) (Evidence, error)
-func VerifyEvidence(ev Evidence, expect IssuedBlue, requestDigest [32]byte, sourceSigningKey ldrcrypto.PublicKey) error
+func DecodeRequest(raw []byte) (kind string, signedRequest []byte, ev *Evidence, err error) // KindPlain or KindBlue
+func AcceptKind(recorded, arrived string) error                                             // the table below
 ```
 
-A plain request is decoded as today; the first byte of the container cannot begin a valid plain request, which is a CBOR map.
+- **`IssuedBlue` is what names a card in its evidence.** The joining desk takes it from the opened card (`BlueCard.Issued`). The operator's desk takes it from its own record (3.4), never from what arrived.
+- **`VerifyEvidence` verifies a signature over the operator's record and the digest.** The fields that arrived in `ev` are compared with the record and are not what is signed over, so evidence cannot steer the check to another card. `source` is the source credential as the source line records it now; its two keys must give the credential ID in the record, and the signature must verify under its signing key.
+- **`SignEvidence` checks its own signature** before returning, as `SealBlue` does. `src` is the signer of the credential the card was sealed to. A vault credential signs `yip.card.blue.evidence`; an operator key cannot be approved for it.
+- **`DecodeRequest` verifies nothing.** It returns a plain request unparsed and a container's two parts unverified.
+
+A plain request is today's request file, which is a CBOR map. `DecodeRequest` reads as plain only what begins with a byte that can begin a CBOR map; the container's first byte, `Y`, begins a byte string. A container must be byte for byte what `EncodeRequest` writes for its contents, so there is one encoding of each request.
 
 **Which kind is accepted on which slot.** The operator's own record of the card (3.4) is the only source of a slot's kind.
 
@@ -494,7 +522,7 @@ A plain request is decoded as today; the first byte of the container cannot begi
 | No record (never issued here, or lost when a vault went back) | Anything | Refuse. Never treated as red or as an old-style invitation. |
 | Any | A container with an unknown schema or kind | Refuse |
 
-Invitations made by today's wizard keep their own folder and their own flow; they have no vault record and do not pass through this table.
+`AcceptKind` is this table. Its last row is refused earlier, by `DecodeRequest`. Invitations made by today's wizard keep their own folder and their own flow; they have no vault record and do not pass through this table.
 
 **Checks before a first admission**, in order, each a refusal:
 
@@ -702,6 +730,18 @@ Both came from the same habit in the code, so the repair is a rule and not two p
 
 The tests were blind to this kind of defect because they interrupted writes, renames, syncs and removals, and never a read. Reads are now among the operations they break (section 8).
 
+Changed while building the cards, each for Codex to check in cross-review:
+
+1. **The red card carries the whole join grant.** There is no separate key for the workstation name (3.1).
+2. **The issuer chooses the card ID** with `NewCardID` and passes it in, for both colours, so the operator's record can be written under it before a card exists (3.1, 3.4).
+3. **`SealBlue` takes both public keys of the recipient's credential** and refuses unless they give the credential ID the card names. It also verifies the issuer's signature before sealing (3.2).
+4. **`OpenBlue` takes a lookup** from the header's line and credential to an opener, and passes the lookup's own errors on (3.2).
+5. **`VerifyIssuer` verifies over the card's fields as they are,** and its callback is given the source line as well as the key (3.2).
+6. **`SignEvidence` takes an `IssuedBlue`; `VerifyEvidence` takes both keys of the source credential** and verifies over the operator's record (3.3).
+7. **`AcceptKind` is the kind table as a function** (3.3).
+8. **`DecodeRequest` reads as plain only what can begin a CBOR map,** and reads a container only in the one encoding `EncodeRequest` writes (3.3).
+9. **Imports.** `ldrcard` imports `ldrclient` for the ticket parser and `ldrrelay` for the envelope limit, so neither of those can import `ldrcard`. It does not import `ldrvault`; a vault's handles fit its `ldrcrypto.Signer` and `OpenFunc` parameters. Its tests import `ldrvault`.
+
 Still open:
 
 - **Licence notices in the release archive.** Codex found that `scripts/release.py` lists the files of a release archive explicitly and does not include the BSD-3-Clause notices of `golang.org/x/crypto` and `golang.org/x/sys`. They have to be in it by the first binary release that links the vault. Codex has taken this on (call 0012, turn 31).
@@ -740,8 +780,22 @@ Four of the repair's changes have no test that could notice their removal, and s
 
 **Not yet covered.** Power loss is simulated by failing one file operation at a time or stopping at it, not by cutting power to a disk; what a file system does with renames it has not yet written down is not simulated. I have run every test on macOS only. The packages build and vet for Linux on amd64 and arm64, and I have executed nothing there, including the non-blocking open; Codex reports that a CI run of the first repair (`2d922e2`) passed its race-test step on both Ubuntu architectures, which does not cover the second repair. The tests with real permissions depend on a mode of 000 stopping the file's owner and skip themselves as root. A failing disk is represented by a permission error and by an injected error, never by a real I/O error. The Argon2id profile has been timed on one machine. Nothing here runs on Windows or on a file system without `flock`.
 
-**Planned, for the parts not built yet:**
+**Written, for the cards** (`ldrcard/*_test.go`; run with `go test -race ./ldrcard`):
 
-- **Cards.** Wrong string; right string on another card; altered header; the three deadlines differing; blue for another machine; blue with `enc` altered or of the wrong length; blue signed by a key that is not a source operator; every row of the kind table in 3.3; evidence replayed on another request, another card, another source, another target; a container at 16 128 bytes and one byte over.
+- **Red card.** Round trip. The string of another card, a wrong string, and a mistyped one, which is reported before the file is looked at. Every byte of the file changed in turn. Eleven contents `SealRed` refuses, each for its own reason, among them a ticket with another deadline than the card's. Twelve cards built by hand that open and are refused all the same: header, body and ticket disagreeing on the card ID or the deadline, an unknown schema, a key too many or missing in the body and in the grant.
+- **Blue card.** Round trip. A desk without the credential, another machine's key, a lookup that returns nothing, and an opener's own error passed on unchanged. Every byte of the file changed in turn, the `enc` value included, and a card cut off after `enc`. An issuer that is not an operator of the source line, an operator of another line, no view of the source line, a card built by hand. Five signatures that do not verify: by someone other than the named operator, for another purpose, over the body alone, and with another card ID or source line in the header. Eighteen cards built by hand that open and are refused, among them a ticket for another line than the card names and an encryption key in the place of a signing key. Fifteen fields changed after opening, each failing `VerifyIssuer`. Eighteen inputs `SealBlue` refuses, among them the signing key of one machine with the encryption key of another. A signer that signs with another key than it names, and one that refuses. The caller's slices changed during a call, without effect.
+- **Either colour.** A card of one colour does not open as the other. `PeekHeader` on eight malformed headers, among them one of each colour with a key too many, and on a file that is only a header.
+- **Evidence.** Accepted for its own request and card. Refused for another request, another card, another source line, another target line, another source machine, keys that are not the credential's, and with either key alone exchanged. Each field of the evidence altered. Evidence signed by another machine, and a signature made for another purpose. Incomplete inputs to signing and to verifying.
+- **Request container.** Round trip, and a plain request returned as it is. A container of exactly 16 128 bytes accepted and one byte more refused, when building and when reading; the same two sizes given to the existing `PairMaterial.Seal`, so the two limits cannot drift apart unnoticed. Twenty-six inputs `DecodeRequest` refuses, among them a newer schema, an unknown kind, the kind of a plain request, a key too many, a byte after the container. Every bit of the container's first byte and every byte of it changed in turn: never read as a plain request and never as the container it was.
+- **The kind table,** every row of 3.3.
+- **With real vaults.** The operator's key in an admin vault and the machine's credential in a workstation vault. A grant for one signature issues one card and no second; a grant for another purpose issues none; a member's key issues none; an operator key cannot be approved for evidence. The desk opens the card through `OpenSealedToMe`; another desk's vault answers with its own "not found"; a locked vault is reported as locked and not as a bad card.
+- **With a real join request.** A join request for the target line signed by a fresh vault credential, saved as `ldrclient.SaveJoinRequest` writes it: read as a plain request, taken by a red slot and refused by a blue one. The same bytes with evidence, through the slot's real pairing envelope and back, loaded with `ldrclient.LoadJoinRequest` on the other side: both desks compute the same digest and the evidence verifies. The same evidence beside another request of the same desk is refused, and so is evidence signed by the new credential in place of the source one.
+
+**Break checks on the cards.** The same method: 80 changes, 76 of which made a test fail. Three were not noticed at first, and each got a test: accepting a deadline out of range in `SealRed` (the test took either of two errors and now names the one it expects), reading a grant with a key too many, and reading a header with a key too many. The four that no test notices are checks doubled by another check, so removing one changes no result: the length limit on a ticket (the ticket parser has the same limit); the schema name in a blue card's body and in a request container (the comparison with this package's own encoding refuses those as well, with the same error); and the length limit on an evidence signature (a signature of any other length does not verify). They stay, because each refuses earlier and in plainer words than the check behind it. Codex has not reviewed the cards yet, and the vault's history above says what such numbers are worth before a review.
+
+**Not covered for the cards.** The package is not yet called by a board, so nothing here shows that a board calls it in the right order; that is for the integration tests with Codex's side. The checks that need a line or a relay (this desk's own standing on the source line, the comparison with the invitation in the slot, the relay's deadline) are the caller's and are not in this package. Like the vault, the tests have run on macOS only.
+
+**Planned, for the part not built yet:**
+
 - **Agent.** Wrong client key; wrong pin on the board; a client offering no protocol name, and another name; a reconnection performs a full handshake; owner mismatch on restart; a first start killed before the identity file is linked; every route not in the table; every operation in every stage it is not allowed in; oversize bodies; slow head and slow body; a fifth connection; a second agent on the same workspace; idle exit; `finish` with a real relay in a temporary folder on loopback, with its answer delivered and with it dropped; `finish` with one line failing to install, then sent again; the agent killed in `committing`, then `yip relay start` run once and twice; maintenance bringing the relay back on abort.
-- Then break checks of my own on each part, as for the vault, and Codex's probes.
+- Then break checks of my own, as for the vault and the cards, and Codex's probes.

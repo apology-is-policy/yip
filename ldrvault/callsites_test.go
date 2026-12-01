@@ -51,15 +51,17 @@ var signingSites = map[string]signingSite{
 	"ldrrelay/pair.go|SignDomain|PurposePairTurn": {purpose: "yip.ldr.pair.turn", keys: byNoVaultKey},
 
 	"internal/modem/session.go|SignDomain|purpose": {purpose: "yip.modem.peer-channel", keys: byMember},
+
+	// A blue card is issued by an operator of the source line, and the machine
+	// it was sealed to signs the evidence with its credential there.
+	"ldrcard/blue.go|SignDomain|PurposeBlueIssue":       {purpose: "yip.card.blue.issue", keys: byOperator},
+	"ldrcard/request.go|SignDomain|PurposeBlueEvidence": {purpose: "yip.card.blue.evidence", keys: byMember},
 }
 
 // Purposes the vault's lists carry for code that is not written yet. When the
 // code arrives its call sites go into the table above and the entry leaves
-// this one; the test fails until both are done.
-var plannedPurposes = map[string]int{
-	purposeBlueIssue:    byOperator,
-	purposeBlueEvidence: byMember,
-}
+// this one; the test fails until both are done. There are none at present.
+var plannedPurposes = map[string]int{}
 
 // The only non-test calls of a SignRaw method. Every vault handle assumes that
 // what it is asked to sign is a pre-commitment built by SignDomain. A new
