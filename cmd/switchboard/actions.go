@@ -248,10 +248,14 @@ func (a boardAction) arguments(values []string) (args []string, body string, err
 		return nil, "", fmt.Errorf("invalid field count")
 	}
 	if a.command == "@trunk" {
-		if !extensionName.MatchString(values[0]) {
+		name, pbx := strings.CutPrefix(values[0], pbxLabel)
+		if !extensionName.MatchString(name) {
 			return nil, "", fmt.Errorf("select a local Line first")
 		}
-		return []string{"trunk", "--line", values[0]}, "", nil
+		if pbx {
+			return []string{"pbx", "trunk", "status", name}, "", nil
+		}
+		return []string{"--line", name, "trunk", "status"}, "", nil
 	}
 	if a.command == "@workspace" {
 		return settingsArguments(values)

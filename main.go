@@ -902,7 +902,10 @@ func main() {
 			check(Switchboard(parseSwitchboardArgs(args)))
 		default:
 			if line == "" && os.Getenv("YIP_LINE") == "" && os.Getenv("YIP_ROOT") == "" {
-				if hosts := linesHosting(checkoutRoot("")); len(hosts) == 1 {
+				root := checkoutRoot("")
+				if name := checkoutPBXLine(root); name != "" && os.Getenv("YIP_SWITCHBOARD_PBX") == "" {
+					check(os.Setenv("YIP_SWITCHBOARD_PBX", name))
+				} else if hosts := linesHosting(root); len(hosts) == 1 {
 					activeLine = hosts[0]
 				}
 			}

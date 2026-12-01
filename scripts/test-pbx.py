@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 
@@ -77,5 +78,26 @@ with tempfile.TemporaryDirectory(prefix='yip-pbx-', dir='/tmp') as tmp:
         assert 'page turn 16' not in last and 'page turn 17' in last
         assert not (root/'legacy').exists() and not (root/'old-line').exists()
         print('Calls, replies, floor, bilateral closure and receipts survived a daemon restart.')
+        info = short('line', 'info', 'studio')
+        line_id = re.search(r'Local Line studio · ([0-9a-f]+)', info).group(1)
+        seq, head = re.search(r'Checkpoint (\d+) · ([0-9a-f]{64})', info).groups()
+        run('stop')
+        backup = root/'offline-copy'
+        shutil.copytree(state/'engine'/'lines', backup/'lines')
+        args = ('line', 'check-backup', line_id, '--store', str(backup), '--expect-head')
+        assert f'sequence {seq}' in short(*args, head)
+        assert command(*args, '0'*64, check=False).returncode != 0
+        wal = backup/'lines'/line_id/'wal.log'
+        with wal.open('ab') as f:
+            f.write(b'x')
+        torn = wal.stat().st_size
+        assert command(*args, head, check=False).returncode != 0
+        assert wal.stat().st_size == torn and run('status') == 'PBX stopped'
+        with wal.open('r+b') as f:
+            f.truncate(torn-1)
+        next((wal.parent/'sidecars').glob('payload-*')).unlink()
+        assert command(*args, head, check=False).returncode != 0
+        print('Cold log replay matched the trusted head and rejected a torn copy and a missing payload.')
+
     finally:
         run('stop')

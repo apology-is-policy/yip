@@ -400,7 +400,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 // while an operator is viewing its namesake on the workstation PBX.
 func availableOnPBX(a boardAction) bool {
 	switch a.command {
-	case "@line", "@agent", "switchboard --create-line", "@wizard-serve", "@serve", "@monitor":
+	case "@line", "@agent", "@trunk", "switchboard --create-line", "@wizard-serve", "@serve", "@monitor":
 		return true
 	}
 	if a.command == "ldr attach" || a.command == "ldr detach" {

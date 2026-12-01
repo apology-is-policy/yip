@@ -420,6 +420,15 @@ func (p *pbxService) lineClock(dir string, resume bool) (pbxReply, error) {
 
 // Unfinished bootstraps have no published registry and do not appear in the list.
 func pbxLineNames(home string) ([]string, error) {
+	lines, err := pbxRegistries(home)
+	var names []string
+	for _, line := range lines {
+		names = append(names, line.Name)
+	}
+	return names, err
+}
+
+func pbxRegistries(home string) ([]pbxLine, error) {
 	base := filepath.Join(home, "lines")
 	entries, err := os.ReadDir(base)
 	if os.IsNotExist(err) {
@@ -428,7 +437,7 @@ func pbxLineNames(home string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var lines []pbxLine
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -442,9 +451,9 @@ func pbxLineNames(home string) ([]string, error) {
 		if !line.valid(entry.Name()) {
 			return nil, errors.New("invalid local Line registry")
 		}
-		names = append(names, line.Name)
+		lines = append(lines, line)
 	}
-	return names, nil
+	return lines, nil
 }
 
 func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLine, r pbxRequest) (pbxReply, error) {
@@ -486,6 +495,13 @@ func (p *pbxService) adminOperation(ctx context.Context, dir string, line *pbxLi
 				_, detail = t.status()
 			}
 			out.Message = fmt.Sprintf("Trunk %s · %s · %s\nExtensions: %s", line.Name, line.ID, detail, strings.Join(names, ", "))
+		} else if r.Op == "info" {
+			for _, st := range p.engine.Status() {
+				if st.LineID == line.ID {
+					out.Message += fmt.Sprintf("\nCheckpoint %d · %s", st.HeadSeq, st.Head)
+					break
+				}
+			}
 		}
 		return out, nil
 	}

@@ -282,3 +282,17 @@ roster changed, cancel that pending plan and review again. Remote actor
 declarations can survive cancellation. Other workstations joining the team
 Line see its own history; the old offline conversations are available through
 **Read local history** on this workstation.
+
+Starting Switchboard in a registered checkout selects its PBX Line when that checkout identifies exactly one Line. If you use the same checkout on several Lines, open **Manage Lines**, or launch `yip switchboard --pbx studio` to select one explicitly.
+
+### Check the signed log in a backup
+
+1. Run `yip line info studio` and record the Line ID, checkpoint sequence and head hash separately from the backup. Pause writes before recording the checkpoint.
+2. Stop the PBX and copy the complete private home as described above. Keep the copy with its original permissions.
+3. Run the command below against the copy. Supply the Line ID and head you recorded. The checker needs temporary free space for the chosen Line’s log and encrypted sidecars.
+
+```sh
+yip line check-backup "$LINE_ID" --store "$BACKUP/engine" --expect-head "$HEAD_HASH"
+```
+
+The checker replays the signed records and verifies their referenced encrypted sidecars in a temporary directory. It reports the recovered generation, sequence and head. The original backup stays read-only throughout. This checks the conversation ledger. Keep separate backups of keys, sessions, pending operations and configuration for a full workstation restore. Checking the log grants no authority to serve it from a second origin.
