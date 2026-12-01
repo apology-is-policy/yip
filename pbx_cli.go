@@ -22,6 +22,7 @@ import (
 
 const pbxHelp = `yip pbx start | status | stop
 yip pbx line list | create NAME | info NAME | clock NAME | resume-clock NAME
+yip line check-backup LINE_ID --store COPIED_ENGINE_DIR --expect-head TRUSTED_HEAD
 yip pbx trunk review|apply|resume|cancel|status|archive LINE [--dir MEMBER] [--map EXT=ACTOR] [--expect PLAN] [--call ID]
 yip pbx line connect NAME --client-dir ENROLLED_MEMBER_DIR | disconnect NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
@@ -320,6 +321,9 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 			return errors.New(pbxHelp)
 		}
 		op, rest = op+"_"+rest[0], rest[1:]
+	}
+	if op == "line" && first(rest) == "check-backup" {
+		return checkLineBackup(rest[1:], out)
 	}
 	if op == "trunk" {
 		return pbxJoinCLI(ctx, home, rest, out)

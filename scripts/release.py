@@ -56,6 +56,9 @@ with tempfile.TemporaryDirectory(prefix='yip-release-') as tmp:
         native = dict(env, CGO_ENABLED='1')
         if flags := os.environ.get(f'CGO_LDFLAGS_{goos}_{arch}'):
             native['CGO_LDFLAGS'] = flags
+        elif goos == 'linux':
+            # Release Switchboards also run on older enterprise Linux hosts.
+            native['CGO_LDFLAGS'] = (native.get('CGO_LDFLAGS', '') + ' -static').strip()
         for key in ('CC','CXX'):
             override = os.environ.get(f'{key}_{goos}_{arch}')
             if override:

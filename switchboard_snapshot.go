@@ -40,11 +40,6 @@ type switchboardCall struct {
 func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer) error {
 	pbxName := os.Getenv("YIP_SWITCHBOARD_PBX")
 	var pbxReader pbxBoardReader
-	if pbxName == "" {
-		if err := EnsureRoot(); err != nil {
-			return err
-		}
-	}
 	loader := &sbLoader{}
 	state := sbState{}
 	var lastDir string
@@ -73,6 +68,17 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		selected := req.Selected
 		if pbxName != "" {
 			snap := pbxReader.read(ctx, pbxName, selected, req.ObservationViews, req.RoadmapWidth)
+			boardLineChoices(&snap)
+			if req.Bays {
+				fillBoardBays(ctx, &snap)
+			}
+			if err := responses.Encode(snap); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, statErr := os.Stat(Root()); os.IsNotExist(statErr) {
+			snap := switchboardSnapshot{Overview: []string{"Create a Line in Actions to connect your first Extension.", "Open Manage Lines to choose an existing Line."}}
 			boardLineChoices(&snap)
 			if req.Bays {
 				fillBoardBays(ctx, &snap)

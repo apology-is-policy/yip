@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -337,6 +337,30 @@ func pbxTools(channels, collaboration, bays, calls, modems bool) []toolDef {
 	return annotated(defs)
 }
 
+// Remote Git progress shares the MCP reply with the local receipt. Drain both
+// streams even when progress exceeds the display budget.
+type modemToolOutput struct {
+	mu        sync.Mutex
+	text      strings.Builder
+	truncated bool
+}
+
+func (w *modemToolOutput) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := min(len(data), 32768-w.text.Len())
+	w.text.Write(data[:n])
+	w.truncated = w.truncated || n < len(data)
+	return len(data), nil
+}
+func (w *modemToolOutput) String() string {
+	text := terminalText(w.text.String())
+	if w.truncated {
+		return text + "\nOutput truncated."
+	}
+	return text
+}
+
 func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
@@ -356,7 +380,7 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 		default:
 			return "", errors.New("unknown Modem operation")
 		}
-		var output bytes.Buffer
+		var output modemToolOutput
 		err := modemCommand(*s.pbx, argv, strings.NewReader(""), &output, &output)
 		if err != nil {
 			return "", fmt.Errorf("%w %s", err, strings.TrimSpace(output.String()))

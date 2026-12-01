@@ -65,14 +65,22 @@ func readPBXArchive(dir string, a *pbxArchive, call string) (string, error) {
 	if !ok {
 		return "", errors.New("call is absent from this archive")
 	}
-	var tr ldrclient.CallTranscript
-	if err = readState(filepath.Join(dir, "archive-"+a.ID, trunkHash(call)+".json"), &tr); err != nil {
+	tr, err := frozenTranscript(filepath.Join(dir, "archive-"+a.ID), call, hash)
+	if err != nil {
 		return "", err
 	}
-	if tr.ID != call || trunkHash(tr) != hash {
-		return "", errors.New("archived transcript digest differs")
+	return terminalText(formatLDRTranscript(tr, "", "", 0, 0)), nil
+}
+
+func frozenTranscript(dir, call, hash string) (*ldrclient.CallTranscript, error) {
+	var tr ldrclient.CallTranscript
+	if err := readState(filepath.Join(dir, trunkHash(call)+".json"), &tr); err != nil {
+		return nil, err
 	}
-	return terminalText(formatLDRTranscript(&tr, "", "", 0, 0)), nil
+	if tr.ID != call || trunkHash(tr) != hash {
+		return nil, errors.New("archived transcript digest differs")
+	}
+	return &tr, nil
 }
 
 func snapshotPBXArchive(ctx context.Context, dir, tag string, cl *ldrclient.Client, s *ldrrelay.SessionClient) (*pbxArchive, error) {
@@ -113,7 +121,7 @@ func snapshotPBXArchive(ctx context.Context, dir, tag string, cl *ldrclient.Clie
 	}
 	a := &pbxArchive{ID: tag, Index: trunkHash(idx), Plan: tag}
 	for id := range cl.State().Calls {
-		if _, err := readPBXArchive(dir, a, id); err != nil {
+		if _, err := frozenTranscript(dest, id, idx.Calls[id]); err != nil {
 			return nil, err
 		}
 	}

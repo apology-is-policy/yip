@@ -870,7 +870,7 @@ void trunk_form(DialogFooter &footer) {
     if (fits) std::snprintf(f[2].value.data(),f[2].value.size(),"%s",mappings.c_str());
     else ImGui::TextColored(fore_red,"Check the relay names or use the CLI for a larger mapping.");
     if (ImGui::CollapsingHeader("Read local history")) {
-        extension_control(f[3], "Archived call ID (empty lists files)");
+        extension_control(f[3], "Archived call ID (empty shows index)");
         footer.task("Open local archive", TRUNK_ARCHIVE, Trunk);
     }
     if (trunk_pending) {

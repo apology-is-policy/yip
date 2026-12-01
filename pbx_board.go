@@ -246,6 +246,35 @@ func pbxBoardLines() ([]string, error) {
 	return pbxLineNames(home)
 }
 
+// A checkout can belong to several Lines. Only choose a Line when its
+// registered workspace identifies it unambiguously.
+func checkoutPBXLine(root string) string {
+	home, err := pbxipc.Home()
+	if err != nil || pbxipc.CheckHome(home) != nil {
+		return ""
+	}
+	lines, err := pbxRegistries(home)
+	if err != nil {
+		return ""
+	}
+	var found string
+	for _, line := range lines {
+		for _, ext := range line.Extensions {
+			if ext.Workspace == "" {
+				continue
+			}
+			path, err := filepath.EvalSymlinks(ext.Workspace)
+			if err == nil && path == root {
+				if found != "" && found != line.Name {
+					return ""
+				}
+				found = line.Name
+			}
+		}
+	}
+	return found
+}
+
 type pbxBoardReader struct {
 	tag      string
 	snapshot switchboardSnapshot
@@ -302,7 +331,10 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 }
 
 func boardLocalLines() []string {
-	lines := []string{activeLine}
+	var lines []string
+	if _, err := os.Stat(Root()); err == nil && activeLine != "" {
+		lines = append(lines, activeLine)
+	}
 	if os.Getenv("YIP_ROOT") == "" {
 		entries, _ := os.ReadDir(filepath.Join(yipHome(), "lines"))
 		for _, e := range entries {

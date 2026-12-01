@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Two packaged provider launches, real stdio MCP and isolated provider transports."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -254,6 +256,13 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     assert bob.tool('measure',**proposal) == bob.tool('measure',**proposal)
     assert proposal['cmd'] in alice.tool('dispute',call=cid)
     (checkout/'result.bin').write_bytes(bytes(range(256)))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        receive = pool.submit(bob.tool, 'modem_receive_file', peer='alice')
+        receipt = alice.tool('modem_send_file', peer='bob', path='result.bin')
+        destination, digest = receive.result(timeout=20).strip().removeprefix('Received ').rsplit(' · SHA-256 ', 1)
+    expected = (checkout/'result.bin').read_bytes()
+    assert digest == hashlib.sha256(expected).hexdigest() and digest in receipt
+    assert Path(destination).is_relative_to(root/'v2'/'drops') and Path(destination).read_bytes() == expected
     attachment=dict(call=cid,path='result.bin',request_id=secrets.token_hex(16))
     assert alice.tool('attach',**attachment) == alice.tool('attach',**attachment)
     assert 'result.bin' in bob.tool('read',call=cid)

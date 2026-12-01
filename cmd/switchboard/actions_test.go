@@ -187,3 +187,25 @@ func TestPairCancelSupportsOptionalCoOperatorCredentials(t *testing.T) {
 	}
 	t.Fatal("missing Invite a workstation / Cancel relay invitation form")
 }
+
+func TestNativeTrunkFormAcceptsActivePBX(t *testing.T) {
+	for _, a := range actions {
+		if a.command != "@trunk" {
+			continue
+		}
+		if !availableOnPBX(a) {
+			t.Fatal("Trunk form disabled on a workstation PBX Line")
+		}
+		values := []string{pbxLabel + "studio", "/client", "", ""}
+		args, _, err := a.arguments(values)
+		if err != nil || !reflect.DeepEqual(args, []string{"pbx", "trunk", "status", "studio"}) {
+			t.Fatalf("PBX form: %v %v", args, err)
+		}
+		values[0] = pbxLabel + "../other"
+		if _, _, err = a.arguments(values); err == nil {
+			t.Fatal("invalid PBX name accepted")
+		}
+		return
+	}
+	t.Fatal("Trunk form missing")
+}

@@ -7,6 +7,7 @@ import (
 	"github.com/apology-is-policy/yip/ldrclient"
 	"github.com/apology-is-policy/yip/ldrcore"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,59 @@ func TestSwitchboardRelayRoadmapUsesVerifiedActorAndStations(t *testing.T) {
 	}
 	if strings.Contains(text, "untrusted-label") {
 		t.Fatal("displayed actor label from roadmap body")
+	}
+}
+
+func TestSwitchboardOpensRegisteredWorkspaceWithoutCreatingProjectState(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "yip-board-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("YIP_V2_HOME", home)
+	t.Setenv("YIP_HOME", filepath.Join(t.TempDir(), "project-lines"))
+	t.Setenv("YIP_ROOT", "")
+	t.Setenv("YIP_SWITCHBOARD_PBX", "")
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace-link")
+	if err := os.Symlink(workspace, alias); err != nil {
+		t.Fatal(err)
+	}
+	register := func(name string) {
+		t.Helper()
+		dir := filepath.Join(home, "lines", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		line := pbxLine{Name: name, ID: strings.Repeat("a", 32), Credential: strings.Repeat("b", 64), Descriptor: strings.Repeat("c", 64),
+			Extensions: map[string]pbxBinding{"left": {Workspace: alias}, "right": {Workspace: alias}}}
+		if err := writeState(pbxRegistry(dir), &line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register("studio")
+	if got := checkoutPBXLine(workspace); got != "studio" {
+		t.Fatalf("workspace resolved to %q", got)
+	}
+	register("review")
+	if got := checkoutPBXLine(workspace); got != "" {
+		t.Fatalf("ambiguous checkout resolved to %q", got)
+	}
+	var output bytes.Buffer
+	if err := serveSwitchboardSnapshots(context.Background(), strings.NewReader("\"\"\n"), &output); err != nil {
+		t.Fatal(err)
+	}
+	var snap switchboardSnapshot
+	if err := json.Unmarshal(output.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Lines) != 0 || len(snap.PBXLines) != 2 || !strings.Contains(strings.Join(snap.Overview, " "), "Create a Line") {
+		t.Fatalf("first launch: %+v", snap)
+	}
+	if _, err := os.Stat(Root()); !os.IsNotExist(err) {
+		t.Fatalf("opening an unconfigured checkout wrote project state: %v", err)
 	}
 }

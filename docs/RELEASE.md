@@ -2,7 +2,7 @@
 
 The Yip core uses Go's standard library. The Switchboard companion uses tcell and the vendored Korre ImTUI and Dear ImGui sources. Their notices ship with each archive. The module path is
 `github.com/apology-is-policy/yip`. Source builds need Go 1.25+, Git and a Unix
-host; building the Switchboard also requires native C and C++ compilers. Installed binaries require a terminal and the system C++ runtime. Python 3.11+ is used
+host; building the Switchboard also requires native C and C++ compilers. The installed Switchboard requires a terminal. macOS provides its C++ runtime. Python 3.11+ is used
 by packaging/integration tests, not by the installed Yip binary.
 
 Supported build targets are macOS and Linux on arm64/amd64. Native Windows is
@@ -85,3 +85,5 @@ actual opted-in Claude/Codex clients, review help/config/migration behavior,
 verify the clean install/uninstall tests, and review the resulting diff and
 archive checksums. CI configuration is supplied; its presence does not mean a
 remote CI run passed. Publish/tag only the reviewed source and artifacts.
+
+Linux release archives link the native Switchboard statically by default. Install the static C and C++ runtime libraries on the build machine. The packaged CLI and renderer can both run from an ordinary user’s home on an Enterprise Linux 9 host.

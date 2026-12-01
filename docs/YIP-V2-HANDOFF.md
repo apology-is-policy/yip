@@ -4,6 +4,12 @@
 
 Start with the [reviewed PBX architecture](YIP-V2-PBX-ARCHITECTURE.md). Carbon completed a 394-line proposal through Modems and Phase 6 before quota interrupted the handoff. Its original filename was `yip_v2_pbx_architecture.md`, SHA-256 `f7ee68c93e4d9fa20964b5ff6334a087d3fb79601785186d71783bdfb20eceb8`. The repository edition incorporates the code and provider checks below. A future contributor needs only this repository.
 
+## December 1 integration status
+
+The test build includes the workstation PBX, local and Trunk calls, provider-specific Ringers, workstation Bays, collaboration tools, Switchboard onboarding and Modems. A native PBX can join an existing Central Office Line after reviewing every Extension mapping. The previous local transcripts remain accessible through **Open local archive**. The [two deployment walkthroughs](RELAY-TRIAL.md), [PBX operator guide](PBX-LOCAL.md) and [Modem guide](MODEMS.md) describe the packaged workflows.
+
+**Publishing an existing offline Line with its original identity** is still open. A signed successor must bind the checkpoint, destination and transport pins. A client that missed the move needs an independent freshness signal. A verified handover delivered separately by the operator and an independently hosted latest-origin service impose different availability and trust requirements. The backup check in the PBX guide verifies a copied ledger against an independently retained head. It does not switch authority.
+
 ## Decisions to carry forward
 
 - The user chose detailed architecture first and incremental delivery. Start the Extension wizard against the existing installer on the LDR branch. Carry the same choices and review screen into the eventual PBX. Land the final v2 release on the default branch after testing. V1 installation and call-data migration are outside the release scope.
