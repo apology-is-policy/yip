@@ -11,6 +11,9 @@ import sys
 import tempfile
 import time
 
+# The optional Linux run trusts a disposable outer TLS edge via SSL_CERT_FILE.
+# The relay keeps its independently pinned inner TLS certificate.
+tunnel = "--tunnel" in sys.argv[2:]
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
     root = Path(scratch).resolve()
@@ -23,7 +26,10 @@ with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
         return proc.stdout if good else proc.stderr
 
     def start_co():
-        proc = subprocess.Popen([binary, "ldr", "wizard", "serve", "--workspace", host],
+        args = [binary, "ldr", "wizard", "serve", "--workspace", host]
+        if tunnel:
+            args += ["--listen", f"127.0.0.1:{port}"]
+        proc = subprocess.Popen(args,
                                 cwd=root, env=env, stdout=log, stderr=log)
         for _ in range(150):
             if proc.poll() is not None:
@@ -40,12 +46,29 @@ with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
+    origin = f"https://127.0.0.1:{port}"
+    carrier_args = []
+    proxy = None
+    if tunnel:
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            edge = reserve.getsockname()[1]
+        origin = f"https://127.0.0.1:{edge}/v1/tunnel"
+        carrier_args = ["--tunnel"]
+        cert, key = root/"edge.pem", root/"edge.key"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",key,
+                        "-out",cert,"-days","1","-subj","/CN=Yip disposable edge",
+                        "-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env["SSL_CERT_FILE"] = str(cert)
+        proxy = subprocess.Popen([sys.executable, Path(__file__).with_name("publication_test_edge.py"),
+                                  str(edge), str(port), cert, key])
     host = root/"host"
     transfer = root/"transfer"
     co = None
     log = (root/"relay.log").open("w")
     try:
-        run("ldr", "wizard", "host", "--workspace", host, "--url", f"https://127.0.0.1:{port}")
+        run("ldr", "wizard", "host", "--workspace", host, "--url", origin, *carrier_args)
         run("line", "create", "studio")
         for name in ("alice", "bob"):
             run("ext", "add", "studio", name)
@@ -85,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
         run("ldr", "handover", "--dir", old_client, "--in", bundle, "--expect", trusted)
         run("ldr", "handover", "--dir", old_client, "--in", bundle, "--expect", trusted)
         accept = ("co", "accept-handover", "--workspace", host, "--in", transfer, "--expect", trusted)
-        run("ldr","wizard","host","--workspace",root/"other","--url",f"https://127.0.0.1:{port}")
+        run("ldr","wizard","host","--workspace",root/"other","--url",origin, *carrier_args)
         assert "different host" in run("co","accept-handover","--workspace",root/"other","--in",transfer,"--expect",trusted,good=False)
         wal = transfer/"history"/"wal.log"
         with wal.open("ab") as stream: stream.write(b"x")
@@ -135,4 +158,6 @@ with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
         run("pbx","stop")
         if co and co.poll() is None:
             co.terminate(); co.wait(timeout=30)
+        if proxy is not None:
+            proxy.terminate(); proxy.wait(timeout=10)
         log.close()

@@ -194,6 +194,15 @@ type RelayOrigin struct {
 	InnerServerName string
 }
 
+// Equal compares the complete wire policy. An absent optional pin and its
+// canonical zero-length CBOR representation describe the same policy.
+func (r RelayOrigin) Equal(other RelayOrigin) bool {
+	return r.URL == other.URL && r.SessionBinding == other.SessionBinding &&
+		r.TLSPolicy == other.TLSPolicy && bytes.Equal(r.TLSPin, other.TLSPin) &&
+		r.OuterTLSPolicy == other.OuterTLSPolicy && bytes.Equal(r.OuterTLSPin, other.OuterTLSPin) &&
+		r.InnerServerName == other.InnerServerName
+}
+
 // ParsePinnedCARootPEM strictly parses a pin_ca_root_pem blob, requiring
 // exactly one standalone valid CA X.509 certificate PEM block with no leading
 // or trailing non-whitespace bytes, no PEM headers, BasicConstraintsValid+IsCA,

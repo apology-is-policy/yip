@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"syscall"
 	"time"
 
@@ -322,7 +321,7 @@ func publishLine(home string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if d.Handover == nil || !reflect.DeepEqual(d.RelayOrigin, origin) || fmt.Sprintf("%x", d.LineID) != line.ID {
+	if d.Handover == nil || !d.RelayOrigin.Equal(origin) || fmt.Sprintf("%x", d.LineID) != line.ID {
 		return errors.New("resume the original handover to its reviewed host")
 	}
 	if err = verifyStagedHandover(stage, line.ID, raw, true); err != nil {
@@ -437,7 +436,7 @@ func acceptHandoverCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(d.RelayOrigin, origin) {
+	if !d.RelayOrigin.Equal(origin) {
 		return errors.New("handover is signed for a different host")
 	}
 	relayDir := filepath.Join(workspace, "relay")
