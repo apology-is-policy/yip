@@ -14,10 +14,7 @@ import (
 )
 
 // A grant is the signer the intent dispatch in ldrcrypto.SignIntent looks for.
-var _ interface {
-	ldrcrypto.Signer
-	SignIntentBody(body []byte) ([]byte, error)
-} = (*Grant)(nil)
+var _ ldrcrypto.IntentBodySigner = (*Grant)(nil)
 
 func update(t *testing.T, s *Session, fn func(tx *Tx) error) {
 	t.Helper()
@@ -84,6 +81,42 @@ func wantErr(t *testing.T, what string, err, want error) {
 	if !errors.Is(err, want) {
 		t.Fatalf("%s: got %v, want %v", what, err, want)
 	}
+}
+
+func TestSignIntentWithOperatorGrant(t *testing.T) {
+	s := mustCreate(t, vaultPath(t), RoleAdmin)
+	key := newOperator(t, s, lineA)
+	principal := ldrcrypto.OperatorPrincipal(key)
+	fields := ldrcrypto.Map{{Key: "namespace", Value: "workstation"}}
+	wantFields, err := ldrcrypto.MarshalCBOR(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := intentBody(t, lineA, principal, "credential_enroll", fields)
+	approved := bytes.Clone(request)
+	reviews := 0
+	grant, err := s.Approve(lineA, key, Scope{OpTypes: []string{"credential_enroll"}, Max: 1, Require: func(intent IntentInfo) error {
+		if intent.OpType != "credential_enroll" || !bytes.Equal(intent.Fields, wantFields) {
+			t.Fatal("review received different enrollment fields")
+		}
+		reviews++
+		clear(request) // The review callback can release the caller's request buffer.
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ldrcrypto.SignIntent(grant, intentBody(t, lineB, principal, "credential_enroll", fields))
+	wantErr(t, "grant used for a different line", err, ErrScope)
+	envelope, err := ldrcrypto.SignIntent(grant, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envelope.Verify(key); err != nil || !bytes.Equal(envelope.BodyBytes, approved) || reviews != 1 {
+		t.Fatalf("approved envelope: verification %v, matching body %t, reviews %d", err, bytes.Equal(envelope.BodyBytes, approved), reviews)
+	}
+	_, err = ldrcrypto.SignIntent(grant, approved)
+	wantErr(t, "exhausted grant", err, ErrScope)
 }
 
 func TestGrantSignsWhatWasApprovedAndNothingElse(t *testing.T) {

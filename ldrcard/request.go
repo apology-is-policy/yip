@@ -165,7 +165,6 @@ func VerifyEvidence(ev Evidence, expect IssuedBlue, requestDigest [32]byte, sour
 // container, the plaintext of the pairing envelope. signedRequest is the join
 // request exactly as the target line uses it today.
 func EncodeRequest(signedRequest []byte, ev Evidence) ([]byte, error) {
-	ev = ev.clone()
 	if len(signedRequest) == 0 {
 		return nil, fmt.Errorf("%w: no join request", ErrInvalid)
 	}
@@ -175,6 +174,7 @@ func EncodeRequest(signedRequest []byte, ev Evidence) ([]byte, error) {
 	if len(signedRequest) > MaxRequestBytes {
 		return nil, fmt.Errorf("%w: the request would exceed %d bytes", ErrInvalid, MaxRequestBytes)
 	}
+	ev = ev.clone()
 	body, err := ldrcrypto.MarshalCBORWithLimits(ldrcrypto.Map{
 		{Key: "evidence", Value: ldrcrypto.Map{
 			{Key: "card_id", Value: ev.CardID[:]},
@@ -208,10 +208,10 @@ func EncodeRequest(signedRequest []byte, ev Evidence) ([]byte, error) {
 // Which kind a slot accepts is decided by AcceptKind, from the operator's own
 // record of the card, and never from the request.
 func DecodeRequest(raw []byte) (kind string, signedRequest []byte, ev *Evidence, err error) {
-	raw = bytes.Clone(raw)
 	if len(raw) == 0 || len(raw) > MaxRequestBytes {
 		return "", nil, nil, fmt.Errorf("%w: length", ErrRequest)
 	}
+	raw = bytes.Clone(raw)
 	if !bytes.HasPrefix(raw, []byte(requestMagic)) {
 		// A join request is a CBOR map: major type 5.
 		if raw[0]>>5 != 5 {
