@@ -2227,6 +2227,9 @@ func TestAdminSocketSecurityAndClockResume(t *testing.T) {
 	if err != nil || len(lines) != 1 || lines[0].Clock.Trusted {
 		t.Fatalf("AdminStatus while tripped: lines=%+v err=%v", lines, err)
 	}
+	if lines[0].LineID != hex.EncodeToString(rig.lineID) || lines[0].DescriptorDigest != hex.EncodeToString(rig.cd[:]) {
+		t.Fatalf("admin socket reported a different line or creation descriptor: %+v", lines[0])
+	}
 	if _, err := AdminClockResume(ctx, sockPath, rig.lineID); err == nil {
 		t.Fatalf("AdminClockResume MUST refuse while wall < floor")
 	}
