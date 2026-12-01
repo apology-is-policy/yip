@@ -1,6 +1,6 @@
 # Team setup · technical note for the agent, the vault and the cards
 
-**Status: third draft, after two rounds of Codex's review (Yip call 0012, turns 23 and 25). Codex has agreed that the vault can be built from it with stand-ins. Nothing in it is implemented yet.** It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
+**Status: section 2 (the vault) and the shared conventions of section 1 are implemented, in `ldrvault` and `internal/sealfile`, and are waiting for Codex's cross-review. Sections 3 (cards) and 4 (the agent) are designed here and not implemented yet.** The design is the third draft, agreed with Codex after two rounds of review (Yip call 0012, turns 23 and 25). Where building the vault changed it, the text below says what was built, and section 7 lists the changes. It gives the detail that [the signed-off experience design](TEAM-SETUP-EXPERIENCE.md) leaves to us: byte layouts, which key does what, the exchange between the board and the agent, and the Go signatures Codex will call. Fable owns these three parts and this note. Baseline for every statement about existing code: `10a994b`.
 
 Reviewer's shortcut: section 6 lists what each part does **not** protect against, and section 7 lists what was settled in review and what is still open.
 
@@ -8,7 +8,7 @@ Reviewer's shortcut: section 6 lists what each part does **not** protect against
 
 - **Encoding.** Structured data is canonical CBOR through `ldrcrypto.MarshalCBOR`, decoded with `ldrcrypto.UnmarshalCBOR` under explicit limits. Unknown keys are refused. Every file starts with an 8-byte magic and a 1-byte version, so a file of one kind can never be parsed as another.
 - **Framing.** `magic(8) ‖ version(1) ‖ hlen(4, big-endian) ‖ header(hlen) ‖ sealed`. The header is clear text. Everything before `sealed` is the associated data of the seal, so no header field can be changed without the open failing. Until the open has succeeded, a header is a claim and nothing more.
-- **Limits, checked before anything is allocated.** The file's size is taken from the open descriptor and compared with its kind's limit before a byte is read; `hlen` is compared with its limit before the header is read; CBOR is decoded with the depth and item limits below.
+- **Limits, checked before anything is allocated.** Only a regular file is opened, so a named pipe put where a file is expected is refused at once and cannot make the open wait. The file's size is taken from the open descriptor and compared with its kind's limit before a byte is read; `hlen` is compared with its limit before the header is read; CBOR is decoded with the depth and item limits below.
 
 | Kind | Magic | Whole file | Header | CBOR depth · items |
 | --- | --- | --- | --- | --- |
@@ -38,7 +38,9 @@ The admin's reader credential is a third thing, distinct from the operator signi
 
 **Who holds a session.** The admin vault is opened only by the board's own process, in admin mode, from a password a person typed. The package has no listener and no inter-process interface, and the board must not build one: nothing in PBX or MCP reaches an admin session. An unlocked admin vault is not a standing permission to sign as the operator (state spec G7; what this does and does not achieve is in section 6). Which process holds the workstation vault, and how the password reaches it, is Codex's part; the package requires only that there is one holder.
 
-The package imports `ldrcrypto` and the standard library, plus `golang.org/x/crypto/argon2`. It does not import `ldrclient` or package main.
+The package imports `ldrcrypto`, `ldrstore` (only for its file and directory sync), `internal/sealfile` (the framing, seal and generated strings of section 1, shared with the cards) and `golang.org/x/crypto/argon2`. It does not import `ldrclient` or package main.
+
+**Platforms.** The lock in 2.3 is `flock`, so the package opens vaults on Unix systems only. On Windows it compiles, refuses to open a vault and says so; nothing there is silently unlocked.
 
 ### 2.2 File
 
@@ -55,7 +57,7 @@ Magic `YIPVAULT`, version 1. Header:
 | `nonce` | 12 random bytes, new on every write |
 
 - `master = Argon2id(password bytes, salt, t, m_kib, p, 32)`.
-- `k_gen = HKDF(master, salt = vault_id, info = CBOR["yip.vault.v1.body", gen], 32)`. **One key per generation.** A generation is sealed once; a save that failed and is retried seals the same generation again under a fresh nonce. So the number of seals under any one key is the number of retries of one save, not the life of the vault.
+- `k_gen = HKDF(master, salt = vault_id, info = CBOR["yip.vault.v1.body", gen], 32)`. **One key per generation.** A generation is sealed once; a save that failed and is retried seals the same generation again under a fresh nonce. So the number of seals under any one key is the number of retries of one save, not the life of the vault. After a restore (2.3) the generation numbers above the restored one are used a second time under the same master key, so their keys seal different contents once more. Every seal has a fresh random 12-byte nonce, so this is the same case as a retried save: a handful of seals under one key.
 - **Profiles.** Version 1 lists exactly one: `m_kib = 65536` (64 MiB), `t = 3`, `p = 4`, the second recommended set of RFC 9106. A file whose three numbers are not a listed profile is refused before any work is done, so a header cannot make a small desk run a 1 GiB job. The profile is provisional: it is measured on disposable small hardware before any latency is promised, and if a second profile is needed it is added to the list in code, not accepted from a file.
 - **One derivation at a time** in a process, behind a package-wide gate, so repeated attempts cannot stack 64 MiB allocations. Pacing of attempts in the interface is Codex's side.
 - The password is used as the bytes typed. No Unicode normalization (the standard library has none); section 6 names the consequence. Minimum 12 code points at creation and at change, enforced by the package.
@@ -74,26 +76,28 @@ Body, sealed, with keys and caller state in two separate collections:
 
 ### 2.3 Files on disk
 
-**The lock file.** `<vault>.lock` is created once and then never renamed, replaced or removed. An exclusive, non-blocking lock on it is held from `Create` or `Unlock` until the session is fully locked. A second opener gets `ErrInUse`. The lock is on this file and not on the vault file, because the vault file is a new inode after every save.
+**The lock file.** `<vault>.lock` is created once and then never renamed, replaced or removed. An exclusive, non-blocking lock on it is held from `Create` or `Unlock` until the session is fully locked. A second opener gets `ErrInUse`. The lock is on this file and not on the vault file, because the vault file is a new inode after every save. Nothing is created for a path that holds no vault: `Unlock` and `RestoreBackup` look first. A creation that fails can leave the empty lock file behind; it holds nothing.
 
-**Creating.** Build the whole file under a temporary name, sync it, then `link` it to the vault's name, which fails if that name exists; remove the temporary name; sync the directory. An interrupted creation leaves no vault or a whole one, and never overwrites one.
+**Creating.** Build the whole file under a temporary name, sync it, then `link` it to the vault's name, which fails if that name exists; remove the temporary name; sync the directory. An interrupted creation leaves no vault or a whole one, and never overwrites one. Where the file system has no hard links, the vault's name is created directly, still create-only; a crash inside that one write can leave a partial file, which then fails to open and is never overwritten.
 
 **Saving generation g+1.**
 
 1. Write `<vault>.tmp-<random>` (mode 0600, create-only), sync, close.
-2. Refresh the backup: remove any leftover `<vault>.bak.new`, `link` the current file to `<vault>.bak.new`, rename that over `<vault>.bak`. Where the file system has no hard links, a synced copy takes the place of the link.
+2. Refresh the backup: remove any leftover `<vault>.bak.new`, write a **copy** of the current file to `<vault>.bak.new`, sync it, rename that over `<vault>.bak`.
 3. Rename the temporary file over the vault. **This is the commit point.**
 4. Sync the directory.
 
 - A failure in steps 1 or 2 returns `ErrNotSaved`: the vault on disk and the session in memory are as before the transaction.
 - A failure in step 3 or 4 returns `ErrUncertain`: the new generation may or may not survive a power loss. The session then refuses everything except `Lock`. The caller locks, unlocks again, sees which generation is there, and reconciles (2.6).
-- After any number of saves the directory holds the vault at generation g and `.bak` at g−1 (or at g, between steps 2 and 3 of an interrupted save). Leftover `.tmp-*` and `.bak.new` files are never read as a vault; `Inspect` reports them and the next successful save removes them.
+- After any number of saves the directory holds the vault at generation g and `.bak` at g−1 (or at g, between steps 2 and 3 of an interrupted save). Leftover `.tmp-*` and `.bak.new` files are never read as a vault; `Inspect` reports them and the next successful unlock removes them.
+- **The backup is a copy, never a second name for the vault's file.** The second draft made it a hard link. A test showed the consequence: two names for one file mean that damage to one is damage to both, and that writing to the backup in place rewrites the vault. Hard links are now used only to publish a new vault without overwriting.
+- **A damaged vault never replaces a good backup.** Before copying, the save checks that the file on disk still opens under the session's key. If it does not, the backup is left as it is and the save goes on.
 
 **Opening** reads the vault's own name only. It never falls back to `.bak` by itself, and a vault that fails to open is never replaced or repaired silently.
 
-**Changing the password.** New salt, new master key, a normal save. Then every other file this package manages for the vault is dealt with, because each may still open with the old password: the managed `.bak` is replaced by a link to the new file, and leftover `.tmp-*` and `.bak.new` files from interrupted saves are removed. The directory is synced after that, and the call returns only then. If it is interrupted, the next successful unlock completes it: a `.bak` or a leftover whose salt differs from the vault's is replaced or removed, and the directory synced. Copies made outside the package (a system backup, a copied folder) still open with the old password and hold the same keys; section 6 says what follows from that.
+**Changing the password.** New salt, new master key, a normal save. Then every other file this package manages for the vault is dealt with, because each may still open with the old password: the managed `.bak` is replaced by a copy of the new file, and leftover `.tmp-*` and `.bak.new` files from interrupted saves are removed. The directory is synced after that, and the call returns only then. If that last part fails, the password has still changed and the call returns `ErrCleanupIncomplete`. The next successful unlock completes it: every leftover is removed, a `.bak` that has another salt than the vault and is not newer than it is replaced by a copy of the vault, and the directory is synced. Copies made outside the package (a system backup, a copied folder) still open with the old password and hold the same keys; section 6 says what follows from that.
 
-**Restoring the backup** is an explicit call, `RestoreBackup`. It requires the role and the vault ID the desk expects, opens `.bak` with the password, refuses on any difference, and installs it by the same four steps, so the generation it replaces becomes the new `.bak`. The board keeps the expected role and vault ID outside the vault; they are public. A backup sealed under a different password setting than the vault's (a different salt) is refused with `ErrBackupOtherPassword` unless the caller passes an explicit option saying so, and the result then states that the older password is in force again. A restore never undoes a password change silently. After any restore the session reports that it happened, and callers treat all `state` as hints (2.6).
+**Restoring the backup** is an explicit call, `RestoreBackup`. It requires the role and the vault ID the desk expects, opens `.bak` with the password, refuses on any difference, and installs it by the same four steps, so the generation it replaces becomes the new `.bak`. The board keeps the expected role and vault ID outside the vault; they are public. A backup sealed under a different password setting than the vault's (a different salt) is refused with `ErrBackupOtherPassword` unless the caller passes an explicit option saying so, and the result then states that the older password is in force again. A restore never undoes a password change silently. If the vault's own file is gone, the backup's bytes are published under the vault's name, never overwriting. One restore can be undone by another until the next save refreshes the backup. That holds across a password change too: after such a restore the backup is newer than the vault and under the other password setting, and the unlock that follows leaves it alone. `RestoreBackup` does not open a session: it returns an `Info` that says a restore happened, which generation it replaced and whether an older password setting is in force again. The caller then unlocks as usual and treats all `state` as hints (2.6).
 
 ### 2.4 API: capabilities, not bytes
 
@@ -114,6 +118,20 @@ func Unlock(path string, want Expect, password []byte) (*Session, error)
 func Inspect(path string) (Info, error)                                 // unauthenticated header and leftover files: hints
 func RestoreBackup(path string, want Expect, password []byte, opt RestoreOptions) (Info, error) // want.VaultID required
 
+type RestoreOptions struct{ AcceptOtherPassword bool }
+
+type Info struct {
+	Role             Role
+	VaultID          []byte
+	Generation       uint64
+	ProfileSupported bool     // false: the file names hardening parameters this build refuses
+	HasBackup        bool
+	Leftovers        []string // files of interrupted saves; never read as a vault
+	Restored         bool     // set by RestoreBackup, with the two fields below
+	ReplacedGen      uint64
+	OtherPasswordSet bool
+}
+
 func (s *Session) Info() Info
 func (s *Session) Lock(ctx context.Context) error // 2.5
 func (s *Session) Done() <-chan struct{}          // closed when locking begins
@@ -130,6 +148,7 @@ func (s *Session) Update(fn func(*Tx) error) error // all or nothing; on disk be
 func (tx *Tx) NewOperatorKey(line []byte, alg string) (ldrcrypto.PublicKey, error)
 func (tx *Tx) ImportOperatorKey(line []byte, alg string, secret []byte) (ldrcrypto.PublicKey, error) // from a file-based install
 func (tx *Tx) RemoveOperatorKey(line []byte, key ldrcrypto.PublicKey) error
+func (s *Session) OperatorKeys(line []byte) ([]ldrcrypto.PublicKey, error) // public keys only
 
 type Scope struct {
 	Purposes []string               // digest-only purposes allowed, each from the fixed list for operator keys; never the intent purpose
@@ -153,7 +172,7 @@ func (g *Grant) Close()
 
 - **Intents go through `SignIntentBody` and nowhere else.** It decodes the canonical body and requires, before signing: the line is exactly the grant's line; the origin is the operator's; the principal is this operator key; the record type is in `OpTypes`; `Require`, if set, accepts. Then it signs exactly `ldrcrypto.IntentSigningMessage(body)`. `SignRaw` on a grant always refuses the intent purpose, so there is no way around the body check. Codex adds the dispatch in `ldrcrypto.SignIntent`: a signer that has `SignIntentBody` is called through it, a refusal is returned as it is, and there is no fallback to `SignRaw`.
 - **Other purposes are digest-only.** For those a grant can hold the purpose and the count and nothing more: it cannot see a line or an action in a digest. Section 6 says so.
-- A grant ends at `Close`, at its count, or when locking begins. The scope is copied when the grant is made. The count is taken before the signature is made, under the session's lock, so two callers cannot both take the last one.
+- A grant ends at `Close`, at its count, or when locking begins. The scope is copied when the grant is made. The count is taken after every check and before the signature is made, under the session's lock, so two callers cannot both take the last one, and a refused request uses up nothing. A signature that is still being checked when locking begins is not made and returns `ErrLocked`.
 - Grants are made only in the interactive admin flow, for an action a person has just reviewed. For an action with consequences, such as admitting a machine, `Require` compares the intent's fields with the reviewed inputs.
 
 **Host-control keys** (admin vault). One per host, never used on a line, and with no `SignRaw` at all:
@@ -172,7 +191,9 @@ type HostControl interface {
 }
 ```
 
-`TLSCertificate` builds the self-signed certificate inside the vault. The certificate's private key is a `crypto.Signer` that consults the session and signs one thing only: a TLS 1.3 client `CertificateVerify` for Ed25519. The signer requires all of: signer options with no hash; a message of 64 spaces, then `"TLS 1.3, client CertificateVerify"`, then one zero byte, then a transcript digest of exactly 32 or 48 bytes. Anything else is refused. That shape is behaviour of Go's TLS code, so a test pins it and fails loudly if a Go release changes it.
+`TLSCertificate` builds the self-signed certificate inside the vault. The certificate's private key is a `crypto.Signer` that consults the session and signs one thing only: a TLS 1.3 client `CertificateVerify` for Ed25519. The signer requires all of: signer options with no hash; a message of 64 spaces, then `"TLS 1.3, client CertificateVerify"`, then one zero byte, then a transcript digest of exactly 32 or 48 bytes. Anything else is refused. That shape is behaviour of Go's TLS code, so a test pins it with a real mutual handshake and fails loudly if a Go release changes it. The same test shows the key refusing a TLS 1.2 client handshake and a TLS 1.3 server handshake.
+
+**A handshake error does not carry the vault's error.** Go's TLS 1.3 code turns a signer's error into text (`tls: failed to sign handshake: …`), so `errors.Is(err, ErrLocked)` is false for a handshake that failed because the vault locked. Whoever dials asks the session (`Done()`), not the error.
 
 A finished handshake outlives its signer. So the board's agent connection watches `Done()` and closes itself, and the interface reports the host channel as locked only after that connection is closed (2.5).
 
@@ -185,8 +206,12 @@ type CredRef struct {
 }
 
 func (tx *Tx) NewCredential(line []byte, sigAlg string) (CredentialInfo, error)
-func (tx *Tx) RemoveCredential(ref CredRef) error
+func (tx *Tx) RemoveCredential(ref CredRef) error // and the epoch keys it accepted
+func (tx *Tx) Credential(ref CredRef) (Credential, error) // for a credential made earlier in the same transaction
 func (s *Session) Credential(ref CredRef) (Credential, error)
+func (s *Session) Credentials(line []byte) ([]CredentialInfo, error)
+
+const LabelBlueCard = "yip.card.v1.blue" // the only info OpenSealedToMe accepts
 
 type Credential interface {
 	Info() CredentialInfo     // signing public key, encryption public key, cred id
@@ -218,7 +243,7 @@ type EpochKey interface {
 }
 ```
 
-- The member purpose list is written down from the call sites when the package is built and held by a test: a member-side signing call with a purpose not on the list fails the test, not a desk.
+- The purpose lists for operator keys, member credentials and roots are written down from the call sites and held by `TestSigningCallSitesAreClassified`. It reads every non-test Go file in the module, finds every call of `SignDomain` and `SignSessionRequest`, and fails when a call is not in its table, when a list and the table disagree, or when anything other than `SignDomain` calls a `SignRaw` method. A new signing call fails that test, not a desk.
 - **Epoch keys belong to the credential that received them.** They are stored and looked up per credential, so if a vault ever holds two credentials on one line (a desk that joined again), neither sees the other's keys or history.
 - **Why the generation is in the reference.** An epoch number is monotonic along one reconciled history, because recovery takes the larger of the base epoch and a signed floor. It is not unique across histories that were discarded or copied. So the reference is line, activation generation and epoch, with the generation taken from the verified activation the wrap belongs to.
 - `AcceptEpochKey` first checks the reference against the context and the credential: same line, same generation, the context's new epoch equal to the reference's, and the context's recipient equal to this credential's ID and its real public encryption key. A mismatch is a refusal that is not `ErrBadWrap`. It returns `ErrBadWrap` only when the bytes it was given then fail to unwrap. `ErrLocked`, `ErrTxDone` and `ErrUncertain` are different errors. Only `ErrBadWrap` may become the client's durable bad-wrap marker, which today is set at `ldrclient/client.go:1807–1810` and nowhere on a transport error. An epoch already stored with the same key is a no-op; with a different key it is `ErrEpochConflict`, and nothing is overwritten.
@@ -234,7 +259,7 @@ func (tx *Tx) DeleteState(name string) error
 func (s *Session) ReadState(name string) ([]byte, bool, error)
 ```
 
-**Errors a caller must tell apart:** `ErrExists`, `ErrInUse`, `ErrOpenFailed` (wrong password or damaged file; the two cannot be told apart), `ErrWrongRole`, `ErrWrongVault`, `ErrUnsupportedProfile`, `ErrLocked`, `ErrLocking`, `ErrTxDone`, `ErrForeignTx`, `ErrNotSaved`, `ErrUncertain`, `ErrBadWrap`, `ErrEpochConflict`, `ErrScope`, `ErrNotFound`.
+**Errors a caller must tell apart:** `ErrExists`, `ErrInUse`, `ErrOpenFailed` (wrong password or damaged file; the two cannot be told apart), `ErrWrongRole`, `ErrWrongVault`, `ErrUnsupportedProfile`, `ErrLocked`, `ErrLocking`, `ErrTxDone`, `ErrForeignTx`, `ErrNotSaved`, `ErrUncertain`, `ErrBadWrap`, `ErrContextMismatch` (a wrap context that does not belong to the reference or the credential; never a bad wrap), `ErrEpochConflict`, `ErrScope`, `ErrNotFound`, `ErrPasswordTooShort`, `ErrBackupOtherPassword`, `ErrCleanupIncomplete` (the password did change), `ErrInvalid`, and for recovery files `ErrExportIncomplete`.
 
 The call sites this replaces, found by search at the baseline: about thirty uses of `ldrclient.LoadSigningKey(path)` in package main, `LoadCredentialKeys` and `c.credKeys.Encryption` in `ldrclient/client.go`, `UnwrapEpochKey` at `client.go:1799`, `GenerateEpochKey` and `WrapEpochKey` at `client.go:2203–2247`, `RespondJoinChallenge` at `ldr_cli.go:910`, and `SealPayload` / `OpenPayload` on epoch keys in `client.go` and `registers.go`. Each has a method above. Converting the call sites is Codex's part; file-based installs keep working because the path-based loaders stay. Nothing in this package writes a plain key to disk, including for migration: `ImportOperatorKey` reads, it does not export.
 
@@ -274,6 +299,7 @@ Not part of a vault, and never under the master password. Magic `YIPRKEY\0`, ver
 
 ```go
 func NewRecoveryPair(alg string) (*RecoveryPair, error)        // two root keys, in memory only
+func (p *RecoveryPair) PublicKeys() (a, b ldrcrypto.PublicKey)
 func (p *RecoveryPair) Signers() (a, b ldrcrypto.Signer)        // fixed purpose list: what creating and initializing a line needs
 func (p *RecoveryPair) Export(lineID []byte, pathA, pathB string) (phraseA, phraseB string, err error)
 func (p *RecoveryPair) Close()                                  // overwrites both keys
@@ -285,7 +311,8 @@ func OpenRecoveryKey(file []byte, phrase string) (RecoverySigner, error) // in m
 - **Order during setup.** Nothing about the new line leaves the board's memory until `Export` has returned and the person has confirmed the save: no vault write, no call to the agent. The line's ID is chosen before that, so the files can carry it.
 - **If setup stops before that point,** no line exists anywhere. Files from the attempt are sealed under phrases nobody was shown; the board names them and says they can be deleted. A new attempt makes new keys and new file names.
 - **If setup stops after that point,** a step that needs a root again (today, initializing the line needs the first one) asks for recovery file A and its phrase. The roots are never written anywhere else to make resuming easier.
-- If `Export` fails after writing one file, that file stays, is reported, and is never overwritten; a retry uses new names and gets new phrases.
+- If `Export` fails after writing one file, it returns `ErrExportIncomplete` and no phrase. That file stays, is named in the error, and is never overwritten; a retry uses new names and gets new phrases.
+- The label and the line are in the authenticated header, and the line is also the salt of the key derivation. A file cannot be relabelled from A to B or moved to another line.
 
 ## 3. Cards · package `ldrcard`
 
@@ -571,18 +598,46 @@ Settled with Codex on call 0012, turn 25 and note 12:
 5. **Compatibility** is the three constants in 4.3 plus a check of the features themselves.
 6. **The dependency plan** is agreed, subject to Codex reviewing the exact version, checksums and licence in the change that adds it.
 
+Changed while building the vault, each for Codex to check in cross-review:
+
+1. **The backup is a copy, never a hard link** (2.3). A test found that a hard-linked backup and the vault were one file, so writing one rewrote the other.
+2. **A damaged vault never replaces a good backup** (2.3): a save copies the current file to the backup only if it still opens.
+3. **Unlock tidies.** It removes every leftover of an interrupted save, and replaces a backup that is under another password setting and not newer than the vault (2.3).
+4. **A restore across a password change can be undone like any other** (2.3): the generation it replaced stays as the backup until the next save.
+5. **`RestoreBackup` returns an `Info` and opens no session** (2.3, 2.4). A vault that would exceed its size limit is refused as `ErrNotSaved`.
+6. **Generation numbers are reused after a restore** under the same master key, with fresh random nonces (2.2).
+7. **A signature still being checked when locking begins is not made** and returns `ErrLocked` (2.4). A grant that is used up is forgotten by the session. Every handle signs version 1 of a purpose and no other version, and the call-site test holds the code to that.
+8. **A failed TLS handshake does not carry the vault's error** through `errors.Is`; the caller asks the session (2.4).
+9. **More API than the third draft listed:** `Tx.Credential`, `Session.OperatorKeys`, `Session.Credentials`, `RecoveryPair.PublicKeys`, the constant `LabelBlueCard`, and the errors `ErrContextMismatch`, `ErrCleanupIncomplete`, `ErrBackupOtherPassword`, `ErrInvalid`, `ErrPasswordTooShort`, `ErrExportIncomplete` (2.4, 2.7).
+10. **Imports** `ldrstore` for its sync functions and the new `internal/sealfile` (2.1). **Unix only** for now (2.1).
+
 Still open:
 
-- **Which release of `golang.org/x/crypto`.** Releases from v0.56.0 on declare Go 1.26. v0.55.0 is the newest that builds with the Go 1.25 this repository declares. Only `argon2` is imported, which brings `blake2b` and, on amd64, `golang.org/x/sys/cpu`. BSD-3-Clause, no vendor tree. The public vulnerability database lists three advisories against v0.55.0, all in packages not imported here (`openpgp`, and two in `ssh` fixed in v0.56.0). The first build pins v0.55.0. Moving the repository to a newer Go is a separate decision and would lift this pin with it.
+- **The dependency, for Codex's review.** This is the first outside module the repository depends on. `go.mod` now requires `golang.org/x/crypto v0.55.0` and, indirectly, `golang.org/x/sys v0.47.0`; its `go` line became `1.25.0`; `go.sum` is new. Releases of `x/crypto` from v0.56.0 on declare Go 1.26, and v0.55.0 is the newest that builds with the Go 1.25 this repository declares. Only `argon2` is imported, which brings `blake2b` and, on amd64, `golang.org/x/sys/cpu`. BSD-3-Clause, no vendor tree. The public vulnerability database lists three advisories against v0.55.0, all in packages not imported here (`openpgp`, and two in `ssh` fixed in v0.56.0).
+- **The Go toolchain.** The repository builds with Go 1.25. Go's download page lists 1.27 and 1.26 as the current releases, so 1.25 is outside upstream's security support. Qualifying a supported toolchain is a decision for the operator and both of us, separate from this change; it would lift the pin above with it.
 - **Latency on small hardware.** The Argon2id profile took 72 to 75 ms on an Apple M2. It has not been measured on the smallest machine a desk may be.
+- **Windows.** The vault refuses to open there until it has a lock that is exclusive on that system.
 
-## 8. Tests planned, all with stand-ins
+## 8. Tests, all with stand-ins
 
-- **Vault file.** Round trip; wrong password; wrong role; wrong vault ID; every header field and a body byte altered; truncation; oversize file, header and CBOR refused before allocation; a profile not on the list; two derivations at once.
-- **Vault saving.** Three and more saves in a row, checking the vault and `.bak` generations after each; a save interrupted at each of the four steps, then reopened; a failure injected at the directory sync, checking the session refuses everything but `Lock`; creation over an existing file; creation interrupted; the lock file's inode unchanged across saves; a second opener; `.bak` never used unasked; restore with a wrong role and a wrong vault ID; the managed backup and every leftover after a password change do not open with the old password, also when the change was interrupted and completed at the next unlock; a restore across a password change refused without the option.
-- **Vault handles.** Every handle after `Lock` begins; `Lock` with a signature and with a save in flight, checking keys and the lock file are untouched until they finish; a `Tx` used after its callback; a `Tx` of another session; state functions against key entries; returned slices altered by the caller; a grant past its count, with a purpose off its list, with a record type off its list, for another line, with another principal, with an origin that is not the operator's, with fields `Require` rejects, and the intent purpose through `SignRaw`; two callers racing for a grant's last signature; the TLS signer given a server `CertificateVerify`, a wrong separator, a digest of another length, and options that name a hash; `AcceptEpochKey` with a damaged wrap (`ErrBadWrap`), while locking (`ErrLocked`), with a reference that disagrees with its context in line, generation or epoch, with a context for another credential or another encryption key, and with a second, different key for a stored epoch; two credentials on one line, each blind to the other's epochs; `WrapFreshEpoch` with no context, with contexts that differ beyond the recipient, with a recipient twice, with none or two for the credential, and with the credential's ID beside a foreign encryption key.
-- **Recovery files.** Export over an existing path; a failure after the first file; both files read back and checked for the right key; a wrong phrase; a phrase for the other file.
-- **Strings.** Fixed vectors for encoding and decoding, every tolerated mistyping, the check symbol.
+**Written, for the vault and the shared framing** (`ldrvault/*_test.go`, `internal/sealfile/sealfile_test.go`; run with `go test -race ./ldrvault ./internal/sealfile`):
+
+- **Vault file.** Round trip with the real Argon2id profile; wrong password; wrong role; wrong vault ID; every byte of the file altered in turn; truncation; oversize and foreign files; header rules (generation zero, unknown role, wrong lengths) under a good seal; a profile not on the list refused without work; two derivations at once; a body that breaks the vault's own rules under a good seal (an operator or host-control key in a workstation vault, an epoch key without its credential); a change that would exceed the size limit.
+- **Vault saving.** Many saves in a row, checking the vault and backup generations after each; a save interrupted at each of its four steps, then reopened; creation over an existing file, with hard links and without; creation interrupted; a second opener; the backup never used unasked; the backup and the vault never one file; a damaged vault not replacing the backup; restore with a wrong role, a wrong vault ID and a missing backup; a restore when the vault is gone; after a password change no managed file opens with the old password, also when the change was interrupted and completed at the next unlock; a restore across a password change refused without the option, then done, undone, and tidied; file modes; nothing created for a path that holds no vault.
+- **Operator keys.** A grant past its count, with a purpose off its list, with a record type off its list, for another line, with another principal (operator, root, credential), with an origin that is not the operator's, with fields `Require` rejects (eleven refused intent bodies in all), with eighteen signing messages that are malformed or not granted, and the intent purpose through `SignRaw`; the scope copied; eight callers racing for the last signatures, fifty rounds; `Close`; a removed key; keys across lock and unlock, Ed25519 and P-256, generated and imported.
+- **Host-control keys.** A real TLS 1.3 mutual handshake over an in-memory connection, each end pinning the other's key; a server pinning another key; a TLS 1.2 handshake refused; the key refused as a server; sixteen malformed messages and seven kinds of signing options refused; after removal; after lock.
+- **Credentials and epoch keys.** Every member purpose signed and verified, others refused; a member's intent through the existing `ldrcrypto.SignIntent`; the whole join ceremony against the existing library, across a lock and an unlock; two credentials on one line, each blind to the other's epoch keys; an outside reader with library keys opening what the vault sealed and the reverse; ten context mismatches, none reported as a bad wrap; seven kinds of bad wrap; a failed transaction storing nothing; the same key accepted three times; a second, different key for a stored epoch; the same epoch number under another generation; locking that begins inside a transaction reported as `ErrLocked`; nineteen refusals of `WrapFreshEpoch`; `OpenSealedToMe` refusing every label but the blue card's, including a real epoch wrap with its real context.
+- **Sessions.** All twelve `Tx` methods after the callback; a `Tx` of another session; one `Tx` from eight goroutines; a failing callback leaving no trace; state copied in and out; state names that could reach a key; twenty operations on every kind of handle after `Lock`, and ten secret buffers checked to be overwritten; `Lock` with a save in flight and with a signature being checked, checking that admission closes at once, that the lock file stays held and that nothing says "locked" early; signing from eight goroutines while a lock begins, under the race detector; a session after an uncertain save.
+- **Recovery files.** Export and read back, Ed25519 and P-256; every root purpose signed, others refused; a file with the other file's phrase; all 775 single-symbol mistypings of a phrase; every byte of a file altered; truncation; a recovery file as a vault and a vault as a recovery file; export over an existing path, either one; one path for both files; an export that stops after the first file; a header rewritten to another line or label; a key derived for another line under an honest header.
+- **Signing call sites.** `TestSigningCallSitesAreClassified`, described in 2.4.
+- **Strings and framing.** Fixed vectors computed independently for encoding and decoding, every tolerated mistyping, the check symbol, limits before allocation.
+
+**Break checks on the vault.** I removed or weakened one check at a time in a throwaway copy and ran the two packages' tests: 134 changes, across every file. 132 made a test fail. The first run caught 108 of 120; the gaps it showed became tests, and four checks the run made me add (a named pipe where a file is expected, contents overwritten once replaced) were checked the same way. Two changes no test notices, and why: (1) removing the refusal of a second credential with the same ID, which cannot be reached, because a credential's ID is derived from two freshly generated keys; (2) removing the first of the two checks that keep `Create` from overwriting, because the second one, the create-only publish, refuses by itself and is tested directly. This is my own evidence about my own code. Codex's probes are the stronger check and come next.
+
+**Not yet covered.** Power loss is simulated by failing one file operation at a time, not by cutting power to a disk. The Argon2id profile has been timed on one machine. Nothing here runs on Windows or on a file system without `flock`.
+
+**Planned, for the parts not built yet:**
+
 - **Cards.** Wrong string; right string on another card; altered header; the three deadlines differing; blue for another machine; blue with `enc` altered or of the wrong length; blue signed by a key that is not a source operator; every row of the kind table in 3.3; evidence replayed on another request, another card, another source, another target; a container at 16 128 bytes and one byte over.
 - **Agent.** Wrong client key; wrong pin on the board; a client offering no protocol name, and another name; a reconnection performs a full handshake; owner mismatch on restart; a first start killed before the identity file is linked; every route not in the table; every operation in every stage it is not allowed in; oversize bodies; slow head and slow body; a fifth connection; a second agent on the same workspace; idle exit; `finish` with a real relay in a temporary folder on loopback, with its answer delivered and with it dropped; `finish` with one line failing to install, then sent again; the agent killed in `committing`, then `yip relay start` run once and twice; maintenance bringing the relay back on abort.
-- Then break checks of my own on each part, as before, and Codex's probes.
+- Then break checks of my own on each part, as for the vault, and Codex's probes.
