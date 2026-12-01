@@ -146,6 +146,24 @@ func dialOperatorPairSession(ctx context.Context, auth wizardAuthority) (*ldrcli
 	return cl, km, sc, nil
 }
 
+func wizardPairDeadline(ctx context.Context, auth wizardAuthority, ttl time.Duration) (uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cl, _, sc, err := dialOperatorPairSession(ctx, auth)
+	if err != nil {
+		return 0, err
+	}
+	defer cl.Close()
+	defer sc.Close()
+	expiry, err := sc.PairDeadline(ctx, ttl)
+	// Older relays supported absolute tickets of up to two hours. Preserve
+	// that workflow only when the authenticated relay lacks deadline support.
+	if errors.Is(err, ldrrelay.ErrPairDeadlineUnsupported) && ttl <= 2*time.Hour {
+		return uint64(time.Now().Add(ttl).UnixMilli()), nil
+	}
+	return expiry, err
+}
+
 func loadSavedReqSHA(path string) (*[32]byte, error) {
 	exists, err := wizardExists(path)
 	if err != nil || !exists {
@@ -491,7 +509,10 @@ func (w wizardArgs) pairInvite() (string, error) {
 	var ticket ldrclient.PairTicket
 	var encodedTicket string
 	if !hasTicket {
-		expiresMS := uint64(time.Now().Add(ttl).UnixMilli())
+		expiresMS, err := wizardPairDeadline(w.ctx, auth, ttl)
+		if err != nil {
+			return "", err
+		}
 		ticket, err = ldrclient.NewPairTicket(desc, expiresMS)
 		if err != nil {
 			return "", err
@@ -1137,11 +1158,6 @@ func (w wizardArgs) pairJoin() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	nowMS := currentUnixMS()
-	if nowMS >= ticket.ExpiresMS {
-		return "", errors.New("this pairing ticket has expired; ask the operator for a new invitation")
-	}
-
 	dialJoiner := func(origin ldrcrypto.RelayOrigin) (*ldrrelay.PairClient, error) {
 		dctx, cancel := context.WithTimeout(w.ctx, 15*time.Second)
 		defer cancel()
@@ -1176,6 +1192,9 @@ func (w wizardArgs) pairJoin() (string, error) {
 		}
 		if status != http.StatusOK || fRep.Class != "ok" || len(fRep.Invitation) == 0 {
 			return "", errors.New("invalid, expired, or closed pairing ticket")
+		}
+		if fRep.ExpiresMS != ticket.ExpiresMS {
+			return "", errors.New("pairing ticket expiry differs from the relay invitation")
 		}
 		invRaw, err := pm.Open(ldrclient.PairStepInvitation, fRep.Invitation)
 		if err != nil {

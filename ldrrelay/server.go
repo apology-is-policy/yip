@@ -324,7 +324,7 @@ func (s *RelayServer) handleLine(w http.ResponseWriter, r *http.Request) {
 		s.handleRegisterPut(w, lineID, cb, body, reqDigest)
 	case "register/list":
 		s.handleRegisterList(w, lineID, cb, body, reqDigest)
-	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel",
+	case "pair/deadline", "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel",
 		"pair/fetch", "pair/request", "pair/joiner-poll", "pair/proof":
 		s.handlePairEndpoint(w, r, lineID, cb, endpoint, body, reqDigest)
 	default:
@@ -556,6 +556,7 @@ func (s *RelayServer) handleAuth(w http.ResponseWriter, lineID []byte, cb [32]by
 	s.mu.Unlock()
 
 	w.Header().Set(waitCapabilityHeader, "1")
+	w.Header().Set(pairDeadlineCapabilityHeader, "1")
 	writeCBOR(w, http.StatusOK, ldrcrypto.Map{
 		{Key: "class", Value: "authenticated"},
 		{Key: "generation", Value: curGen},
@@ -998,16 +999,17 @@ type SessionClient struct {
 	principal  ldrcrypto.Principal
 	signer     ldrcrypto.Signer
 
-	raw         net.Conn
-	httpClient  *http.Client
-	transport   *http.Transport
-	closeConn   func()
-	cb          [32]byte
-	sessionID   []byte
-	gen         uint64
-	nextReqID   uint64
-	canWaitLine bool
-	mu          sync.Mutex
+	raw                  net.Conn
+	httpClient           *http.Client
+	transport            *http.Transport
+	closeConn            func()
+	cb                   [32]byte
+	sessionID            []byte
+	gen                  uint64
+	nextReqID            uint64
+	canWaitLine          bool
+	canQuotePairDeadline bool
+	mu                   sync.Mutex
 }
 
 func formatHostForURL(host string) string {
@@ -1420,6 +1422,7 @@ func (c *SessionClient) postRawCBOR(ctx context.Context, endpoint string, raw []
 	}
 	if endpoint == "session/auth" && resp.StatusCode == http.StatusOK {
 		c.canWaitLine = resp.Header.Get(waitCapabilityHeader) == "1"
+		c.canQuotePairDeadline = resp.Header.Get(pairDeadlineCapabilityHeader) == "1"
 	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes+1))

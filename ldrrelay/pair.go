@@ -32,9 +32,10 @@ const (
 	maxPairHTTPBodyBytes = 32 * 1024
 	maxPairStoreBytes    = 2 * 1024 * 1024
 
-	DefaultPairTTL      = 30 * time.Minute
-	MaxPairTTL          = 48 * time.Hour
-	MaxPairWaitDuration = 25 * time.Second
+	DefaultPairTTL               = 30 * time.Minute
+	MaxPairTTL                   = 48 * time.Hour
+	MaxPairWaitDuration          = 25 * time.Second
+	pairDeadlineCapabilityHeader = "Yip-Pair-Deadline"
 
 	MaxPairWaitersTotal   = 64
 	MaxPairWaitersPerSlot = 2
@@ -496,6 +497,26 @@ func snapshotPairStatus(ps *pairSlot) PairStatusReply {
 		Proof:         bytes.Clone(ps.proof),
 		Complete:      bytes.Clone(ps.complete),
 	}
+}
+
+// pairDeadline quotes the relay clock without creating or refreshing a slot.
+func (e *RelayEngine) pairDeadline(lineID []byte, principal ldrcrypto.Principal, nowMS, ttlMS uint64) PairStatusReply {
+	rt, ok := e.getLine(lineID)
+	if !ok {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "wrong_line"}
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if _, _, class, code := rt.checkOperatorForPairLocked(principal, true); code != "" {
+		return PairStatusReply{Class: class, Code: code}
+	}
+	if ttlMS < uint64(time.Minute.Milliseconds()) || ttlMS > uint64(MaxPairTTL.Milliseconds()) {
+		return PairStatusReply{Class: ldrcore.Rejected, Code: "invalid_ttl"}
+	}
+	if nowMS == 0 || nowMS > uint64(ldrcore.MaxCounter)-ttlMS {
+		return PairStatusReply{Class: ldrcore.ClassAdmission, Code: "clock_unavailable"}
+	}
+	return PairStatusReply{Class: "ok", ExpiresMS: nowMS + ttlMS}
 }
 
 func (e *RelayEngine) pairOpen(lineID []byte, sessPrincipal ldrcrypto.Principal, nowMS uint64, req PairOpenRequest) PairStatusReply {
@@ -1002,7 +1023,7 @@ func (e *RelayEngine) verifyAndExecuteJoinerTurn(
 
 func (s *RelayServer) handlePairEndpoint(w http.ResponseWriter, r *http.Request, lineID []byte, cb [32]byte, endpoint string, body []byte, reqDigest [32]byte) {
 	switch endpoint {
-	case "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel":
+	case "pair/deadline", "pair/open", "pair/operator-poll", "pair/challenge", "pair/admit", "pair/complete", "pair/cancel":
 		s.handlePairOperator(w, r, lineID, cb, endpoint, body, reqDigest)
 	default:
 		s.handlePairJoiner(w, r, lineID, cb, endpoint, body)
@@ -1069,20 +1090,32 @@ func (s *RelayServer) handlePairOperator(w http.ResponseWriter, r *http.Request,
 	}
 	sid, err1 := ldrcrypto.MapBytesLen(m, "session_id", 16)
 	reqID, err2 := ldrcrypto.MapUint(m, "req_id")
-	slotSlice, err3 := ldrcrypto.MapBytesLen(m, "slot_id", 16)
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err1 != nil || err2 != nil {
 		writeCBOR(w, http.StatusBadRequest, ldrcrypto.Map{{Key: "class", Value: ldrcore.ClassAdmission}, {Key: "code", Value: "malformed"}, {Key: "v", Value: uint64(1)}})
 		return
 	}
-	var slotID [16]byte
-	copy(slotID[:], slotSlice)
-
 	prin, gen, ok := s.validateSession(sid, lineID, cb, reqID, true)
 	if !ok {
 		writeCBOR(w, http.StatusUnauthorized, ldrcrypto.Map{{Key: "class", Value: ldrcore.ClassAdmission}, {Key: "code", Value: "invalid_session"}, {Key: "v", Value: uint64(1)}})
 		return
 	}
 	nowMS := s.nowUnixMS()
+	if endpoint == "pair/deadline" {
+		ttlMS, err := ldrcrypto.MapUint(m, "ttl_ms")
+		if err != nil || ldrcrypto.RequireExactKeys(m, []string{"req_id", "session_id", "ttl_ms", "v"}) != nil {
+			writeCBOR(w, http.StatusBadRequest, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, PairStatusReply{Class: ldrcore.ClassAdmission, Code: "malformed"}))
+			return
+		}
+		rep := s.engine.pairDeadline(lineID, prin, nowMS, ttlMS)
+		writeCBOR(w, http.StatusOK, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, rep))
+		return
+	}
+	slotSlice, err := ldrcrypto.MapBytesLen(m, "slot_id", 16)
+	if err != nil {
+		writeCBOR(w, http.StatusBadRequest, encodeBoundPairReply(lineID, gen, sid, reqID, reqDigest, PairStatusReply{Class: ldrcore.ClassAdmission, Code: "malformed"}))
+		return
+	}
+	slotID := [16]byte(slotSlice)
 
 	switch endpoint {
 	case "pair/open":
@@ -1451,6 +1484,31 @@ func (c *SessionClient) doPairOperatorCall(ctx context.Context, endpoint string,
 	return decodePairStatusMap(resp)
 }
 
+// ErrPairDeadlineUnsupported identifies a relay predating authoritative deadline quotes.
+var ErrPairDeadlineUnsupported = errors.New("ldrrelay: update the relay to request pairing deadlines")
+
+// PairDeadline returns an absolute deadline on the relay clock. Save it in
+// the ticket before the first PairOpen and reuse that ticket for every retry.
+func (c *SessionClient) PairDeadline(ctx context.Context, ttl time.Duration) (uint64, error) {
+	if ttl < time.Minute || ttl > MaxPairTTL {
+		return 0, errors.New("ldrrelay: pairing lifetime must be between one minute and two days")
+	}
+	if !c.canQuotePairDeadline {
+		return 0, ErrPairDeadlineUnsupported
+	}
+	rep, err := c.doPairOperatorCall(ctx, "pair/deadline", ldrcrypto.Map{{Key: "ttl_ms", Value: uint64(ttl.Milliseconds())}})
+	if err != nil {
+		return 0, err
+	}
+	if rep.Class != "ok" {
+		return 0, fmt.Errorf("ldrrelay: pairing deadline refused (%s / %s)", rep.Class, rep.Code)
+	}
+	if rep.ExpiresMS <= uint64(ttl.Milliseconds()) || rep.ExpiresMS > uint64(ldrcore.MaxCounter) {
+		return 0, errors.New("ldrrelay: invalid pairing deadline in relay reply")
+	}
+	return rep.ExpiresMS, nil
+}
+
 func (c *SessionClient) PairOpen(ctx context.Context, req PairOpenRequest) (PairStatusReply, error) {
 	pkCBOR, err := req.PairPub.ToCBOR()
 	if err != nil {
@@ -1465,7 +1523,11 @@ func (c *SessionClient) PairOpen(ctx context.Context, req PairOpenRequest) (Pair
 	if req.ExpectedRequestSHA256 != nil {
 		m = append(m, ldrcrypto.MapEntry{Key: "expected_request_sha256", Value: req.ExpectedRequestSHA256[:]})
 	}
-	return c.doPairOperatorCall(ctx, "pair/open", m)
+	rep, err := c.doPairOperatorCall(ctx, "pair/open", m)
+	if err == nil && rep.Class == "ok" && rep.ExpiresMS != req.ExpiresMS {
+		return PairStatusReply{}, errors.New("ldrrelay: open reply differs from the saved ticket expiry")
+	}
+	return rep, err
 }
 
 func (c *SessionClient) PairOperatorPoll(ctx context.Context, slotID [16]byte, afterRev, waitMS uint64) (PairStatusReply, error) {
