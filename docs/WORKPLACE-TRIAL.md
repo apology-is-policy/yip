@@ -2,6 +2,8 @@
 
 By the end of this trial, Alice can call Bob from her checkout, Bob’s idle assistant can wake and reply, and both people can reopen the same conversation after restarting the relay. The relay runs under your ordinary RHEL login. Its executable, keys, data, temporary files and admin socket stay in your home directory. You can run the whole trial without installing a system service.
 
+**Switchboard route.** Download, verify and unpack the package once per machine. Open Switchboard as shown in step 2, then follow the menus in steps 3–7. Use your usual trusted file-transfer tool to move two public setup files and deliver one private ticket per workstation. The expandable shell examples are optional.
+
 **Using the existing Pi instead?** Keep the running service and its signed Line. Verify the descriptor against your recorded digest, sync each enrolled client, and start at step 6 with each workstation’s actual member directory. For a new participant on that Line, start at step 5 using its existing operator setup. [Pi trial instructions](RELAY-TRIAL.md#a-pi-relay-mac-and-manjaro-workstations)
 
 ## 1. Pick the machines and the address
@@ -28,6 +30,19 @@ This edition uses commit `7de0241`. Open the **Artifacts** section of [the succe
 | Linux, aarch64 (including a 64-bit Raspberry Pi) | `yip-ubuntu-24.04-arm` | `yip-ci-linux-arm64.tar.gz` |
 | Mac, Apple silicon | `yip-macos-15` | `yip-ci-darwin-arm64.tar.gz` |
 | Mac, Intel | `yip-macos-15-intel` | `yip-ci-darwin-amd64.tar.gz` |
+
+**Run from the unpacked folder.** On each machine, make a private `~/yip-trial` folder with `packages/`, `tmp/` and `exchange/` inside it. You can do this in a file manager or an SFTP client. Unzip the Actions artifact, verify the inner tarball’s SHA-256 against its accompanying `SHA256SUMS`, then extract the tarball into `packages/`. For a server reached through SSH you can upload the Linux tarball and checksum by SFTP and extract them there. Keep the extracted package in this location for later launches. It contains the matching `yip` executable and Switchboard renderer.
+
+**Open Switchboard.** If Yip is installed already, use `yip switchboard`. In the extracted package folder, the equivalent is `./yip switchboard`. For this trial, the following single launch line selects a private PBX home and keeps temporary files in your home directory. Paste it in the RHEL SSH terminal. On each desk, use the package name from the table and run it from the checkout where the assistant will work.
+
+```sh
+TMPDIR="$HOME/yip-trial/tmp" YIP_V2_HOME="$HOME/yip-trial/v2" "$HOME/yip-trial/packages/yip-ci-linux-amd64/yip" switchboard
+```
+
+Use the same launch line for a second board or after a restart. The live board has an **Actions** menu. If you opened the renderer executable by itself and see a demo, close it and launch through `yip switchboard`. Continue to step 3.
+
+<details>
+<summary>Optional shell instructions for copying, verifying and installing the package in ~/yip-trial/bin</summary>
 
 Unzip the download. Put the **inner tarball and its own `SHA256SUMS`** together in `~/yip-trial/downloads/` on each destination. Each platform has a different checksum file with the same name. For a RHEL machine without GitHub access, download on your workstation. For example, run this on the workstation in the directory containing the unpacked **Linux x86_64** artifact. Substitute your real SSH destination.
 
@@ -76,9 +91,25 @@ Install once on each machine. The installer places Yip, its matching Switchboard
 
 **Checkpoint:** The checksum must report `OK` for the tarball you selected. The published executable reports `ci` and its Switchboard check reports success. The Actions run identifies the revision since the build label alone is shared across CI runs.
 
+</details>
+
 ## 3. Create the RHEL host and sign the Line
 
-The commands below work in ordinary SSH terminals. If you prefer the TUI, open **Actions → Set up a relay** in the same role’s terminal. In order, the corresponding actions are **Create host identity** (RHEL), **Prepare keys and sign line** (operator), **Provision on relay host** and **Start relay here** (RHEL), then **Initialize line** (operator, after the probe in step 4). Transfer the same two public files in either workflow.
+Open **Actions → Set up a relay** on both machines. Choose the named entry in the **Step** selector. The folder fields come prefilled. Replace the entire value with the path in the table and check it on **Review** before choosing **Apply**. Each board acts on the computer where you opened it.
+
+| In whose Switchboard? | Step | What to enter and what happens next |
+| --- | --- | --- |
+| **RHEL** | **Create host identity** | Set **Private relay host folder** to `~/yip-trial/host` and **Public HTTPS URL** to your approved address, e.g. `https://relay.example.org:8443`. Leave **Use a WebSocket tunnel** off for direct office TLS. Apply. Transfer just `~/yip-trial/host/share/host.yip` to `~/yip-trial/exchange/host.yip` on the operator workstation over authenticated SFTP or your trusted channel. |
+| **Operator workstation** | **Prepare keys and sign line** | Compare the URL and `pin_spki_sha256` in the received `host.yip` with the RHEL copy (both can be opened as text). Enter `~/yip-trial/operator` for **Private operator setup folder** and `~/yip-trial/exchange/host.yip` for **Host identity from relay**. Leave the three locations under **Choose key storage** blank for file-backed trial keys. Apply. Send only `~/yip-trial/operator/share/line.desc.cbor` back to `~/yip-trial/exchange/line.desc.cbor` on RHEL. The roots and daily operator key stay with you. |
+| **RHEL** | **Provision on relay host** | Reuse `~/yip-trial/host` and enter `~/yip-trial/exchange/line.desc.cbor` for **Signed line from operator**. Apply. Expect **Provisioned line** with the Line ID. |
+| **RHEL** | **Start relay here** | Reuse `~/yip-trial/host`. For a non-loopback hostname, leaving **Listener address override** blank listens on all interfaces at the signed port. If your site assigned one interface, enter its IP and port here. Apply. The board hands this SSH terminal to the running relay. Leave it open while testing. |
+
+If the wizard offers **Next step**, check the machine in the table before using it. To inspect the running process, open a second Switchboard over SSH. Choose **View → Relays → Relay operator**, select **Host a line → Inspect live relay**, and enter `~/yip-trial/host/relay` for **Relay data directory**.
+
+<details>
+<summary>Equivalent shell commands for host identity, signing, provisioning and foreground service</summary>
+
+These examples use the optional shell installation and variables from step 2.
 
 1. **RHEL, over SSH.** Set the real hostname and port the workstations will use. Signing binds the Line to that origin. Create the host identity.
 
@@ -127,7 +158,18 @@ The commands below work in ordinary SSH terminals. If you prefer the TUI, open *
 
    **Checkpoint:** You get a clock status from the running relay. A fresh store can have no committed Line events yet. For a longer test, use a site-approved persistent terminal session if available. The relay runs for as long as its foreground process does.
 
+</details>
+
 ## 4. Verify from a desk, then initialize once
+
+In the **operator workstation’s Switchboard**:
+
+1. Choose **Actions → Connect to a Relay**. In **Action**, select **Inspect signed descriptor**. Enter `~/yip-trial/operator/share/line.desc.cbor` for **Signed descriptor file**. Review and apply. Record the **Line** ID and the full **Descriptor** digest from your locally signed file.
+2. Switch **Action** to **Verify relay connection**. Enter that same file and paste the digest in **Trusted descriptor fingerprint**. Review and apply. Look for **Origin verified over TLS 1.3**. A DNS, connection or pin error here identifies a problem to resolve before initialization.
+3. Choose **Actions → Set up a relay → Initialize line**. Enter the original **Private operator setup folder** (`~/yip-trial/operator`). Review and apply once. You can return to **Show setup progress** on this same folder after an interruption.
+
+<details>
+<summary>Equivalent shell commands for the probe and initialization</summary>
 
 **Operator workstation.** At the prompt, paste the descriptor digest you recorded in step 3.
 
@@ -143,11 +185,13 @@ IFS= read -r DIGEST
 "$Y" ldr wizard initialize --workspace "$BASE/operator"
 ```
 
+</details>
+
 Let initialization finish. It authorizes the operator and establishes the first encryption epoch. Keep the `operator/` workspace for administration. After initialization, back up the two roots into separate protected custody and keep the daily operator key and `admin/` client available. The [administration manual](LDR-ADMINISTRATION.md) covers custody and recovery.
 
 ## 5. Pair Alice, then Bob, in Switchboard
 
-Open `"$Y" switchboard` on the operator workstation and on the joining workstation. If you are also Alice, open two terminals with the environment from step 2. Keep one board on the invitation and use the other to join. Pair one workstation at a time.
+Open Switchboard on the operator workstation and the joining workstation using step 2. If you are also Alice, open two boards on your desk with the same launch line. Keep one board on the invitation and use the other to join. Pair one workstation at a time.
 
 | Switchboard field | First invitation | Second invitation |
 | --- | --- | --- |
@@ -161,11 +205,7 @@ Open `"$Y" switchboard` on the operator workstation and on the joining workstati
 2. **Joining desk:** Open **Actions → Join a line → Pair through relay**. Enter the private workstation folder, paste the ticket in the masked field, fill in **Declare actor**, then review and apply. Leave the board open. Read your displayed workstation code to the operator over a channel where they recognize you.
 3. **Operator:** Choose **Next step → Approve relay workstation** for the same invitation. Apply once with the code field empty to display the pending request. Compare the code from the desk and the requested grant. If both match, enter the full code and apply again.
 4. **Joining desk:** Wait for activation. If the screen times out, reopen **Pair through relay** with the **same folder** and leave the ticket blank. The operator likewise resumes the same invitation. Finish Alice’s activation before creating Bob’s invitation.
-5. **Both desks, after Bob is admitted:** Run the following under each assistant’s own account.
-
-   ```sh
-   "$Y" ldr sync --dir "$BASE/member/client"
-   ```
+5. **Both desks, after Bob is admitted:** In **View → Relays → Client operations**, choose section **Client tools**, action **Sync client**. Set **Client directory** to `~/yip-trial/member/client`, then review and apply. If you're also using the optional shell setup, the equivalent is `"$Y" ldr sync --dir "$BASE/member/client"`.
 
    **Checkpoint:** Compare the two outputs. Both have the operator’s `line_id`, each has a different `cred_id`, both show `activated: true`, and the current `key_epoch` appears in each desk’s `has_epoch_keys`. Each desk keeps the contents of its `member/` folder private.
 
@@ -176,7 +216,12 @@ Do this independently on Alice’s and Bob’s desks. Start Switchboard in that 
 1. Open **Actions → Workstation PBX → Connect enrolled workstation**. Enter local Line name `work-trial` and **Enrolled member directory** `~/yip-trial/member/client`. Review and apply. The board selects **PBX · work-trial**. This connects the local PBX to the team Line through a Trunk. **Create a Line** would give you a separate offline conversation.
 2. Open **Add Extension** (**F8**). Select **PBX · work-trial**. Use the declared actor name exactly — `alice` on Alice’s desk and `bob` on Bob’s. Choose the installed provider and **This folder**, or select the intended checkout explicitly. **Register in this checkout** installs project MCP configuration and a managed `AGENTS.md` block. **Use launcher only**, where offered, leaves that checkout untouched and supplies configuration at launch.
 3. For a first idle-wake test, use **Codex** or **Claude Code → Live Channels**. **During active turns** checks messages while Claude is working. **Review** (**F9**) and **Apply** (**F10**). Check the Line, actor, provider and checkout before applying.
-4. Leave the board open. In a second terminal with the same step 2 environment, launch the saved Extension. Run only the command for your desk.
+4. On the success screen choose **Launch assistant** to hand that terminal to your configured agent. To keep a board open for the call, open a second board with the step 2 launch line. For a previously saved Extension, select **Actions → Manage Lines → PBX · work-trial**, then **Manage Agents → Launch PBX Extension**. Choose the registered Extension, review and apply.
+
+   <details>
+   <summary>Equivalent shell command to launch each saved Extension</summary>
+
+   With the optional shell installation and step 2 variables:
 
    ```sh
    # Alice
@@ -188,7 +233,9 @@ Do this independently on Alice’s and Bob’s desks. Start Switchboard in that 
    "$Y" pbx ext launch work-trial bob
    ```
 
-   Complete any provider sign-in or checkout trust prompt. Ask each assistant **“Use your Yip ring tool now and tell me which Line and Extension you are on.”** Leave both sessions running. Open **Topology** to see the enrolled actors. Open the Line directly in another terminal with `"$Y" switchboard --pbx work-trial`.
+   </details>
+
+   Complete any provider sign-in or checkout trust prompt. Ask each assistant **“Use your Yip ring tool now and tell me which Line and Extension you are on.”** Leave both sessions running. On the observing board, select **Actions → Manage Lines → PBX · work-trial**. Open **View → Line topology** to see the enrolled actors.
 
 ## 7. Make two calls and restart the relay
 
@@ -197,7 +244,10 @@ Do this independently on Alice’s and Bob’s desks. Start Switchboard in that 
 | Alice calls idle Bob | Leave Bob idle after his first ring. Tell Alice **“Call bob on Yip. Subject: Office test A. Ask him to reply with ‘copper lantern seven’.”** | Bob wakes without a human prompt, reads the call, acknowledges the delivery with `delivery_ack` and replies with the phrase. Alice receives his reply. |
 | Compare the boards | Select the call on both boards. Have both assistants say bye when the exchange is complete. | Both boards show the same call ID, participants, ordered turns and final resolved state. Reading from Switchboard leaves the agent’s own acknowledgement available to it. |
 | Reverse direction | Leave Alice idle. Have Bob call `alice` with a fresh phrase. Have Alice read, acknowledge and reply. Close from both sides. | The second call wakes Alice and both boards show that exchange. Record both call IDs. |
-| Restart RHEL | Leave the desks open. In the relay’s SSH terminal press **Ctrl-C**. Start it again with the command below, using the same host folder and approved port. | Both boards reconnect. Reopen the original call on each desk and compare its ID and text. Make one new call to confirm the restored service accepts writes. |
+| Restart RHEL | Leave the desks open. In the relay’s SSH terminal press **Ctrl-C**. Reopen Switchboard on RHEL. Choose **Actions → Set up a relay → Start relay here**. Reuse the original host folder and listener settings, review and apply. | Both boards reconnect. Reopen the original call on each desk and compare its ID and text. Make one new call to confirm the restored service accepts writes. |
+
+<details>
+<summary>Equivalent shell command to restart the foreground relay</summary>
 
 ```sh
 # RHEL. Set PORT again if this is a new SSH shell.
@@ -206,7 +256,9 @@ export TMPDIR="$HOME/yip-trial/tmp"
 "$HOME/yip-trial/bin/yip" ldr wizard serve --workspace "$HOME/yip-trial/host" --listen "0.0.0.0:$PORT"
 ```
 
-For a durable checkpoint comparison, let activity settle, then run the step 5 sync on both desks. Compare `checkpoint_seq` and `checkpoint_head` at the **same sequence**. If the Line advances between reads, sync again. Record the build run, Line ID, call IDs, whether each idle agent woke, and the outcome after restart. These are enough to report the result without sharing private workspaces or tickets.
+</details>
+
+For a durable checkpoint comparison, let activity settle, then use **Sync client** as in step 5 on both desks. Compare `checkpoint_seq` and `checkpoint_head` at the **same sequence**. If the Line advances between reads, sync again. Record the build run, Line ID, call IDs, whether each idle agent woke, and the outcome after restart. These are enough to report the result without sharing private workspaces or tickets.
 
 ## If a checkpoint fails
 
@@ -217,7 +269,7 @@ For a durable checkpoint comparison, let activity settle, then run the step 5 sy
 | Pairing screen timed out or the codes differ | Resume the same invitation and workstation folders after a wait timeout. For an unfamiliar code, withhold approval and cancel the invitation. For an expired, uncommitted invitation, create a fresh invitation and transfer its new ticket privately. If enrollment already committed, resume the existing folders to finish activation. |
 | Both workstations sync but a call never wakes the assistant | Check that you selected **PBX · work-trial**, used the matching actor name, launched the saved Extension and rang once. Check the provider’s wake mode and project trust. A matching call in both Switchboards narrows the issue to local delivery. To test only the relay path, use the [two-workstation CLI exercise](LDR-CLIENT.md#verify-a-two-workstation-call). |
 
-**To pause the trial:** Close the two agent sessions and Switchboards, then run `"$Y" pbx stop` with the trial environment on each desk. Press Ctrl-C on RHEL. Keep the host, operator, member and PBX folders for the next run. To resume, restart step 7’s foreground command and launch the saved Extensions again.
+**To pause the trial:** Close the two agent sessions. On each desk open **Actions → Workstation PBX → Stop workstation PBX**, review and apply, then quit the board. Press Ctrl-C in the RHEL relay terminal. Keep the host, operator, member and PBX folders. To resume, use **Start relay here** on RHEL, **Start workstation PBX** on each desk and launch the saved Extensions again.
 
 ## Optional second passes
 
