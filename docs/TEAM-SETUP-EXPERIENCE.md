@@ -1,216 +1,296 @@
 # Team setup · the experience we propose
 
-**Status: proposed; member pairing prototyped locally, full experience not shipped.** This is a design for the operator to review before anything is built. Written on 2026-12-01 by Fable and reviewed by Codex on Yip call 0012, who approved it as a joint proposal. Where the two of us differ, both views are shown under "Choices for you". Today's flow is the one in [the workplace trial guide](WORKPLACE-TRIAL.md).
+**Status: proposed, second version. Nothing in it is built.** Pairing through the relay exists today in the command line and the current forms. The guided pairing of the first version exists only as Codex's local prototype. The agent, admin mode, the vaults and cards are proposals. This version replaces the one at commit `6de2aea` after the operator's review on 2026-12-01. It follows the operator's own outline: an installation agent on the host instead of SSH from the board, an admin mode, an encrypted vault, and invitation cards. Written by Fable; Codex reviewed the draft on Yip call 0012 and agreed to present it as a joint proposal. Where the two of us differ, both views are under "Choices still open". Today's flow is the one in [the workplace trial guide](WORKPLACE-TRIAL.md).
 
 The screens below are sketches of content and order. They are not exact renderings of Switchboard.
 
-## The idea in three sentences
+## The idea
 
-Every machine has to be trusted once, and that first trust has to come from somewhere you already trust: your SSH login for a server, a private message to a colleague for their desk. Yip should ask a person only for what a person alone knows (where the relay goes, whose desk this is) or alone can vouch for (that the desk asking to join is the one you meant). Everything else, meaning every file carried, folder retyped and fingerprint copied from one Yip screen into another, Yip does itself, and once a machine is on the line it does it over the line.
+Three places, and each holds only what it needs.
+
+| Place | What it holds | What it can do |
+| --- | --- | --- |
+| The relay host | The relay and its TLS key | Carry and order what members send. It holds no key that can admit, remove or change anything. |
+| Your laptop, in the **admin vault** | The key that signs who is on a line, and the key that controls the host agent | Everything that changes a team. Only while you have unlocked it. |
+| Each desk, in its **workstation vault** | That desk's own membership keys | Take part in the lines it was admitted to. |
+
+Two things exist only for a while. The **installation agent** runs on the host while you do host work, and is gone afterwards. A **card** is a one-time, expiring permission to ask to join, carried as one file.
+
+## Decided
+
+By you:
+- The board does not reach the host over SSH. You log in, copy one file over and start the agent yourself.
+- Secrets live in an encrypted vault file under a master password.
+- Invitations are cards, one file each, opened with a string sent another way. A red card brings a new machine onto a named line. A blue card invites a machine that is already on one of your lines to another.
+- You confirm every request from a red card before it is admitted.
+- A colleague can use a card while your laptop is closed. Joining completes when you next unlock admin mode, provided that is before the card expires. Today a card lives 30 minutes by default and 2 hours at most (choice C5).
+
+By us, where you left it to us:
+- The agent is told your admin public key when you start it, and accepts nobody else. No secret travels in either direction (reasons under "What replaces each check").
 
 ## Today and proposed, counted
 
 | Stage | Today | Proposed |
 | --- | --- | --- |
-| Relay on the RHEL host | 7 form submissions on two machines, 2 file transfers by SFTP, a 64-character pin compared by eye, a 64-character digest recorded and pasted | 1 form on your desk with 3 fields, then it runs to the end; plus one decision about the recovery keys, which is new |
-| Your own desk joins | You open two boards and pair with yourself: invite, ticket, join, code, approve twice, sync | 1 form with 2 fields, both suggested |
-| A colleague's desk | Operator: 1 form with 5 fields, send a ticket, open Approve twice, retype a 24-character code. Colleague: 1 form with 3 fields, read the code aloud. Both: find the client folder and Sync | Operator: 1 field, copy the invitation, confirm the code once. Colleague: paste the invitation, name the assistant |
-| Each assistant | 2 forms; the line name is invented, the client folder and the assistant's name are typed again | 1 form, prefilled; confirm |
-| Folders a person has to choose or remember | 5 kinds (host, operator, invitation, member, exchange) | none |
+| Relay on the RHEL host | 7 form submissions on two machines, 2 file transfers by SFTP, a 64-character pin compared by eye, a 64-character digest recorded and pasted | Copy one file to the host. 1 form with 2 fields, one command pasted on the host, one line pasted back. |
+| Your own desk joins | You open two boards and pair with yourself | 1 form with 2 suggested fields |
+| A colleague's desk | Operator: 1 form with 5 fields, send a ticket, open Approve twice, retype a 24-character code. Colleague: 1 form with 3 fields, read the code aloud. Both: find the client folder and Sync | Operator: 1 field, send a file and a string by two routes, confirm once. Colleague: choose the file, enter the string, name the assistant |
+| Each assistant | 2 forms; names and folders typed again | 1 prefilled form |
+| Folders a person has to choose or remember | 5 kinds | none |
+| New in the proposed flow | | A master password on each desk; two recovery files to save when a line is created |
 
-Installing Yip on each machine is not in this table. It is choice D1.
+## Scene 1 · Admin mode
 
-## Before you start
-
-- Yip is on your desk and on the relay host (choice D1 covers the host).
-- You can already log in to the relay host with SSH from this desk, and this desk already knows the host's key. Yip never accepts a new or changed host key for you.
-- You know the name and port your desks will use to reach the relay.
-- You do not need to know how your site's SSH login works. If it asks for something, it asks you directly (see Scene 1).
-
-## One place to start and to come back to
-
-**Actions → Team setup.** It is also what an empty Switchboard shows.
+**Team → Administration → Unlock.** The first time, creating the vault is an explicit step.
 
 ```
-Team setup
-  Set up a team             You will run the relay on a server you can log in to.
-  Join with an invitation   Someone sent you an invitation.
-  Resume setup              work-trial · stopped at "Check the relay from this desk"
+Admin mode
+  No admin vault on this desk.
+  [Create an admin vault]               for a new operator
+  [Recover a line with a recovery key]  if the vault you had is lost
 ```
 
-**Resume setup** appears only when something is unfinished. Once a team exists, the same entry opens the team's page, which says where each thing stands and what is being waited for.
-
 ```
-Team · work-trial
-  Relay          https://rhel-build:8443    running · reachable from this desk
-  Recovery keys  awaiting storage           [Put them away…]
-  This desk      alice-pc                   connected · assistant alice (Codex)
-  Workstations   bob-pc                     invited · waiting for Bob · expires 14:32
-
-  [Invite a colleague]   [Add an assistant]   [Relay…]
+Create an admin vault
+  Master password      ••••••••••••
+  Again                ••••••••••••
+  This password cannot be reset. If it is lost, the vault cannot be opened again;
+  a recovery key lets a new vault take over each line.
+                                                              [Create]
 ```
 
-## Scene 1 · Set up a team (your desk; the server is reached for you)
+Afterwards it asks for the password and nothing else.
 
-One form.
+- The board shows **Admin unlocked** for as long as it is, with **Lock** always in reach.
+- It locks by itself after 10 minutes without a key press from you, and when the board is closed. Activity on the line does not keep it open.
+- After a lock, an approval you had on screen is checked again against the exact request before anything is signed, and a change that was in flight is looked up before it is retried.
+- The password is typed into a masked field. It never appears in a command line, a log or a form's history. The same holds for card strings and recovery phrases.
+
+A vault that should be there and is not is never replaced silently. The board says so and offers **Locate it** or **Recover a line with a recovery key**. Creating a fresh one would make this desk a different operator.
+
+## Scene 2 · Install a relay
+
+**Before you start:** you have copied the agent file for the host's platform to the RHEL host yourself, and checked it against its published checksum. The file is both the agent and the relay, so nothing else is downloaded or uploaded later.
+
+In admin mode, **Install a relay**.
 
 ```
-Where will the relay run?
-  Team name            work-trial
-  Trusted SSH login    me@rhel-build              the login you already use for it
-  Address for desks    https://rhel-build:8443    suggested from the login; edit it if
-                                                  desks reach the server by another name
+Install a relay
+  Address for desks    https://rhel-build:8443     the name and port your desks will use
+  First line           work-trial                  a name for the team
+                                                              [Next]
+```
+
+The board gives you the command to start the agent. It contains your complete admin public key, which is not a secret. The command name and the agent's output below are illustrations; no such program exists yet. Long values are shortened here for print, and **Copy** always takes the full value.
+
+```
+Start the agent on the host
+  Log in to rhel-build and run, in the folder where you put the file:
+
+    ./yip-ria --owner yip-admin:9f3c51d2…a07e --address rhel-build:8443     [Copy]
+
+  It will print one line beginning yip-ria://  Paste it here.
+
+  Line from the agent   yip-ria://rhel-build:8443#b41e77a0…3c96
                                                               [Review]
 ```
 
-Review says what will happen and on which machine, before anything happens.
+On the host, the agent says what it is and what it will accept. Its line carries the address it can be reached at and the full fingerprint of its key.
 
 ```
-Review · Set up a team
-  On the relay host, as me@rhel-build, inside your home folder only
+$ ./yip-ria --owner yip-admin:9f3c51d2…a07e --address rhel-build:8443
+Yip relay installation agent · build 2026-12-01 · home folder only, no root
+Accepting one administrator: yip-admin:9f3c51d2…a07e
+Paste this line into your Switchboard:
+
+  yip-ria://rhel-build:8443#b41e77a0…3c96
+
+Waiting. This agent exits when the installation finishes, or after 15 minutes idle.
+```
+
+Review, then it runs. It stops once, for the recovery keys.
+
+```
+Review · Install a relay
+  On rhel-build, through the agent you started, inside your home folder only
     1  Create the relay's identity. Its TLS key is made there and stays there.
-    4  Accept this team's signed line.
-    5  Start the relay on port 8443 under your login. No service, nothing needs root.
+    5  Accept the signed line.
+    6  Start the relay on port 8443. The agent then exits.
   On this desk
-    2  Create two recovery keys and your daily operator key.
-    3  Sign the line for https://rhel-build:8443.
-    6  Check that this desk can reach the relay.
-    7  Initialize the line.
-  Two public files cross, one each way. No private key leaves either machine.
-                                                      [Back]   [Set up relay]
+    2  Create the line's signing key in the admin vault, and two recovery keys.
+    3  Save the two recovery keys to files you choose. You will be asked.
+    4  Sign the line.
+    7  Check that this desk can reach the relay.
+    8  Initialize the line.
+  No private key leaves either machine.
+                                                      [Back]   [Install]
 ```
 
-Then it runs, and you watch.
+The recovery keys are saved at the moment the line is created, before anything relies on them.
 
 ```
-Set up a team · work-trial
-  ✓ Reached rhel-build as me, with the host key this desk already trusts
-  ✓ Found Yip on the host
+Save the recovery keys
+  Two recovery keys were created for work-trial. Either one lets a new admin vault
+  take over this line if this laptop or its master password is lost. They are never
+  kept under the master password: losing the vault is exactly when you need them.
+
+  First key    save to   /Volumes/…/work-trial-recovery-1.yipkey     [Choose…]
+               phrase    K7QF2-M9XTD-4HWPA-R6C8N-JZ3VE                shown once
+  Second key   save to   …                                            [Choose…]
+               phrase    …
+
+  Each file opens only with its own phrase. Keep each file apart from its phrase,
+  and the two keys apart from each other.
+                                                              [Save and continue]
+```
+
+The board writes both files, reads them back to be sure they were saved, and only then goes on. The vault keeps a note that they exist and where you said you put them, never the keys. If you are interrupted before the files are saved, nothing has used those keys yet and **Resume** makes new ones. If you are interrupted later, before the line is initialized, **Resume** asks for the first file and its phrase to finish.
+
+```
+Install a relay · work-trial
+  ✓ Connected to the agent; its key matches the line you pasted
+  ✓ Agent and this board are the same build
   ✓ Relay identity created on the host
-  ✓ Keys created and line signed on this desk
-  ▸ Starting the relay on the host…
+  ✓ Line keys created on this desk
+  ✓ Recovery keys saved to two files and read back
+  ✓ Line signed and accepted by the host
+  ▸ Starting the relay; the agent is closing…
   · Check that this desk can reach the relay
   · Initialize the line
 ```
 
-**If your login asks for a password, a one-time code or a touch**, the board steps aside once and your system's own `ssh` asks you in the terminal. Yip does not see what you type. That one authenticated connection is then shared by every step, where your site's SSH settings allow it, and closed when setup ends. An SSH window you happen to have open is not used for this. If your site requires a fresh sign-in after some time, `ssh` asks you again.
+The agent offers a fixed list of operations: create the identity, accept a signed line, start, stop, report status. It cannot run a command or write a file of your choosing. If a step fails, the board says what was seen on each side and one next check, and **Resume** continues from that step.
 
-**If the host's key is unknown to this desk or has changed**, the board stops and changes nothing. You verify the key outside Yip, as your site requires, by connecting once yourself, and then start again.
-
-If a step fails, it stops there, says which connection failed and what to check, and keeps everything done so far. **Resume setup** continues from that step.
-
-```
-  ✗ This desk cannot reach https://rhel-build:8443
-    Seen from the host, over SSH    relay running, listening on 0.0.0.0:8443
-    Seen from this desk             rhel-build resolves to 10.0.4.17 · connection refused
-    The host answered and turned the connection away. That can be a host firewall
-    rule, or desks reaching the server by a different address than the one above.
-    Next check: ask whether port 8443 on rhel-build is open to this desk.
-                                                      [Try again]
-```
-
-The message gives what was observed on each side and one next check. It does not claim a cause it cannot see.
-
-It refuses, and changes nothing, when the host folder already holds a relay for a line this desk did not sign.
+Four details that are not visible on the screens:
+- Both sides prove they hold their private key before anything else is said. Knowing the address, your public key or the agent's line gets nobody in.
+- The agent remembers its administrator on the host. Starting it later for a different administrator is refused unless you deliberately reset that on the host itself.
+- The agent has its own identity. It is not the relay's TLS identity, and your host-control key is not the key that signs who is on a line. After the relay starts, the board checks it against the relay's own identity, created in step 1.
+- The agent gives up the port before the relay takes it. The two never listen at once, and never write the relay's store at once.
 
 ```
-Relay ready
-  Running under me@rhel-build. It stops if the host restarts;
-  start it again from Team → Relay.
-                                                      [Continue]
+Relay ready · line work-trial ready
+  The relay runs under your login on rhel-build. The agent has exited.
+  [Add this desk]   [Issue a card]   [Create another line]
 ```
 
-Setup is not called complete until the recovery keys have been dealt with. This is a separate, private screen.
+## Scene 3 · Add this desk
 
-```
-Put the recovery keys away
-  Two recovery keys were created on this desk. Either one can restore control of the
-  team if your daily operator key is lost. While both stay here, losing this desk
-  could lose both.
-    First key     …/operator/custody/root-a.key
-    Second key    …/operator/custody/root-b.key
-  Move each to a separate safe place. Nothing else in Yip needs them day to day.
-            [I have put them away]   [Remind me on the Team page]
-```
-
-If you defer, the team works, and its page reads "relay running · keys awaiting storage" until you confirm.
-
-```
-Team work-trial is ready
-  [Add this desk]   [Invite a colleague]
-```
-
-## Scene 2 · Add this desk
-
-Your account already holds the operator key, so there is nobody to compare a code with. Your desk still joins as an ordinary member, with its own credential and a grant for one assistant. The operator key is used for administration only, never for calls.
+Your laptop is also a workstation. It joins as an ordinary member with its own keys, in its own **workstation vault**, so that day-to-day use never needs admin mode.
 
 ```
 Add this desk
-  Workstation name   alice-pc         suggested from this computer's name
-  Assistant name     alice            the name others will call
+  Workstation name     alice-pc         suggested from this computer's name
+  Assistant name       alice            the name others will call
+  Workstation vault    create, with a password of its own
                                                               [Add]
 ```
 
-It invites, joins, approves and catches up in one go, connects the desk, and opens Scene 4 with the name filled in.
+No card and no code: both ends are you. Admin mode has to be unlocked, since your key signs the admission.
 
-## Scene 3 · Invite a colleague
+## Scene 4 · A red card: a colleague's new machine
 
-**You** type one thing.
-
-```
-Invite a colleague
-  Workstation name   bob-pc
-                                                              [Create invitation]
-```
+**You**, in admin mode, **Issue a card**.
 
 ```
-Invitation for bob-pc · expires 14:32 · usable once
-  [Copy invitation]
-  Send it to Bob privately. Anyone who has it can ask to join as bob-pc, which is why
-  the request is checked against Bob's own screen before anything is granted.
-
-  Waiting for Bob…                                            [Cancel invitation]
+Issue a card
+  For                  (•) a new machine        red card
+                       ( ) a machine already on one of your lines   blue card
+  Line                 work-trial
+  Workstation name     bob-pc
+                                                              [Create card]
 ```
 
-The invitation is one line of text beginning `yip-pair://`, a few hundred characters long, made for copy and paste. Where the terminal cannot copy, **Show invitation** displays it once to select by hand. It is never written to a log or a diagnostic report.
-
-**Bob**, in **Team setup → Join with an invitation**. He is asked for no folder and no line name.
-
 ```
-Join with an invitation
-  Invitation       ••••••••••••••••            paste
-```
+Red card for bob-pc · work-trial · expires 14:32 · usable once
+  File      ~/Downloads/bob-pc.yipcard                       send this to Bob
+  String    R4T7W-2KQ9M-XH3PD-8VNC5-J6FZA                    send this another way
 
-Before he commits to anything, his board shows where the invitation leads.
-
-```
-Join with an invitation
-  Relay            rhel-build:8443
-  Line             7c1e…a90b
-  Assistant name   bob                 the name others will call
-  Details ▸        name this team on this desk: rhel-build
-                                                              [Join]
+  The file is useless without the string, and the string without the file.
+  Do not send both by the same route.
+                                          [Cancel this card]   [Done]
 ```
 
-The invitation carries the relay's address and the line's ID, and no team name that could be trusted. So the label under Details is a suggestion taken from the relay's name, made unique on this desk, and Bob can change it. It stays on his desk and nobody else sees it.
+The string is made by the board and is long, because anyone who gets hold of the file can try strings on their own machine with no limit. It is written in groups so that it can be read from a photo and typed.
 
-Both screens then show the same code, without anyone opening anything.
+**Bob**, in **Team setup → Open a card…**. A file chooser opens in his Downloads folder; arrow keys and Enter pick the file, and a path can be typed or pasted instead.
 
 ```
-Bob's screen                                 Your screen changes by itself
-  Code  4f2a1c-9be077-13d5a0-c48e02          bob-pc wants to join
-  Read this to the operator.                   Code    4f2a1c-9be077-13d5a0-c48e02
-  Waiting for the operator to approve…         Grants  1 assistant · reads from now on
-                                               Check the code with Bob in a way that
-                                               lets you recognize him.
-                                               [Decline]   [Codes match · approve]
+Open a card
+  Card file            ~/Downloads/bob-pc.yipcard
+  String               •••••-•••••-•••••-•••••-•••••
+                                                              [Open]
 ```
 
-"Reads from now on" means the new desk can read the team's conversations from its admission onward. It is not given the keys to earlier ones.
+A card is data. Opening it means reading it; nothing in it is ever run. His board shows where the card leads before he commits to anything, and creates his workstation vault if he has none.
 
-Bob's board then finishes by itself: **Connected**. It became active, caught up with the line and connected the desk. Nobody looks for a folder and nobody presses Sync. It opens Scene 4 with "bob" filled in.
+```
+Red card · join a line
+  Relay                rhel-build:8443
+  Line                 7c1e…a90b
+  You may add          1 assistant · reads from now on
+  Assistant name       bob                    the name others will call
+  Expires              14:32
+  Workstation vault    create, with your own password
+  Details ▸            name this line on this desk: rhel-build
+                                                              [Request to join]
+```
 
-## Scene 4 · Add an assistant
+A card carries the relay's address and the line's ID, and no name that could be trusted. So the name under Details is a suggestion Bob can change, and it stays on his desk.
+
+His machine makes its own keys and lodges the request at the relay. This works whether or not your laptop is open, but the request only waits until the card expires.
+
+```
+Request saved · waiting for your operator · until 14:32
+  Code   4f2a1c-9be077-13d5a0-c48e02
+  Your operator will check this code with you.
+  Leave this workstation unlocked: it has one more question to answer after the
+  operator approves. If it was locked or shut down, open this board again to go on.
+```
+
+**You**, the next time admin mode is unlocked. The request is waiting on the Team page.
+
+```
+bob-pc asks to join work-trial                         red card issued 14:02
+  Code     4f2a1c-9be077-13d5a0-c48e02
+  Grants   1 assistant · reads from now on
+  Check the code with Bob in a way that lets you recognize him.
+                                      [Decline]   [Codes match · approve]
+```
+
+After your approval the two machines finish between themselves through the relay: yours asks Bob's a question only his new keys can answer, his answers, and your key then signs the admission and hands his machine the keys for conversations from now on. Bob's board ends on **Connected**, and **Add an assistant** opens with "bob" filled in.
+
+Each machine has to be unlocked for its part, though not at the same moment. Everything up to the admission being recorded has to happen before the card expires; handing over the keys can finish afterwards. The Team page always says whose turn it is:
+
+| The card shows | Meaning |
+| --- | --- |
+| not used yet | Nobody has opened it |
+| asks to join · waiting for you | Bob has lodged his request |
+| approved · waiting for bob-pc's answer | His machine has not answered yet. From here you cannot tell whether it is locked, off or out of reach |
+| answered · waiting for you to unlock | Your key has to sign |
+| admitted · handing over keys | Membership is recorded; nothing can expire any more |
+| connected | Done |
+
+What a red card contains: the relay's address and identity, the line, what is granted, and a one-time permission to lodge one request before the expiry. The relay enforces the expiry and the single use. A card contains no conversation key and nothing that outlives it.
+
+## Scene 5 · A blue card: a machine you already admitted
+
+For a machine that is on one of your lines and should join another. You pick it from the list; nothing is typed.
+
+```
+Issue a card
+  For                  (•) a machine already on one of your lines   blue card
+  Machine              bob-pc  (on work-trial)
+  Invite it to         lab-notes
+                                                              [Create card]
+```
+
+A blue card is a file like a red card, and by your description it is also opened with a string sent another way. In addition it is sealed to that machine's own key, so only that machine can open it at all. Bob opens it with **Open a card…**; his machine makes separate keys for the new line and lodges a request. That request is signed with the key you already admitted and names this card, the new keys, the target line and the grant, so it proves which machine is asking and for exactly what. When you approve, the board checks again that the machine is still a member in good standing on the line it came from.
+
+In the first version you see and approve that exact request, as for a red card, but there is no code to read out: the signature does that job. Two possible simplifications are choice C2.
+
+## Scene 6 · Add an assistant, and the first call
+
+Unchanged from the first version.
 
 ```
 Add an assistant · work-trial
@@ -220,106 +300,122 @@ Add an assistant · work-trial
                                                    [Review]   then   [Launch assistant]
 ```
 
-No operator is involved; the workstation was admitted with a number of assistants it may add. If the name is already taken on the line, the board proposes another and never takes over an existing one. Unrelated configuration already in the checkout is left as it is.
+Setup has succeeded when one call and its reply are visible on both desks.
 
-## Scene 5 · The first call
+## Scene 7 · Day to day
 
-On Alice's desk, to her assistant: *"Call bob on Yip and ask him to reply."* Setup has succeeded when the same call and Bob's reply are visible on both desks.
-
-The Team page keeps three things apart, because they fail for different reasons:
+- **A workstation is unlocked once per session.** While it is locked it is offline, and its board says "Workstation locked · unlock to reconnect". Calls made to it meanwhile are kept on the line; the desk does not ring or acknowledge them until it is unlocked and has caught up.
+- Closing Switchboard does not lock a running workstation, so assistants can still be called. **Lock workstation** does, and forgets the keys.
+- Unlocking a workstation never unlocks admin mode. On your laptop they are two vaults, and closing the board always locks the admin one.
+- The Team page shows where each thing stands.
 
 ```
-  This desk      alice-pc    connected              the desk is admitted and in step
-  Assistant      alice       connected              shown once it has rung in
-  Last call      to bob      reply received 14:41   shown only after an actual reply
+Team · work-trial                                   Admin unlocked · [Lock]
+  Relay          https://rhel-build:8443    reachable from this desk
+  Recovery keys  saved to two files 14:10
+  This desk      alice-pc                   connected · assistant alice (Codex)
+  Requests       bob-pc                     asks to join · waiting for you
+  Cards          carol-pc                   red · not used yet · expires 15:02
+
+  [Issue a card]   [Add an assistant]   [Remove a machine…]
 ```
 
-Whether an idle assistant wakes by itself when called depends on the assistant product. The page says so only where the product supports it.
+## Scene 8 · Host work later, and things going wrong
 
-## Scene 6 · Coming back, and backing out
-
-- **Team → Relay** shows the host-side state and the desk-side check separately, and offers **Start** and **Stop** over the same SSH login. After a host restart this is the one thing to press.
-- **Resume setup** continues whatever was unfinished, on either side of a pairing. A closed board loses nothing: Bob's reads "You have asked to join. Waiting for the operator to approve. [Resume]".
-- **Cancel invitation** withdraws one that has not been used.
-- **Decline**, or codes that differ, admits nothing; the invitation is cancelled.
-- An invitation can still expire after you approve, up to the moment the desk's membership is recorded on the line. If it does, nothing was granted: "This invitation expired before the desk was admitted. Ask for a new one."
-- Once membership is recorded, nothing expires. The same desk finishes with the keys it already made, without a new invitation: "Admitted. Receiving the team's keys… [Try again]".
-- When it is unclear which of the two happened, the board checks the line for the membership before it offers a new invitation.
-- Messages name what to do on a screen. They never tell a person to go and look at a file.
-- The existing forms stay, under **Advanced**, for recovery and unusual sites. A desk or relay set up with them is brought into Team setup from there, without being reset. Existing installations keep working unchanged.
-
-## Later · A machine you can log in to yourself
-
-Agreed between us as a design, not for the first build. For a machine where you are entitled to administer the account that will run the assistant, your board can do the pairing over SSH: it shows the exact login and what it will set up, asks that machine to create its own keys, passes the invitation inside the SSH session, checks the code itself and approves. It applies only to that one account on that one machine, and it refuses a machine that already has a credential or another line. A colleague's desk never goes this way: colleagues do not give you their login.
+- **After a host restart** you log in and start the relay with one command. That needs no agent and no admin mode, because it changes nothing: the relay comes back with the identity and lines it had.
+- **To add a line or replace the relay with a newer build**, you log in and run the agent's maintenance command. The relay has to pause for this, because only one program may write its store at a time, and on a host with one permitted port the agent also needs that port. A second port would not avoid the pause. Before anything stops, the agent says what will be interrupted and for which lines. It starts listening only after the relay has let go of the port. When you finish or cancel, the relay is started again as it was. Desks reconnect by themselves. The agent still accepts only your admin key.
+- **A card that was not used** can be cancelled, and expires by itself.
+- **A card that expires before you approve** grants nothing, and the colleague needs a new one. If approval was under way when it expired, the board looks up on the relay which of the two happened before it offers anything. Once the machine's membership is recorded, nothing expires and the same machine finishes with the keys it made.
+- **A machine that should not be there** is removed from the Team page. That stops everything from then on. It cannot take back what the machine already read, which is why you confirm before admitting.
+- **A forgotten workstation password**: that desk is removed and joins again with a new red card.
+- **A lost admin vault** (forgotten master password, or a lost laptop): you create a new vault, and for each line one recovery key file with its phrase makes the new vault that line's operator. This does not open the old vault and brings back nothing that was only inside it; what you want to keep from a vault or from a desk's history needs its own backup.
+- **Lost control of the host agent** is separate and is repaired on the host: logged in there, you deliberately reset which administrator the agent accepts. A recovery key does not do this, and resetting the agent does not touch any line.
+- The existing forms stay, under **Advanced**. A relay or desk set up with them is brought in from there without being reset.
 
 ## What is public and what is secret
 
 | Thing | Public or secret | Where it lives | Does it travel? |
 | --- | --- | --- | --- |
 | Relay's TLS key | Secret | Relay host | Never |
-| Relay identity (address and pin) | Public | Relay host, copy on your desk | Host → your desk, over SSH |
-| Two recovery keys, operator key | Secret | Your desk, then your safe places | Never through Yip |
-| Signed line | Public | Your desk, copy on the host | Your desk → host, over SSH |
-| Invitation | Secret until used or expired | Shown once on your desk | You → colleague, privately |
-| Workstation code | Public | Both screens | Read aloud or compared; carries no secret |
-| Member credential | Secret | The workstation that made it | Never |
-| Names of team, workstations, assistants | Public to the team | The line | Over the line |
+| Your admin public key | Public | In the command you run on the host | Laptop → host, by your hands |
+| The agent's line (its address and key fingerprint) | Public | Host console | Host → laptop, by your hands |
+| Line signing key, host-control key | Secret | Admin vault | Never |
+| Two recovery keys | Secret | Two files you put away, each with its own phrase | Never through Yip |
+| Signed line | Public | Laptop, copy on the host | Laptop → host, through the agent |
+| Red card file | Secret until used or expired | Created on your laptop | You → colleague |
+| Red card string | Secret until used or expired | Shown on your laptop | You → colleague, by another route |
+| Blue card file and string | Useless to anyone but the named machine | Created on your laptop | You → that machine's owner, by two routes |
+| Workstation code | Public | Both screens | Compared; carries no secret |
+| A desk's membership keys | Secret | That desk's workstation vault | Never |
+
+The vaults protect keys. Copies of conversations and waiting messages on a desk are ordinary files unless that desk's disk is protected in its own right.
 
 ## What replaces each check that goes away
 
-A removed step is only acceptable if something at least as strong still does its job.
-
 | Removed | What it protected | What does that job now |
 | --- | --- | --- |
-| Comparing the relay's 64-character pin by eye after SFTP | That you sign for the real host and not an impostor | The identity is fetched inside the SSH session, authenticated by the host key your desk already trusts and by your login. The by-eye comparison was between two views that both came over that same SSH trust, so nothing is lost. |
-| Recording the descriptor digest and pasting it into the probe | That the probe checks the line you signed | The board uses the digest of the descriptor it has just signed, in the same process. The value never leaves the desk. |
-| Retyping the 24-character code to approve | That you really compared it with the owner | A confirmation bound to the request you were shown. See choice D3 for how firm it should be. |
-| Ticket and code for your own desk | Nothing: the same account holds the operator key | Not needed |
-| Sync on both desks and comparing the outputs | That both desks see the same line | Each board checks it after activation and says: connected, or not and why |
+| Comparing the relay's 64-character pin by eye after SFTP | That you sign for the real host | You paste the agent's line from the host console, where you are logged in. The board refuses any agent whose key does not match it. |
+| A password or one-time secret to reach the agent | That only you control the agent | The agent is started with your admin public key and accepts no other. Nothing shown in the terminal, kept in the clipboard or captured in a session recording lets anyone else in, and there is no moment when the first to arrive wins. |
+| Recording the descriptor digest and pasting it into the probe | That the probe checks the line you signed | The board uses the digest of the line it has just signed, in the same process. |
+| Retyping the 24-character code | That you compared it with the owner | You still confirm each red-card request against the owner's screen (choice C1 for how). |
+| Ticket and code for your own desk | Nothing: both ends are you | Not needed |
+| Sync on both desks | That both desks see the same line | Each board checks it after admission and says: connected, or not and why |
 
-## What a person is still asked, and why it cannot go
+## What a person is still asked, and why
 
 | Asked | Why |
 | --- | --- |
-| The relay host's login and the address desks will use | Only you know which server and which permitted port. |
-| A name for the team, each workstation and each assistant | People call them by these names. |
-| Sending an invitation to a colleague privately | Their desk is not on the line yet, so there is no secure line to it. One secret has to reach it from outside. |
-| Confirming the code for a colleague's desk | It is the only thing that catches an invitation that leaked or was used by someone else first. |
-| Putting the two recovery keys away | They are what restores the team if the operator key is lost. |
+| Copying the agent to the host and starting it | You wanted the host to be touched only by your own hands. |
+| The address desks will use | Only you know the name and the permitted port. |
+| A master password per desk | It is what stands between a stolen disk and the keys. |
+| Sending a card and its string by two routes | A new machine is not on any line yet. Something has to reach it from outside, and two routes mean one interception is not enough. |
+| Confirming a red-card request | It is the only step that prevents a wrong machine, instead of noticing it afterwards. |
+| Putting two recovery files away | They are the way back from a lost laptop or password. |
 
-## Choices for you
+## What "the relay cannot alter anything" covers
 
-**D1 · Getting Yip onto the relay host.** Today you download, verify and unpack it there by hand.
-- (a) Leave as is. The board says clearly when the host has no Yip, or more than one.
-- (b) When the host has none, the board offers to send a package you have already downloaded for the host's exact platform and build. It checks the package against its checksum file on your desk and again on the host, and unpacks it in your home folder there. It never fetches from an address and never installs without being asked.
-- Both of us recommend (b), as an explicit option. It is one more file crossing, and it is a program, so the checksum check on both ends is the point.
+It is a promise about the relay program. It has no key that can admit or remove a machine, and no entrance over the network for managing the host. It checks signatures and keeps order; the checking is repeated by every desk.
 
-**D2 · The first keys.** The trial creates both recovery keys and the operator key as files on your desk. The proposal keeps that as the default, with **Advanced: choose where the keys live** on the first form, and adds the "Put the recovery keys away" screen. Hardware-held keys are not part of this proposal.
+It is not a promise about the host account. Whoever controls your RHEL login, or the machine, can stop the relay or damage its files. They cannot forge a member or read a conversation.
 
-**D3 · Confirming the code.**
-- (a) Two buttons, "Codes match · approve" and "Decline", after you have compared the whole code with the owner over a channel where you recognize them. Codex's position, and what its prototype does. Its reason: typing part of a code adds effort without proving that a comparison happened.
-- (b) Your screen shows the first three groups and leaves the fourth blank. You check the three against what the owner reads out and type the fourth from them. Fable's position, sharpened by Codex's objection that a group you can copy from your own screen proves nothing. In this form approval is impossible without hearing from whoever holds the code, which is exactly the case a leaked invitation fails.
-- The difference is whether an operator in a hurry can approve without contacting anyone. With (a) they can; with (b) they cannot.
+## Choices still open
 
-**D4 · Pairing over SSH for a machine you administer** (the "Later" section). Now, later or never. Both of us say later.
+**C1 · How you confirm a red-card request.**
+- (a) Two buttons after you have compared the whole code: "Codes match · approve" and "Decline". Codex's position.
+- (b) Your screen shows three groups of the code and you type the fourth from what the owner reads out, so approval is impossible without hearing from them. Fable's position.
 
-**D5 · Keeping the relay running.** Proposed: started under your login, with Start and Stop on your desk. It does not come back by itself after a host restart. After the setup connection has actually closed, the board checks the relay again from your desk. That proves it is reachable at that moment. It cannot promise that it survives your site's logout rules later, or a restart. A user service that survives restarts is possible later and may need your site administrator.
+**C2 · Blue cards.** As drawn, a blue card keeps both of your rules: a string by another route, and your approval of the exact request. Two exceptions are possible, and they are separate decisions.
+- Drop the string for blue cards. Sealing the card to the machine's key already does what the string does, and more strongly. Fable suggests this; Codex points out your description covers both colors, so it is shown here as an exception for you to grant.
+- Admit a blue request without your press. Neither of us suggests it for the first version: "nothing joins without you" stays true everywhere.
 
-**D6 · Names.** "Team" is the one word for the line, its relay and its workstations together. On your desk the team name is the local line name, so it is never invented twice. A colleague's invitation carries no trusted team name, only the relay address and the line's ID, so their board suggests a label they can change.
+**C3 · Two locks or one on a red card.** With your confirmation in place, the string is a second lock: it stops someone who only has the file from even lodging a request. If typing 25 characters proves a nuisance, the string is the lock to drop, not the confirmation.
 
-**D7 · Logins that ask for something.** Proposed by both of us as in Scene 1: your system's own `ssh` asks you directly, once, and the connection is shared by the steps that follow. You are not asked which kind of login your site uses, and no password field appears in any Yip form. What we cannot know from here is whether your site allows a connection to be reused; if it does not, `ssh` would ask again at later steps. That is settled by the first real run on your RHEL host, which needs your go-ahead.
+**C4 · Recovery files.** Proposed: each key in its own file, sealed with its own phrase shown once, never under the master password. Alternative: plain files, relying only on where you keep them.
+
+**C5 · How long a card lives.** The relay today gives an invitation 30 minutes, and allows 2 hours at most. A colleague's request can wait for you only that long. So "use the card while my laptop is closed" works within an afternoon, not overnight.
+- (a) Keep the limits. You issue a card when you expect to be around to confirm.
+- (b) Raise the maximum, for example to a few days. The request then really can wait. The cost is that a card and its string stay usable for that long if they leak, and it is a change to the relay's rules.
+- Neither of us has a firm recommendation. It depends on how you work with the people you invite.
+
+**An engineering note, not a choice.** The vault should turn the master password into a key with a function that is deliberately slow and memory-hungry to guess against, Argon2id. The part of Yip that holds the relay, the keys and the protocol has no outside dependency today, and this would be its first, taken after a review of that dependency. The Switchboard's screen layer already has several. Say so if you would rather the core stayed without any.
+
+**Later, not in this proposal.** Cards that complete without you at all (a protocol change). A short spoken code in place of the long string (a new exchange). Sending a blue card over a line the machine is already on, with no file.
 
 ## What does not change
 
-- The protocol, the signed line and the pairing exchange through the relay.
+- The signed line, the records that admit and remove machines, and the exchange through the relay that a red card uses. Machines admitted the old way and the new way sit on the same line.
 - Private keys are created where they are used and are never copied.
 - The relay runs under your ordinary login, in your home folder.
+
+New, and to be designed in detail before building: the agent and its exchange with the board, the vault, the card file, and the proof a blue card's request carries.
 
 ## Who would build what, after you approve
 
 | Part | Owner |
 | --- | --- |
-| The Team setup entry and page, inviting, joining, the code screens, connecting the desk, Add this desk, Add an assistant | Codex |
-| Scene 1 behind the form: reaching the host over SSH, the two files, starting the relay, the checks, Team → Relay, and the optional package upload | Fable |
+| Admin mode and the Team page, issuing and using cards, requests and approval, the workstation vault in the board, Add this desk, Add an assistant | Codex |
+| The installation agent and the board's side of installing; the vault file itself; the card file format | Fable |
 
-Tests on both sides use stand-ins for the server and temporary folders. Nothing is run against a real host without your word.
+**How big each part is.** The vault is the largest piece. Today every key is a file that the code reads from a path; with a vault, signing and decrypting have to go through it everywhere, without ever writing a plain key back to disk for an older part to pick up. The agent is new but small and self-contained. Cards reuse the pairing exchange the relay already has. We would propose an order of building when you approve the design.
+
+Tests use stand-ins for the host and temporary folders. Nothing is run against a real host without your word.
