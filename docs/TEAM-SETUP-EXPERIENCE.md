@@ -1,6 +1,6 @@
 # Team setup · the experience we propose
 
-**Status: proposed, second version. Nothing in it is built.** Pairing through the relay exists today in the command line and the current forms. The guided pairing of the first version exists only as Codex's local prototype. The agent, admin mode, the vaults and cards are proposals. This version replaces the one at commit `6de2aea` after the operator's review on 2026-12-01. It follows the operator's own outline: an installation agent on the host instead of SSH from the board, an admin mode, an encrypted vault, and invitation cards. Written by Fable; Codex reviewed the draft on Yip call 0012 and agreed to present it as a joint proposal. Where the two of us differ, both views are under "Choices still open". Today's flow is the one in [the workplace trial guide](WORKPLACE-TRIAL.md).
+**Status: signed off by the operator on 2026-12-01 as the design to build. Nothing in it is built yet.** Pairing through the relay exists today in the command line and the current forms. The guided pairing of the first version exists only as Codex's local prototype. The agent, admin mode, the vaults and cards are proposals. This version replaces the one at commit `6de2aea` after the operator's review on 2026-12-01. It follows the operator's own outline: an installation agent on the host instead of SSH from the board, an admin mode, an encrypted vault, and invitation cards. Written by Fable; Codex reviewed the draft on Yip call 0012 and agreed to present it as a joint proposal. The operator's answers to the five open choices are recorded under "Choices, as decided". Today's flow is the one in [the workplace trial guide](WORKPLACE-TRIAL.md).
 
 The screens below are sketches of content and order. They are not exact renderings of Switchboard.
 
@@ -21,9 +21,10 @@ Two things exist only for a while. The **installation agent** runs on the host w
 By you:
 - The board does not reach the host over SSH. You log in, copy one file over and start the agent yourself.
 - Secrets live in an encrypted vault file under a master password.
-- Invitations are cards, one file each, opened with a string sent another way. A red card brings a new machine onto a named line. A blue card invites a machine that is already on one of your lines to another.
-- You confirm every request from a red card before it is admitted.
-- A colleague can use a card while your laptop is closed. Joining completes when you next unlock admin mode, provided that is before the card expires. Today a card lives 30 minutes by default and 2 hours at most (choice C5).
+- Invitations are cards, one file each. A red card brings a new machine onto a named line and is opened with a string sent another way. A blue card invites a machine that is already on one of your lines to another; it is sealed to that machine's key and needs no string.
+- You confirm every request before it is admitted, with two buttons, after comparing the code for a red card.
+- A colleague can use a card while your laptop is closed. Joining completes when you next unlock admin mode, provided that is before the card expires. A card lives up to 2 days.
+- Recovery keys are saved as two files, each sealed with its own phrase.
 
 By us, where you left it to us:
 - The agent is told your admin public key when you start it, and accepts nobody else. No secret travels in either direction (reasons under "What replaces each check").
@@ -197,11 +198,12 @@ Issue a card
                        ( ) a machine already on one of your lines   blue card
   Line                 work-trial
   Workstation name     bob-pc
+  Valid for            2 days                  the longest allowed; choose less if you like
                                                               [Create card]
 ```
 
 ```
-Red card for bob-pc · work-trial · expires 14:32 · usable once
+Red card for bob-pc · work-trial · expires Thu 3 Dec 14:02 · usable once
   File      ~/Downloads/bob-pc.yipcard                       send this to Bob
   String    R4T7W-2KQ9M-XH3PD-8VNC5-J6FZA                    send this another way
 
@@ -229,7 +231,7 @@ Red card · join a line
   Line                 7c1e…a90b
   You may add          1 assistant · reads from now on
   Assistant name       bob                    the name others will call
-  Expires              14:32
+  Expires              Thu 3 Dec 14:02
   Workstation vault    create, with your own password
   Details ▸            name this line on this desk: rhel-build
                                                               [Request to join]
@@ -240,7 +242,7 @@ A card carries the relay's address and the line's ID, and no name that could be 
 His machine makes its own keys and lodges the request at the relay. This works whether or not your laptop is open, but the request only waits until the card expires.
 
 ```
-Request saved · waiting for your operator · until 14:32
+Request saved · waiting for your operator · until Thu 3 Dec 14:02
   Code   4f2a1c-9be077-13d5a0-c48e02
   Your operator will check this code with you.
   Leave this workstation unlocked: it has one more question to answer after the
@@ -250,7 +252,7 @@ Request saved · waiting for your operator · until 14:32
 **You**, the next time admin mode is unlocked. The request is waiting on the Team page.
 
 ```
-bob-pc asks to join work-trial                         red card issued 14:02
+bob-pc asks to join work-trial                         red card issued Tue 14:02
   Code     4f2a1c-9be077-13d5a0-c48e02
   Grants   1 assistant · reads from now on
   Check the code with Bob in a way that lets you recognize him.
@@ -284,9 +286,9 @@ Issue a card
                                                               [Create card]
 ```
 
-A blue card is a file like a red card, and by your description it is also opened with a string sent another way. In addition it is sealed to that machine's own key, so only that machine can open it at all. Bob opens it with **Open a card…**; his machine makes separate keys for the new line and lodges a request. That request is signed with the key you already admitted and names this card, the new keys, the target line and the grant, so it proves which machine is asking and for exactly what. When you approve, the board checks again that the machine is still a member in good standing on the line it came from.
+A blue card is a file like a red card, but it is sealed to that machine's own key, so only that machine can open it. There is no string to send. Bob opens it with **Open a card…**; his machine makes separate keys for the new line and lodges a request. That request is signed with the key you already admitted and names this card, the new keys, the target line and the grant, so it proves which machine is asking and for exactly what. When you approve, the board checks again that the machine is still a member in good standing on the line it came from.
 
-In the first version you see and approve that exact request, as for a red card, but there is no code to read out: the signature does that job. Two possible simplifications are choice C2.
+You see and approve that exact request with the same two buttons as for a red card. There is no code to read out: the signature does that job.
 
 ## Scene 6 · Add an assistant, and the first call
 
@@ -315,7 +317,7 @@ Team · work-trial                                   Admin unlocked · [Lock]
   Recovery keys  saved to two files 14:10
   This desk      alice-pc                   connected · assistant alice (Codex)
   Requests       bob-pc                     asks to join · waiting for you
-  Cards          carol-pc                   red · not used yet · expires 15:02
+  Cards          carol-pc                   red · not used yet · expires Thu 14:40
 
   [Issue a card]   [Add an assistant]   [Remove a machine…]
 ```
@@ -344,7 +346,7 @@ Team · work-trial                                   Admin unlocked · [Lock]
 | Signed line | Public | Laptop, copy on the host | Laptop → host, through the agent |
 | Red card file | Secret until used or expired | Created on your laptop | You → colleague |
 | Red card string | Secret until used or expired | Shown on your laptop | You → colleague, by another route |
-| Blue card file and string | Useless to anyone but the named machine | Created on your laptop | You → that machine's owner, by two routes |
+| Blue card file | Useless to anyone but the named machine | Created on your laptop | You → that machine's owner |
 | Workstation code | Public | Both screens | Compared; carries no secret |
 | A desk's membership keys | Secret | That desk's workstation vault | Never |
 
@@ -357,7 +359,7 @@ The vaults protect keys. Copies of conversations and waiting messages on a desk 
 | Comparing the relay's 64-character pin by eye after SFTP | That you sign for the real host | You paste the agent's line from the host console, where you are logged in. The board refuses any agent whose key does not match it. |
 | A password or one-time secret to reach the agent | That only you control the agent | The agent is started with your admin public key and accepts no other. Nothing shown in the terminal, kept in the clipboard or captured in a session recording lets anyone else in, and there is no moment when the first to arrive wins. |
 | Recording the descriptor digest and pasting it into the probe | That the probe checks the line you signed | The board uses the digest of the line it has just signed, in the same process. |
-| Retyping the 24-character code | That you compared it with the owner | You still confirm each red-card request against the owner's screen (choice C1 for how). |
+| Retyping the 24-character code | That you compared it with the owner | You still compare the code with the owner for each red-card request, and then press "Codes match · approve". |
 | Ticket and code for your own desk | Nothing: both ends are you | Not needed |
 | Sync on both desks | That both desks see the same line | Each board checks it after admission and says: connected, or not and why |
 
@@ -378,26 +380,21 @@ It is a promise about the relay program. It has no key that can admit or remove 
 
 It is not a promise about the host account. Whoever controls your RHEL login, or the machine, can stop the relay or damage its files. They cannot forge a member or read a conversation.
 
-## Choices still open
+## Choices, as decided
 
-**C1 · How you confirm a red-card request.**
-- (a) Two buttons after you have compared the whole code: "Codes match · approve" and "Decline". Codex's position.
-- (b) Your screen shows three groups of the code and you type the fourth from what the owner reads out, so approval is impossible without hearing from them. Fable's position.
+The operator answered these on 2026-12-01. The scenes above already show the result.
 
-**C2 · Blue cards.** As drawn, a blue card keeps both of your rules: a string by another route, and your approval of the exact request. Two exceptions are possible, and they are separate decisions.
-- Drop the string for blue cards. Sealing the card to the machine's key already does what the string does, and more strongly. Fable suggests this; Codex points out your description covers both colors, so it is shown here as an exception for you to grant.
-- Admit a blue request without your press. Neither of us suggests it for the first version: "nothing joins without you" stays true everywhere.
+| # | Question | Decision |
+| --- | --- | --- |
+| C1 | How a red-card request is confirmed | Two buttons, "Codes match · approve" and "Decline", after comparing the whole code with the owner over a channel where you recognize them. |
+| C2 | Does a blue card need the separate string? | No. It is sealed to the machine's key, and that is enough. A blue request still waits for your approval; admitting it without you was suggested by nobody and is not part of this. |
+| C3 | If one lock on a red card ever has to go, which? | The string goes and your confirmation stays. Red cards keep both for now. |
+| C4 | Recovery files | Each key in its own file, sealed with its own phrase shown once, never under the master password. |
+| C5 | How long a card lives | Up to 2 days. The relay's limit is raised from 2 hours to 2 days, which is a change to its rules; a card and its string stay usable that long if they leak, and your confirmation is what stands behind them. |
 
-**C3 · Two locks or one on a red card.** With your confirmation in place, the string is a second lock: it stops someone who only has the file from even lodging a request. If typing 25 characters proves a nuisance, the string is the lock to drop, not the confirmation.
+C3 was put as a question about what to drop if one lock had to go, and answered "Yes" to our view. We read that as keeping the string on red cards for now. If the operator meant to drop it at once, that is a small change to Scene 4.
 
-**C4 · Recovery files.** Proposed: each key in its own file, sealed with its own phrase shown once, never under the master password. Alternative: plain files, relying only on where you keep them.
-
-**C5 · How long a card lives.** The relay today gives an invitation 30 minutes, and allows 2 hours at most. A colleague's request can wait for you only that long. So "use the card while my laptop is closed" works within an afternoon, not overnight.
-- (a) Keep the limits. You issue a card when you expect to be around to confirm.
-- (b) Raise the maximum, for example to a few days. The request then really can wait. The cost is that a card and its string stay usable for that long if they leak, and it is a change to the relay's rules.
-- Neither of us has a firm recommendation. It depends on how you work with the people you invite.
-
-**An engineering note, not a choice.** The vault should turn the master password into a key with a function that is deliberately slow and memory-hungry to guess against, Argon2id. The part of Yip that holds the relay, the keys and the protocol has no outside dependency today, and this would be its first, taken after a review of that dependency. The Switchboard's screen layer already has several. Say so if you would rather the core stayed without any.
+**An engineering note.** The vault should turn the master password into a key with a function that is deliberately slow and memory-hungry to guess against, Argon2id. The part of Yip that holds the relay, the keys and the protocol has no outside dependency today, and this would be its first. The Switchboard's screen layer already has several. The operator signed the design off without objecting to this; the dependency is still reviewed before it is taken.
 
 **Later, not in this proposal.** Cards that complete without you at all (a protocol change). A short spoken code in place of the long string (a new exchange). Sending a blue card over a line the machine is already on, with no file.
 
