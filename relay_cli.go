@@ -37,9 +37,14 @@ const relayUsage = `yip relay -- operator-hosted Long Distance Relay (TLS 1.3 + 
   yip relay serve --dir <data_dir> [--listen <addr|off>] [--tunnel-listen <loopback|unix:/path>] [--tunnel-path </v1/tunnel>] [--max-tunnels N] [--max-auth N] [--max-per-line N] [--cert <file>] [--key <file>] [--admin-sock <path>]
       Run the TLS 1.3 LDR relay server (direct and/or WS-tunneled inner TLS 1.3 behind an edge proxy) and local owner-only admin socket until SIGINT/SIGTERM.
 
-  yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>] [--relay-listen <addr>]
+  yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>] [--relay-listen <addr>] [--maintenance]
       Run the installation agent: accept that one administrator's Switchboard, install a relay in the folder
       (default ~/yip-relay), start it, and exit. Exits by itself after 15 minutes idle.
+      Beside a running relay it needs --maintenance: it says which lines will be interrupted, asks, pauses
+      the relay, and starts it again when it finishes or is cancelled.
+
+  yip relay agent --replace-owner yip-admin:<key> [--workspace <folder>]
+      Change which administrator the folder's agent accepts. Asks first. The relay is not touched.
 
   yip relay start [--workspace <folder>]
       Start the relay an installation agent set up in the folder, detached, for example after a reboot.

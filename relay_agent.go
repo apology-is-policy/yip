@@ -79,6 +79,7 @@ type riaTimes struct {
 	ConnIdle  time.Duration // a connection between requests
 	Idle      time.Duration // the agent without an authenticated request
 	RelayUp   time.Duration // the started relay reporting its lines
+	RelayDown time.Duration // a relay paused for maintenance being gone
 	Drain     time.Duration // open connections finishing before the port changes hands
 }
 
@@ -91,6 +92,7 @@ func riaDefaultTimes() riaTimes {
 		ConnIdle:  60 * time.Second,
 		Idle:      15 * time.Minute,
 		RelayUp:   30 * time.Second,
+		RelayDown: 30 * time.Second,
 		Drain:     5 * time.Second,
 	}
 }
@@ -110,6 +112,7 @@ type riaState struct {
 	TeamSetupProfile int         `json:"team_setup_profile"`
 	Stage            string      `json:"stage"`
 	RelayRunning     bool        `json:"relay_running"`
+	RelayPaused      bool        `json:"relay_paused"`
 	Relay            *wizardHost `json:"relay,omitempty"`
 	Installed        []riaLine   `json:"lines_installed"`
 	Staged           []riaLine   `json:"lines_staged"`
@@ -694,6 +697,9 @@ type riaAgent struct {
 	ws    string
 	times riaTimes
 	out   io.Writer
+	// paused: the folder's relay was stopped for maintenance and is owed a
+	// start when this agent ends without handing over.
+	paused bool
 
 	// op admits one changing operation at a time. A second is answered busy.
 	op sync.Mutex
@@ -840,6 +846,7 @@ func (a *riaAgent) handleState(w http.ResponseWriter, _ *http.Request) {
 		TeamSetupProfile: riaTeamSetupProfile,
 		Stage:            stage,
 		RelayRunning:     riaRelayRunning(a.ws),
+		RelayPaused:      a.paused,
 		Relay:            host,
 		Installed:        installed,
 		Staged:           []riaLine{},
@@ -1188,6 +1195,11 @@ type riaOpts struct {
 	Address     string // host:port, as the board will dial it
 	Listen      string // where to listen; default: every interface, Address's port
 	RelayListen string // where the relay listens, if not what its address says
+	// Maintenance allows the agent to pause a relay that runs from the folder,
+	// after Confirm has said yes at the console. Without Confirm nothing is
+	// ever paused.
+	Maintenance bool
+	Confirm     func(prompt string) bool
 	Times       riaTimes
 	// Ready, if set, is told where the agent listens once it does.
 	Ready chan<- riaReady
@@ -1206,10 +1218,11 @@ func relayCLIAgent(args []string, out io.Writer) error {
 	args, o.Address = takeFlag(args, "--address", "")
 	args, o.Listen = takeFlag(args, "--listen", "")
 	args, o.RelayListen = takeFlag(args, "--relay-listen", "")
-	maintenance := false
+	var replaceOwner string
+	args, replaceOwner = takeFlag(args, "--replace-owner", "")
 	for i, arg := range args {
 		if arg == "--maintenance" {
-			maintenance = true
+			o.Maintenance = true
 			args = append(args[:i:i], args[i+1:]...)
 			break
 		}
@@ -1217,18 +1230,26 @@ func relayCLIAgent(args []string, out io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected arguments: %v", args)
 	}
-	if maintenance {
-		return errors.New("maintenance of a running relay is not built yet")
-	}
-	if o.Owner == "" || o.Address == "" {
-		return errors.New("use: yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>]")
-	}
 	if o.Workspace == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
 		o.Workspace = filepath.Join(home, "yip-relay")
+	}
+	o.Confirm = riaConsoleConfirm(riaConsoleIn, out)
+	if replaceOwner != "" {
+		if o.Owner != "" || o.Address != "" || o.Listen != "" || o.RelayListen != "" || o.Maintenance {
+			return errors.New("--replace-owner is a command of its own: yip relay agent --replace-owner yip-admin:<key> [--workspace <folder>]")
+		}
+		ws, err := filepath.Abs(o.Workspace)
+		if err != nil {
+			return err
+		}
+		return riaReplaceOwner(ws, replaceOwner, o.Confirm, out)
+	}
+	if o.Owner == "" || o.Address == "" {
+		return errors.New("use: yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>] [--maintenance]")
 	}
 	o.Times = riaDefaultTimes()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -1238,7 +1259,7 @@ func relayCLIAgent(args []string, out io.Writer) error {
 
 // riaRun runs the agent until it hands over, is aborted, has been idle for too
 // long, or ctx ends.
-func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
+func riaRun(ctx context.Context, o riaOpts, out io.Writer) (err error) {
 	owner, err := riaParseOwner(o.Owner)
 	if err != nil {
 		return err
@@ -1272,24 +1293,23 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
 	if err := riaClaimWorkspace(ws); err != nil {
 		return err
 	}
-	if riaRelayRunning(ws) {
-		return errors.New("a relay is running from this folder; maintenance of a running relay is not built yet")
-	}
-	id, err := riaLoadOrCreateIdentity(riaAgentDir(ws), owner)
-	if err != nil {
+	// Everything that can refuse this command without the relay's store is
+	// looked at before a running relay is touched: the owner, where the relay
+	// listens, and what the folder holds of an unfinished run.
+	if err := riaCheckOwner(riaAgentDir(ws), owner); err != nil {
 		return err
 	}
-	cfg, fingerprint, err := riaServerTLS(id)
+	relayListen, err := riaRelayListen(ws)
 	if err != nil {
 		return err
 	}
 	if o.RelayListen != "" {
-		if err := wizardSave(riaListenPath(ws), []byte(o.RelayListen)); err != nil {
-			return fmt.Errorf("this folder's relay listens elsewhere: %w", err)
+		if relayListen != "" && relayListen != o.RelayListen {
+			return fmt.Errorf("this folder's relay listens elsewhere: at %s, and not at the %s given with --relay-listen", relayListen, o.RelayListen)
 		}
+		relayListen = o.RelayListen
 	}
-
-	a := &riaAgent{ws: ws, times: o.Times, out: out, exitCh: make(chan struct{}), lastSeen: time.Now()}
+	a := &riaAgent{ws: ws, times: o.Times, out: out, exitCh: make(chan struct{})}
 	if a.stage, err = riaReadStage(ws); err != nil {
 		return err
 	}
@@ -1307,6 +1327,37 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
 			return err
 		}
 	}
+	// A relay that runs from this folder is dealt with now: refused without
+	// --maintenance, and with it paused once a person has said yes.
+	if a.paused, err = riaPauseForMaintenance(ctx, ws, o, relayListen, out); err != nil {
+		return err
+	}
+	// From here on, every way out that is not a hand-over starts a paused relay
+	// again as it was. In a folder whose relay was not paused this does nothing.
+	handedOver := false
+	defer func() {
+		if handedOver {
+			return
+		}
+		if _, rerr := riaResume(ws, o.Times.RelayUp, out); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+
+	if o.RelayListen != "" {
+		if err := wizardSave(riaListenPath(ws), []byte(o.RelayListen)); err != nil {
+			return fmt.Errorf("where the relay listens could not be written down: %w", err)
+		}
+	}
+	id, err := riaLoadOrCreateIdentity(riaAgentDir(ws), owner)
+	if err != nil {
+		return err
+	}
+	cfg, fingerprint, err := riaServerTLS(id)
+	if err != nil {
+		return err
+	}
+	// The store is free now, whether or not a relay ran before.
 	if a.installed, err = riaInstalledLines(ws); err != nil {
 		return err
 	}
@@ -1353,6 +1404,9 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
 	fmt.Fprintf(out, "Accepting one administrator: %s%s\n", riaOwnerPrefix, hex.EncodeToString(owner))
 	fmt.Fprintf(out, "Paste this line into your Switchboard:\n\n  %s\n\n", line)
 	fmt.Fprintf(out, "Waiting. This agent exits when the installation finishes, or after %s idle.\n", riaIdleWords(o.Times.Idle))
+	// The idle time counts from here, and not from the start of the command: a
+	// person may have taken a while to answer at the console.
+	a.touch()
 	if o.Ready != nil {
 		o.Ready <- riaReady{Addr: ln.Addr().String(), Line: line}
 	}
@@ -1374,7 +1428,8 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) error {
 			}
 		case <-a.exitCh:
 			stopServing()
-			return a.finishRun(o)
+			handedOver, err = a.finishRun(o)
+			return err
 		}
 	}
 }
@@ -1413,7 +1468,11 @@ func riaIdleWords(d time.Duration) string {
 }
 
 // finishRun is what the agent does after it has stopped listening.
-func (a *riaAgent) finishRun(o riaOpts) error {
+//
+// handedOver is true when the run ended with every confirmed line installed
+// and the relay asked to start, whether or not it came up: a relay that was
+// paused for maintenance is then not started a second time by the caller.
+func (a *riaAgent) finishRun(o riaOpts) (handedOver bool, err error) {
 	// The operation that asked for the end has answered; wait for it to let go.
 	a.op.Lock()
 	defer a.op.Unlock()
@@ -1424,34 +1483,40 @@ func (a *riaAgent) finishRun(o riaOpts) error {
 	switch why {
 	case riaExitAbort:
 		fmt.Fprintln(a.out, "Aborted by the administrator. Staged lines were discarded; the relay's identity is kept.")
-		return nil
+		return false, nil
 	case riaExitIdle:
 		if stage == riaStageCommitting {
+			if a.paused {
+				// The relay that ran before comes back with what is installed
+				// by now. The rest stays staged for the next maintenance.
+				fmt.Fprintf(a.out, "Idle for %s with lines still to install. They stay where they are; to install them, run this agent again with --maintenance.\n", riaIdleWords(o.Times.Idle))
+				return false, nil
+			}
 			fmt.Fprintf(a.out, "Idle for %s with lines still to install. Run: yip relay start --workspace %s\n", riaIdleWords(o.Times.Idle), shellQuote(a.ws))
-			return nil
+			return false, nil
 		}
 		if err := riaClearRun(a.ws); err != nil {
-			return err
+			return false, err
 		}
 		fmt.Fprintf(a.out, "Idle for %s. Staged lines were discarded; the relay's identity is kept.\n", riaIdleWords(o.Times.Idle))
-		return nil
+		return false, nil
 	}
 
 	// Hand over: every confirmed line is installed, the port is free.
 	listen, err := riaRelayListen(a.ws)
 	if err != nil {
-		return err
+		return true, err
 	}
 	statuses, err := riaStartRelay(a.ws, *host, listen, installed, o.Times.RelayUp)
 	if err != nil {
-		return fmt.Errorf("the lines are installed, but the relay did not come up: %w\nSee %s, then run: yip relay start --workspace %s", err, riaRelayLogPath(a.ws), shellQuote(a.ws))
+		return true, fmt.Errorf("the lines are installed, but the relay did not come up: %w\nSee %s, then run: yip relay start --workspace %s", err, riaRelayLogPath(a.ws), shellQuote(a.ws))
 	}
 	if err := riaRecordHandover(a.ws, *host, m.Lines, installed); err != nil {
-		return err
+		return true, err
 	}
 	fmt.Fprintf(a.out, "The relay is running at %s with %d line(s). This agent has finished.\n", host.URL, len(installed))
 	riaSayHealth(a.out, statuses, installed)
-	return nil
+	return true, nil
 }
 
 // riaRecordHandover writes the end of a run and clears what the run staged.

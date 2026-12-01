@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -142,10 +143,11 @@ func tryStartRIA(t *testing.T, ws, owner string, change func(*riaOpts)) (*riaRun
 		if err == nil {
 			err = errors.New("the agent ended before it listened")
 		}
-		return nil, err
-	case <-time.After(10 * time.Second):
+		// What a refused start said is in r.out.
+		return r, err
+	case <-time.After(40 * time.Second):
 		cancel()
-		return nil, errors.New("the agent did not listen within 10 s")
+		return r, errors.New("the agent did not listen within 40 s")
 	}
 	t.Cleanup(func() { r.stop() })
 	return r, nil
@@ -619,11 +621,53 @@ func stopHelperRelays() {
 	}
 }
 
+// riaStandInRelay stands for a relay in a process of its own: it answers on a
+// folder's local admin socket and serves nothing. how says what it does when
+// it is asked to stop: "stubborn" ignores the request, "lingers" stops
+// answering and stays, "polite" ends. It ends in any case when the test run
+// that started it is gone.
+func riaStandInRelay(sock, how string) {
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	switch how {
+	case "stubborn":
+		signal.Ignore(syscall.SIGTERM, syscall.SIGINT)
+	case "lingers":
+		asked := make(chan os.Signal, 1)
+		signal.Notify(asked, syscall.SIGTERM)
+		go func() {
+			<-asked
+			_ = ln.Close()
+		}()
+	}
+	parent := os.Getppid()
+	go func() {
+		for os.Getppid() == parent {
+			time.Sleep(200 * time.Millisecond)
+		}
+		os.Exit(3)
+	}()
+	_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"lines":[]}`)
+	}))
+	if how == "lingers" {
+		select {}
+	}
+	os.Exit(0)
+}
+
 // TestRIAHelperRelay is not a test. Started by useHelperRelay, it is the
 // relay: `yip relay serve …` with the arguments the agent chose.
 func TestRIAHelperRelay(t *testing.T) {
 	if os.Getenv("YIP_RIA_HELPER") != "1" {
 		t.Skip("only as a helper process")
+	}
+	if how := os.Getenv("YIP_RIA_STANDIN"); how != "" {
+		riaStandInRelay(os.Getenv("YIP_RIA_STANDIN_SOCK"), how)
 	}
 	var args []string
 	if err := json.Unmarshal([]byte(os.Getenv("YIP_RIA_HELPER_ARGS")), &args); err != nil {
