@@ -84,8 +84,10 @@ type CardID [cardIDSize]byte
 // NewCardID returns a fresh card ID.
 func NewCardID() (CardID, error) {
 	var id CardID
-	if _, err := io.ReadFull(rand.Reader, id[:]); err != nil {
-		return CardID{}, err
+	for id == (CardID{}) {
+		if _, err := io.ReadFull(rand.Reader, id[:]); err != nil {
+			return CardID{}, err
+		}
 	}
 	return id, nil
 }
@@ -406,7 +408,7 @@ func OpenRed(file []byte, unlock string) (RedCard, error) {
 	// The header was authenticated by the open, so these can differ only if
 	// the issuer wrote them differently. Refuse all the same: a card names
 	// one ID and one deadline.
-	if CardID(id) != h.CardID || exp != h.ExpiresMS {
+	if h.CardID == (CardID{}) || CardID(id) != h.CardID || exp != h.ExpiresMS {
 		return RedCard{}, fmt.Errorf("%w: header and body", ErrInconsistent)
 	}
 	if err := checkTimes(issued, exp); err != nil {

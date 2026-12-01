@@ -191,6 +191,11 @@ func TestRedCardWithAnyByteChangedDoesNotOpen(t *testing.T) {
 	copy(big, file)
 	_, err = OpenRed(big, unlock)
 	wantErr(t, "a file over the limit", err, sealfile.ErrTooLarge)
+	_, err = OpenBlue(big, func([]byte, [32]byte) (OpenFunc, error) {
+		t.Fatal("looked up a credential for an oversized card")
+		return nil, nil
+	})
+	wantErr(t, "oversized blue input", err, sealfile.ErrTooLarge)
 	_, err = PeekHeader([]byte("not a card at all"))
 	wantErr(t, "other bytes", err, ErrNotACard)
 }
@@ -326,6 +331,7 @@ func TestRedCardWhosePartsDisagreeIsRefused(t *testing.T) {
 		body ldrcrypto.Map
 		want error
 	}{
+		{"reserved zero ID in header and body", Header{Color: ColorRed, ExpiresMS: c.ExpiresMS}, setKey(redBody(t, c), "card_id", make([]byte, cardIDSize)), ErrInconsistent},
 		{"header and body name different cards", h, setKey(redBody(t, c), "card_id", other[:]), ErrInconsistent},
 		{"header and body name different deadlines", Header{Color: ColorRed, CardID: c.CardID, ExpiresMS: c.ExpiresMS + 1}, redBody(t, c), ErrInconsistent},
 		{"body and ticket name different deadlines", h, setKey(redBody(t, c), "ticket", ticketFor(t, lineID(0x11), c.ExpiresMS-1, 1)), ErrInconsistent},

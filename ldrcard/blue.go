@@ -264,6 +264,9 @@ func OpenBlue(file []byte, find func(sourceLine []byte, sourceCred [32]byte) (Op
 	if find == nil {
 		return BlueCard{}, fmt.Errorf("%w: no way to open was given", ErrInvalid)
 	}
+	if int64(len(file)) > cardKind.MaxFile {
+		return BlueCard{}, sealfile.ErrTooLarge
+	}
 	// One private copy. The header that is decoded, the bytes that are opened
 	// and the associated data all come from it.
 	file = bytes.Clone(file)
