@@ -39,7 +39,7 @@ metadata = {'version': args.version, 'go': subprocess.check_output([go,'version'
             'source_sha256':source, 'targets':targets,
             'runtime_qualification':'See docs/RELEASE.md; cross-compilation is not runtime qualification.'}
 files = ['README.md','LICENSE','docs/RELEASE.md','docs/RESOURCE-CONFIG.md','docs/delivery-and-broadcasts.md',
-         'docs/LDR-TEAM-DEPLOYMENT.md','docs/LDR-QUICKSTART.md','docs/RELAY-TRIAL.md',
+         'docs/LDR-TEAM-DEPLOYMENT.md','docs/LDR-QUICKSTART.md','docs/RELAY-TRIAL.md','docs/WORKPLACE-TRIAL.md',
          'docs/LDR-ADMINISTRATION.md','docs/LDR-CLIENT.md','docs/PBX-LOCAL.md','docs/MODEMS.md',
          'examples/resources.json','scripts/install-binary.sh']
 files += ['third_party/imtui/'+f for f in ('LICENSE','imgui/LICENSE.txt','KORRE-LICENSE','README.md')]

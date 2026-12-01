@@ -23,6 +23,7 @@ For a team Line, pair each workstation from **Join a line**, then use
 **Workstation PBX → Connect enrolled workstation** with its own enrolled
 member directory. Add each assistant to that Trunk. The local and Trunk Lines
 can coexist in the same Switchboard. See the [PBX guide](docs/PBX-LOCAL.md),
+[step-by-step workplace trial](docs/WORKPLACE-TRIAL.md),
 [Pi and home-only RHEL setups](docs/RELAY-TRIAL.md) and
 [administrator manual](docs/LDR-ADMINISTRATION.md).
 

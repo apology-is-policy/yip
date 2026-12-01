@@ -1,5 +1,7 @@
 # Two ways to run a team relay
 
+For a first office trial with two colleagues, follow the [workplace runbook](WORKPLACE-TRIAL.md). It starts with the exact CI downloads, identifies whose terminal to use at each step, and finishes with two idle-wake calls and a relay restart.
+
 To move an existing offline PBX Line and retain its signed history, follow the [Line publication and handover procedure](PBX-LOCAL.md#publish-this-offline-line-to-a-central-office).
 
 Use the same Yip release on the relay and both workstations. A Raspberry Pi with a 64-bit OS takes the Linux arm64 archive. An Intel/AMD Manjaro or RHEL host takes Linux amd64, and an Apple silicon Mac takes Darwin arm64. Check `uname -m` on each machine.
