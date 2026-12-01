@@ -43,6 +43,7 @@ files = ['README.md','LICENSE','docs/RELEASE.md','docs/RESOURCE-CONFIG.md','docs
          'docs/LDR-ADMINISTRATION.md','docs/LDR-CLIENT.md','docs/PBX-LOCAL.md','docs/MODEMS.md',
          'examples/resources.json','scripts/install-binary.sh']
 files += ['third_party/imtui/'+f for f in ('LICENSE','imgui/LICENSE.txt','KORRE-LICENSE','README.md')]
+files += ['third_party/golang/'+f for f in ('README.md','LICENSE','PATENTS')]
 host_os, host_arch = subprocess.check_output([go,'env','GOHOSTOS','GOHOSTARCH'],text=True).split()
 checksums = []
 with tempfile.TemporaryDirectory(prefix='yip-release-') as tmp:
