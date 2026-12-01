@@ -98,17 +98,8 @@ func (p *pbxService) connectTrunk(ctx context.Context, dir string, line pbxLine,
 	if err != nil {
 		return pbxReply{}, err
 	}
-	for _, name := range names {
-		if name == line.Name {
-			continue
-		}
-		var other pbxLine
-		if err = wizardLoad(pbxRegistry(filepath.Join(p.home, "lines", name)), &other); err != nil {
-			return pbxReply{}, err
-		}
-		if other.ClientDir != "" && (other.ClientDir == path || (other.ID == line.ID && other.Credential == line.Credential)) {
-			return pbxReply{}, fmt.Errorf("workstation already connected as %s", name)
-		}
+	if err = p.uniqueTrunkNames(names, line.Name, path, line.ID, line.Credential); err != nil {
+		return pbxReply{}, err
 	}
 	if !slices.Contains(names, line.Name) {
 		entries, err := os.ReadDir(dir)
@@ -131,6 +122,32 @@ func (p *pbxService) connectTrunk(ctx context.Context, dir string, line pbxLine,
 	}
 	p.startTrunk(line)
 	return pbxReply{LineID: line.ID, Message: "Trunk connected · " + line.Name}, nil
+}
+
+func (p *pbxService) uniqueTrunk(localName, path, id, cred string) error {
+	names, err := pbxLineNames(p.home)
+	if err != nil {
+		return err
+	}
+	return p.uniqueTrunkNames(names, localName, path, id, cred)
+}
+
+// The caller holds publishMu through the subsequent registry publication.
+func (p *pbxService) uniqueTrunkNames(names []string, localName, path, id, cred string) error {
+	var err error
+	for _, name := range names {
+		if name == localName {
+			continue
+		}
+		var other pbxLine
+		if err = wizardLoad(pbxRegistry(filepath.Join(p.home, "lines", name)), &other); err != nil {
+			return err
+		}
+		if other.ClientDir != "" && (other.ClientDir == path || (other.ID == id && other.Credential == cred)) {
+			return fmt.Errorf("workstation already connected as %s", name)
+		}
+	}
+	return nil
 }
 
 type pbxTrunk struct {

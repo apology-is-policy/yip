@@ -273,7 +273,7 @@ func runTrunk(ctx context.Context, dir string, overrides map[string]string, expe
 			return err
 		}
 	}
-	if err := prepareTrunkActors(ctx, cl, sess, &j, afterDeclare); err != nil {
+	if err := prepareTrunkActors(ctx, cl, sess, &j, trunkJournalPath(), afterDeclare); err != nil {
 		return err
 	}
 	// Never wait here while holding a client lock. A local writer which
@@ -315,7 +315,7 @@ func runTrunk(ctx context.Context, dir string, overrides map[string]string, expe
 	return nil
 }
 
-func prepareTrunkActors(ctx context.Context, cl *ldrclient.Client, sess *ldrrelay.SessionClient, j *trunkJournal, afterDeclare func(string) error) error {
+func prepareTrunkActors(ctx context.Context, cl *ldrclient.Client, sess *ldrrelay.SessionClient, j *trunkJournal, journalPath string, afterDeclare func(string) error) error {
 	// Reconcile a lost reply before issuing another signed operation. The
 	// verified roster is authoritative even if the process died before journaling.
 	for {
@@ -335,7 +335,7 @@ func prepareTrunkActors(ctx context.Context, cl *ldrclient.Client, sess *ldrrela
 				j.Verified = append(j.Verified, j.Declaring)
 			}
 			j.Declaring = ""
-			if err := writeState(trunkJournalPath(), j); err != nil {
+			if err := writeState(journalPath, j); err != nil {
 				return err
 			}
 		}
@@ -344,7 +344,7 @@ func prepareTrunkActors(ctx context.Context, cl *ldrclient.Client, sess *ldrrela
 		}
 		actor := next.Create[0]
 		j.Declaring = actor
-		if err := writeState(trunkJournalPath(), j); err != nil {
+		if err := writeState(journalPath, j); err != nil {
 			return err
 		}
 		if _, err := cl.SubmitActorDeclare(ctx, sess, actor, next.Plan.Namespace); err != nil {
@@ -359,7 +359,7 @@ func prepareTrunkActors(ctx context.Context, cl *ldrclient.Client, sess *ldrrela
 		}
 		j.Declaring = ""
 		j.Verified = append(j.Verified, actor)
-		if err := writeState(trunkJournalPath(), j); err != nil {
+		if err := writeState(journalPath, j); err != nil {
 			return err
 		}
 	}

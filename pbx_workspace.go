@@ -89,9 +89,10 @@ func pbxClaudeImport(root string) (bool, error) {
 
 // Match the same PBX home and Extension across executable updates and
 // session generations. Another registration needs its own checkout or launcher.
-func samePBXRegistration(old, next []string) bool {
+func samePBXRegistration(old []string, cfg pbxMCPConfig) bool {
+	next := cfg.Args
 	return len(old) >= 6 && len(next) >= 6 && slices.Equal(old[:3], []string{"pbx", "mcp", "--session"}) &&
-		filepath.Dir(old[3]) == filepath.Dir(next[3]) && old[4] == "--workspace" && old[5] == next[5]
+		(filepath.Dir(old[3]) == filepath.Dir(next[3]) || cfg.priorSession != "" && old[3] == cfg.priorSession) && old[4] == "--workspace" && old[5] == next[5]
 }
 
 const codexYipApproval = "default_tools_approval_mode = \"approve\"\n"
@@ -118,7 +119,7 @@ func pbxProjectCodex(content string, cfg pbxMCPConfig) (string, error) {
 	if ok {
 		var closed bool
 		marked, suffix, closed = strings.Cut(marked, end)
-		if !closed || !samePBXRegistration(codexBlockArgs(marked), cfg.Args) {
+		if !closed || !samePBXRegistration(codexBlockArgs(marked), cfg) {
 			return "", errors.New("Codex already has a different or incomplete Yip registration")
 		}
 		old := cfg
@@ -161,7 +162,7 @@ func pbxProjectClaude(content string, cfg pbxMCPConfig) (string, error) {
 	}
 	if raw, ok := servers["yip"]; ok {
 		var old pbxMCPConfig
-		if err := wizardJSON(raw, &old); err != nil || !samePBXRegistration(old.Args, cfg.Args) || len(old.Env) != 1 || old.Env["YIP_V2_HOME"] != cfg.Env["YIP_V2_HOME"] {
+		if err := wizardJSON(raw, &old); err != nil || !samePBXRegistration(old.Args, cfg) || len(old.Env) != 1 || old.Env["YIP_V2_HOME"] != cfg.Env["YIP_V2_HOME"] {
 			return "", errors.New("Claude already has another Yip registration. Review it or choose launcher only")
 		}
 		if old.Command == cfg.Command && slices.Equal(old.Args, cfg.Args) {
@@ -260,6 +261,12 @@ func planPBXWorkspace(home string, r pbxRequest, session string) (pbxWorkspacePl
 	}
 	cfg, err := pbxConfig(home, session, mode)
 	if err != nil {
+		return plan, err
+	}
+	var current pbxLine
+	if err := readState(pbxRegistry(filepath.Join(home, "lines", r.Line)), &current); err == nil && current.Archive != nil {
+		cfg.priorSession = current.Archive.PriorSession[r.Ext]
+	} else if err != nil && !os.IsNotExist(err) {
 		return plan, err
 	}
 	cfg.Args = slices.Insert(cfg.Args, 4, "--workspace", root)

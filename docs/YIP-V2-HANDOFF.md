@@ -43,7 +43,17 @@ On an attached Line, an Extension’s MCP `wait` now opens its own authenticated
 
 The direct TLS and tunneled WebSocket carriers support the same `POST /v1/lines/<line-id>/wait` request. An authenticated handshake advertises `Yip-Wait-Line: 1` on the inner connection. The request carries the verified sequence, register-cache epoch and revision, session ID, monotonic request ID and a duration of up to 20 seconds. A new cache epoch requests a resnapshot. Register publication wakes subscribers without advancing the log. Each successful reply echoes the Line, session, generation, request ID and request digest. The client keeps its checkpoint in verified storage.
 
-The default limits are 256 concurrent waits across the relay, 64 per Line and eight per workstation credential on a Line. One-second request budgets are 1,024, 256 and 32 respectively, including immediate cursor probes. Disconnect, cancellation and timeout release slots. A revocation wakes the parked request and the relay checks the credential again before returning any cursor. The next Trunk step is for the workstation PBX to share one upstream subscription across its Extensions and fan out verified deliveries locally.
+The default limits are 256 concurrent waits across the relay, 64 per Line and eight per workstation credential on a Line. One-second request budgets are 1,024, 256 and 32 respectively, including immediate cursor probes. Disconnect, cancellation and timeout release slots. A revocation wakes the parked request and the relay checks the credential again before returning any cursor. The workstation PBX shares one upstream subscription across its Extensions and distributes verified deliveries locally.
+
+## Current qualification
+
+The PBX exposes the collaboration tools, durable host Bays and bound provider
+sessions. The [whole-Line cutover](PBX-LOCAL.md#move-an-offline-line-onto-an-existing-team-line)
+archives an offline Line and connects all its Extensions to an enrolled CO.
+The [Modem profiles](MODEMS.md) cover parcels, fetch-only Git and named
+duplex pipes. Direct and WebSocket tests include credential revocation.
+Publishing the original signed Line to another origin still needs a
+latest-origin and restored-writer contract.
 
 ## Kickoff backlog and acceptance
 
