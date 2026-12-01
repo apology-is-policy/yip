@@ -98,6 +98,23 @@ func TestPBXSharedTrunk(t *testing.T) {
 		}
 		return out
 	}
+	// A manual sync can begin during a background replica update.
+	lock, err := ldrclient.OpenClient(member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced := make(chan error, 1)
+	go func() { synced <- ldrSyncCLI([]string{"--dir", member}, io.Discard) }()
+	select {
+	case err := <-synced:
+		lock.Close()
+		t.Fatalf("sync returned while the replica was locked: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	lock.Close()
+	if err := <-synced; err != nil {
+		t.Fatal(err)
+	}
 	connect := []string{"line", "connect", "team", "--client-dir", member}
 	run(connect...)
 	run(connect...)
