@@ -113,6 +113,7 @@ type persistedCursors struct {
 }
 
 type persistedConfig struct {
+	VaultID               []byte
 	DirKind               string // DirKindAdmin or DirKindMember
 	SignedDescriptor      []byte
 	LineID                []byte
@@ -279,6 +280,9 @@ func marshalConfig(cfg persistedConfig) ([]byte, error) {
 		{Key: "line_id", Value: cfg.LineID},
 		{Key: "v", Value: configSchemaVersion},
 	}
+	if len(cfg.VaultID) > 0 {
+		m = append(m, ldrcrypto.MapEntry{Key: "vault_id", Value: cfg.VaultID})
+	}
 	if cfg.ExpectedCredID != nil {
 		m = append(m, ldrcrypto.MapEntry{Key: "expected_cred_id", Value: cfg.ExpectedCredID[:]})
 	}
@@ -352,10 +356,16 @@ func loadConfig(path string) (persistedConfig, error) {
 		return persistedConfig{}, fmt.Errorf("ldrclient: unsupported config.cbor version %d (want %d)", ver, configSchemaVersion)
 	}
 	if err := ldrcrypto.RequireExactKeys(m, []string{"cd", "descriptor", "dir_kind", "genesis", "line_id", "v"},
-		"expected_cred_id", "expected_grant", "expected_join_req_digest", "expected_join_req_id"); err != nil {
+		"expected_cred_id", "expected_grant", "expected_join_req_digest", "expected_join_req_id", "vault_id"); err != nil {
 		return persistedConfig{}, err
 	}
 	var cfg persistedConfig
+	if _, ok := m["vault_id"]; ok {
+		cfg.VaultID, err = ldrcrypto.MapBytesLen(m, "vault_id", 16)
+		if err != nil {
+			return cfg, err
+		}
+	}
 	var err2 error
 	if cfg.DirKind, err2 = ldrcrypto.MapString(m, "dir_kind"); err2 != nil {
 		return persistedConfig{}, err2

@@ -40,28 +40,32 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
-	Modem         bool   `json:"modem,omitempty"`
-	CallTools     bool   `json:"call_tools,omitempty"`
-	Waiting       bool   `json:"waiting,omitempty"`
-	Bays          bool   `json:"bays,omitempty"`
-	BayQueued     bool   `json:"bay_queued,omitempty"`
-	BayTicket     string `json:"bay_ticket,omitempty"`
-	bayChanged    bool
-	Collaboration bool                 `json:"collaboration,omitempty"`
-	Trunk         bool                 `json:"trunk,omitempty"`
-	Message       string               `json:"message,omitempty"`
-	Error         string               `json:"error,omitempty"`
-	Health        *pbxHealth           `json:"health,omitempty"`
-	LineID        string               `json:"line_id,omitempty"`
-	Revision      uint64               `json:"revision,omitempty"`
-	Board         *switchboardSnapshot `json:"board,omitempty"`
-	Tag           string               `json:"tag,omitempty"`
-	Provider      string               `json:"provider,omitempty"`
-	Workspace     string               `json:"workspace,omitempty"`
-	SessionFile   string               `json:"session_file,omitempty"`
-	Notices       []pbxNotice          `json:"notices,omitempty"`
+	WorkstationMember string `json:"workstation_member,omitempty"`
+	WorkstationLine   string `json:"workstation_line,omitempty"`
+	WorkstationActor  string `json:"workstation_actor,omitempty"`
+	Modem             bool   `json:"modem,omitempty"`
+	CallTools         bool   `json:"call_tools,omitempty"`
+	Waiting           bool   `json:"waiting,omitempty"`
+	Bays              bool   `json:"bays,omitempty"`
+	BayQueued         bool   `json:"bay_queued,omitempty"`
+	BayTicket         string `json:"bay_ticket,omitempty"`
+	bayChanged        bool
+	Collaboration     bool                 `json:"collaboration,omitempty"`
+	Trunk             bool                 `json:"trunk,omitempty"`
+	Message           string               `json:"message,omitempty"`
+	Error             string               `json:"error,omitempty"`
+	Health            *pbxHealth           `json:"health,omitempty"`
+	LineID            string               `json:"line_id,omitempty"`
+	Revision          uint64               `json:"revision,omitempty"`
+	Board             *switchboardSnapshot `json:"board,omitempty"`
+	Tag               string               `json:"tag,omitempty"`
+	Provider          string               `json:"provider,omitempty"`
+	Workspace         string               `json:"workspace,omitempty"`
+	SessionFile       string               `json:"session_file,omitempty"`
+	Notices           []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
+	workstation pbxWorkstation
 	modemSlots  chan struct{}
 	bayMu       sync.Mutex
 	ctx         context.Context
@@ -202,6 +206,7 @@ func pbxServe(parent context.Context, home string) (result error) {
 	cancel()
 	server.Shutdown(context.Background())
 	p.waitTrunks()
+	_, _ = p.workstation.operation(context.Background(), home, pbxRequest{Op: "workstation-lock"})
 	transport.Shutdown(context.Background())
 	return serveErr
 }
@@ -214,7 +219,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/v2/health" {
 		exe, _ := os.Executable()
-		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers", "call-tools", "modem", "line-cutover"}}})
+		json.NewEncoder(w).Encode(pbxReply{Health: &pbxHealth{Protocol: pbxProtocol, Build: serverVersion, PID: os.Getpid(), Executable: exe, Capabilities: []string{"local-lines", "extension-calls", "extension-delivery", "extension-setup", "switchboard-observe", "shared-trunk", "extension-collaboration", "host-bays", "provider-ringers", "call-tools", "modem", "line-cutover", "team-workstation"}}})
 		return
 	}
 	fail := func(code int, err error) {
@@ -254,6 +259,20 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(400, errors.New("unexpected PBX operation"))
 		return
 	}
+	if strings.HasPrefix(req.Op, "workstation-") {
+		if !admin {
+			fail(403, errors.New("PBX administration is required"))
+			return
+		}
+		reply, err := p.workstation.operation(r.Context(), p.home, req)
+		clear(req.Data)
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		json.NewEncoder(w).Encode(reply)
+		return
+	}
 	if admin && req.Op == "stop" {
 		json.NewEncoder(w).Encode(pbxReply{Message: "PBX stopping"})
 		p.stop()
@@ -281,7 +300,7 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(400, errors.New("choose a lowercase Line name (letters, digits, hyphens or underscores)"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(p.workstation.context(r.Context()), 90*time.Second)
 	defer cancel()
 	// Serialize enrollment, binding rotation and request replay for each Line.
 	// Only requests for this exact Line contend, even when a CO is offline.

@@ -30,6 +30,7 @@ type teamBoardField struct {
 type teamBoardButton struct{ ID, Label string }
 type teamBoardPage struct {
 	Title, Detail, Error, Copy, Poll string
+	ExtensionLine, ExtensionName     string
 	Fields                           []teamBoardField
 	Buttons                          []teamBoardButton
 	Unlocked                         bool
@@ -47,6 +48,8 @@ type teamVaultLocation struct {
 	ID   []byte
 }
 type teamBoard struct {
+	workstationPassword []byte
+	runningDesk         pbxReply
 	dir, page, selected string
 	location            teamVaultLocation
 	admin               *ldrvault.Session
@@ -225,6 +228,16 @@ func (b *teamBoard) step(ctx context.Context, r teamBoardRequest) teamBoardPage 
 	if r.Action == "open-desk" {
 		b.forgetRecovery()
 		b.page = "desk-cards"
+		if b.desk == nil {
+			if reply, e := b.workstationRPC(ctx, pbxRequest{Op: "workstation-status"}); e == nil && reply.Message == "Unlocked" {
+				if err := b.finishDesk(ctx, reply); err != nil {
+					page := b.pageView()
+					page.Error = err.Error()
+					page.button("open-desk", "Retry connection")
+					return page
+				}
+			}
+		}
 		return b.pageView()
 	}
 	old := b.pageView()

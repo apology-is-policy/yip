@@ -227,7 +227,7 @@ func (b *teamBoard) cardAction(ctx context.Context, l teamBoardLine, r teamBoard
 		if e != nil {
 			return e
 		}
-		inv := wizardInvitation{Version: 1, ID: c.ID[:], Descriptor: l.Descriptor, Operator: token, Namespace: desk, Limit: 4, Reader: true}
+		inv := wizardInvitation{Version: 2, LineName: l.Name, ID: c.ID[:], Descriptor: l.Descriptor, Operator: token, Namespace: desk, Limit: 4, Reader: true}
 		signing, e := b.admin.Approve(l.ID, l.Operator, ldrvault.Scope{Purposes: []string{invitePurpose}, Max: 1})
 		if e != nil {
 			return e

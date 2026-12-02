@@ -16,6 +16,7 @@ import (
 
 type nativeTeamPage struct {
 	Title, Detail, Error, Copy, Poll string
+	ExtensionLine, ExtensionName     string
 	Fields                           []struct {
 		Label, Value string
 		Secret       bool
@@ -141,6 +142,13 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 		action = t.current.Poll
 	}
 	if action == "" {
+		return
+	}
+	if action == "@assistant" {
+		v, free := cstrings(t.current.ExtensionLine, t.current.ExtensionName)
+		C.board_team_assistant(v[0], v[1])
+		free()
+		C.board_team_sent(0)
 		return
 	}
 	if action == "@copy" {

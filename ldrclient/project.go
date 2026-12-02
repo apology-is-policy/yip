@@ -793,8 +793,7 @@ func (c *Client) HasEpochKey(epoch uint64) bool {
 	if c.epochsUncertain {
 		return false
 	}
-	_, ok := c.epochs.Keys[epoch]
-	return ok
+	return c.hasEpoch(epoch)
 }
 
 // CheckHostLocalResourcesUntouched is a sanity helper confirming no resource

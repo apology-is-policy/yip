@@ -102,6 +102,7 @@ type committedRegisterActivation struct {
 // Safe for concurrent use within one process and protected by an exclusive OS
 // flock across processes.
 type Client struct {
+	custody  *vaultMember
 	mu       sync.Mutex
 	dir      string
 	lockFile *os.File
@@ -227,6 +228,9 @@ func clonePersistedCursors(cur persistedCursors) persistedCursors {
 
 // InitDirOptions configures initializing a fresh client directory for a pinned descriptor.
 type InitDirOptions struct {
+	// Vault and VaultCredential bind a new member to an encrypted workstation vault.
+	Vault                 *ldrvault.Session
+	VaultCredential       *ldrvault.CredRef
 	Dir                   string
 	DirKind               string // DirKindAdmin or DirKindMember (inferred from Activated if empty)
 	SignedDescriptor      []byte
@@ -258,7 +262,7 @@ func InitClientDir(opts InitDirOptions) (*Client, error) {
 		if opts.Activated {
 			return nil, fmt.Errorf("%w: joining member directory cannot start activated", ErrEnrollmentCheck)
 		}
-		if opts.CredKeys == nil || opts.ExpectedGrant == nil || opts.ExpectedGrant.NamespaceID == "" ||
+		if (opts.CredKeys == nil && opts.Vault == nil) || opts.ExpectedGrant == nil || opts.ExpectedGrant.NamespaceID == "" ||
 			len(opts.ExpectedJoinReq) == 0 || opts.ExpectedJoinReqDigest == nil {
 			return nil, fmt.Errorf("%w: joining member directory requires complete P3 ceremony evidence (cred keys, grant, request_id, request_digest)", ErrEnrollmentCheck)
 		}
@@ -280,6 +284,14 @@ func InitClientDir(opts InitDirOptions) (*Client, error) {
 		}
 	}
 
+	if opts.Vault != nil || opts.VaultCredential != nil {
+		if opts.CredKeys != nil || opts.Vault == nil || opts.VaultCredential == nil || kind != DirKindMember || !bytes.Equal(desc.LineID, opts.VaultCredential.Line) || opts.Vault.Info().Role != ldrvault.RoleWorkstation {
+			return nil, ErrEnrollmentCheck
+		}
+		if _, e := opts.Vault.Credential(*opts.VaultCredential); e != nil {
+			return nil, e
+		}
+	}
 	// Reserve the fresh directory under an exclusive OS flock BEFORE writing
 	// any client artifacts so repeated initialization, partially initialized
 	// directories, legacy v1 directories, or an already-open directory fail
@@ -335,6 +347,11 @@ func InitClientDir(opts InitDirOptions) (*Client, error) {
 		ExpectedJoinReqID:     bytes.Clone(opts.ExpectedJoinReq),
 		ExpectedJoinReqDigest: reqDigCopy,
 	}
+	if opts.Vault != nil {
+		id := opts.VaultCredential.CredID
+		cfg.ExpectedCredID = &id
+		cfg.VaultID = opts.Vault.Info().VaultID
+	}
 	if opts.CredKeys != nil {
 		cid := opts.CredKeys.CredID
 		cfg.ExpectedCredID = &cid
@@ -365,7 +382,7 @@ func InitClientDir(opts InitDirOptions) (*Client, error) {
 		return nil, err
 	}
 	// Hand the already-held exclusive lock directly to openClientLocked (zero TOCTOU gap).
-	return openClientLocked(opts.Dir, lf, nil, nil, true)
+	return openClientLocked(opts.Dir, lf, nil, nil, true, opts.Vault)
 }
 
 // OpenClient opens an existing client directory, acquires its exclusive OS lock,
@@ -380,10 +397,10 @@ func OpenClient(dir string) (*Client, error) {
 // OpenClientWithSyncHooks opens an existing client directory using the provided
 // file/directory durability hooks (nil defaults to OS SyncFile/SyncDir).
 func OpenClientWithSyncHooks(dir string, syncFile func(*os.File) error, syncDir func(string) error) (*Client, error) {
-	return openClient(dir, syncFile, syncDir, true)
+	return openClient(dir, syncFile, syncDir, true, nil)
 }
 
-func openClient(dir string, syncFile func(*os.File) error, syncDir func(string) error, recoverOutbox bool) (*Client, error) {
+func openClient(dir string, syncFile func(*os.File) error, syncDir func(string) error, recoverOutbox bool, vault *ldrvault.Session) (*Client, error) {
 	if dir == "" {
 		return nil, errors.New("ldrclient: empty client directory")
 	}
@@ -396,10 +413,10 @@ func openClient(dir string, syncFile func(*os.File) error, syncDir func(string) 
 		_ = lf.Close()
 		return nil, err
 	}
-	return openClientLocked(dir, lf, syncFile, syncDir, recoverOutbox)
+	return openClientLocked(dir, lf, syncFile, syncDir, recoverOutbox, vault)
 }
 
-func openClientLocked(dir string, lf *os.File, syncFile func(*os.File) error, syncDir func(string) error, recoverOutbox bool) (*Client, error) {
+func openClientLocked(dir string, lf *os.File, syncFile func(*os.File) error, syncDir func(string) error, recoverOutbox bool, vault *ldrvault.Session) (*Client, error) {
 	cleanupLock := func() {
 		_ = funlock(lf)
 		_ = lf.Close()
@@ -481,7 +498,12 @@ func openClientLocked(dir string, lf *os.File, syncFile func(*os.File) error, sy
 	}
 	// If cred.key exists on disk, it MUST decode cleanly — never ignore a
 	// corrupt or unreadable cred.key (which could allow later replacement!).
-	if _, statErr := os.Stat(c.credKeyPath()); statErr == nil {
+	if len(cfg.VaultID) > 0 {
+		if err = c.bindVault(vault); err != nil {
+			cleanupLock()
+			return nil, err
+		}
+	} else if _, statErr := os.Stat(c.credKeyPath()); statErr == nil {
 		ck, err := LoadCredentialKeys(c.credKeyPath())
 		if err != nil {
 			cleanupLock()
@@ -534,6 +556,12 @@ func openClientLocked(dir string, lf *os.File, syncFile func(*os.File) error, sy
 		if err := c.verifyAndApplyFrameLocked(fr, false); err != nil {
 			cleanupLock()
 			return nil, fmt.Errorf("ldrclient: verified.wal replay failed: %w", err)
+		}
+	}
+	if c.custody != nil {
+		if err = c.matchVaultInventory(); err != nil {
+			cleanupLock()
+			return nil, err
 		}
 	}
 	if c.cursors.ScannedSeq > c.ckSeq || c.cursors.ProjectedSeq > c.ckSeq {
@@ -858,11 +886,7 @@ type ClientStatus struct {
 func (c *Client) Status() ClientStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	epKeys := make([]uint64, 0, len(c.epochs.Keys))
-	for k := range c.epochs.Keys {
-		epKeys = append(epKeys, k)
-	}
-	sort.Slice(epKeys, func(i, j int) bool { return epKeys[i] < epKeys[j] })
+	epKeys := c.epochNumbers()
 	var cid string
 	if c.credKeys != nil {
 		cid = hex.EncodeToString(c.credKeys.CredID[:])
@@ -1078,7 +1102,7 @@ func (c *Client) verifyEnrolledMemberLocked(requireActiveReaderEpoch, allowRevok
 	if err != nil {
 		return err
 	}
-	wantEnc, err := ldrrelay.KeyToken(c.credKeys.Encryption.PublicKey())
+	wantEnc, err := ldrrelay.KeyToken(c.encryptionPublic())
 	if err != nil {
 		return err
 	}
@@ -1137,7 +1161,7 @@ func (c *Client) verifyEnrolledMemberLocked(requireActiveReaderEpoch, allowRevok
 	}
 	if requireActiveReaderEpoch && cr.Reader {
 		hasAny := false
-		for ep := range c.epochs.Keys {
+		for _, ep := range c.epochNumbers() {
 			if slices.Contains(c.state.Line.Readers[int64(ep)], myTok) {
 				hasAny = true
 				break
@@ -1332,6 +1356,7 @@ func (c *Client) ReconcileDurability() error {
 		coreProf:       c.coreProf,
 		validityMS:     c.validityMS,
 		credKeys:       c.credKeys,
+		custody:        c.custody,
 		operatorKey:    c.operatorKey,
 		rootKey:        c.rootKey,
 		ckHead:         c.cfg.GenesisAnchor,
@@ -1349,6 +1374,14 @@ func (c *Client) ReconcileDurability() error {
 	for _, fr := range frames {
 		if err := cand.verifyAndApplyFrameLocked(fr, false); err != nil {
 			return fmt.Errorf("%w: durable verified.wal replay failed: %v", ldrstore.ErrCorruptWAL, err)
+		}
+	}
+	if cand.custody != nil {
+		if len(ep.Keys) != 0 || len(ep.BadWraps) != 0 {
+			return ldrvault.ErrEpochConflict
+		}
+		if err := cand.matchVaultInventory(); err != nil {
+			return err
 		}
 	}
 	if err := verifyClientReconcilePreservesPrefixLocked(c, cand); err != nil {
@@ -1731,7 +1764,7 @@ func (c *Client) unwrapAvailableEpochs(ctx context.Context, sess *ldrrelay.Sessi
 	}
 	myCredID := c.credKeys.CredID
 	myEncPriv := c.credKeys.Encryption
-	myEncPub := myEncPriv.PublicKey()
+	myEncPub := c.encryptionPublic()
 	type task struct {
 		epoch  uint64
 		commit ldrcrypto.Commitment
@@ -1747,7 +1780,7 @@ func (c *Client) unwrapAvailableEpochs(ctx context.Context, sess *ldrrelay.Sessi
 		}
 		expEp := uint64(*ve.decoded.Record.Expect.KeyEpoch)
 		newEp := expEp + 1
-		if _, have := c.epochs.Keys[newEp]; have || c.epochs.BadWraps[newEp] {
+		if c.hasEpoch(newEp) || c.epochs.BadWraps[newEp] || c.vaultBadWrap(newEp, ve.decoded.Generation) {
 			continue
 		}
 		var myCommit *ldrcrypto.Commitment
@@ -1794,6 +1827,15 @@ func (c *Client) unwrapAvailableEpochs(ctx context.Context, sess *ldrrelay.Sessi
 			}
 			if ctx.Err() != nil {
 				break
+			}
+			continue
+		}
+		if c.custody != nil {
+			c.mu.Lock()
+			err := c.acceptVaultWrap(tk.wctx, raw)
+			c.mu.Unlock()
+			if err != nil {
+				return err
 			}
 			continue
 		}
@@ -1940,12 +1982,11 @@ func (c *Client) ReadPayload(ctx context.Context, sess *ldrrelay.SessionClient, 
 		return nil, ldrcore.ReadNone, nil
 	}
 	ep := uint64(ve.decoded.Record.KeyEpoch)
-	epochKey, haveKey := c.epochs.Keys[ep]
+	epochKey, haveKey := c.payloadKey(ep)
 	if !haveKey {
 		c.mu.Unlock()
 		return nil, ldrcore.ReadNoKey, nil
 	}
-	epochKey = bytes.Clone(epochKey)
 	commit := ve.decoded.PayloadCommit
 	dec := ve.decoded
 	intentBytes := bytes.Clone(ve.frame.IntentBytes)
@@ -1963,7 +2004,10 @@ func (c *Client) ReadPayload(ctx context.Context, sess *ldrrelay.SessionClient, 
 	if err != nil {
 		return nil, ldrcore.ReadUndecryptable, nil
 	}
-	pt, err := ldrcrypto.OpenPayload(epochKey, ctxBytes, rawSidecar)
+	pt, err := epochKey.Open(ctxBytes, rawSidecar)
+	if vaultUnavailable(err) {
+		return nil, "", err
+	}
 	if err != nil {
 		return nil, ldrcore.ReadUndecryptable, nil
 	}
@@ -2059,7 +2103,7 @@ func (c *Client) ComposeAndPersist(p ComposeParams) (string, error) {
 	var payloadPkg []byte
 	payloadCommit := ldrcrypto.EmptyPayloadCommit()
 	if len(p.Plaintext) > 0 {
-		epKey, ok := c.epochs.Keys[keyEpoch]
+		epKey, ok := c.payloadKey(keyEpoch)
 		if !ok || keyEpoch == 0 {
 			return "", ErrNoEpochKey
 		}
@@ -2071,7 +2115,7 @@ func (c *Client) ComposeAndPersist(p ComposeParams) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		payloadPkg, err = ldrcrypto.SealPayload(epKey, ctxBytes, p.Plaintext)
+		payloadPkg, err = epKey.Seal(ctxBytes, p.Plaintext)
 		if err != nil {
 			return "", err
 		}
@@ -2189,6 +2233,9 @@ func (c *Client) composeEpochActivate(action string, reader ldrvault.Credential)
 		return "", nil, ldrcore.ErrNoLine
 	}
 
+	if c.custody != nil && reader == nil {
+		reader = c.custody.credential
+	}
 	entitled := c.state.Line.EntitledReaders()
 	if len(entitled) == 0 {
 		return "", nil, errors.New("ldrclient: no entitled readers to activate epoch for")

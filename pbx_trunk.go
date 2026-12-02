@@ -224,7 +224,9 @@ func (p *pbxService) startTrunk(line pbxLine) {
 		delay := 250 * time.Millisecond
 		for ctx.Err() == nil {
 			started := time.Now()
-			err := t.subscribe(ctx, line)
+			attempt, done := p.workstation.subscription(ctx, line.ClientDir)
+			err := t.subscribe(attempt, line)
+			done()
 			if time.Since(started) >= ldrrelay.MaxLineWait {
 				delay = 250 * time.Millisecond
 			}

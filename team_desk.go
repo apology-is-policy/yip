@@ -34,6 +34,9 @@ type teamJoin struct {
 }
 
 func (b *teamBoard) closeDesk() {
+	clear(b.workstationPassword)
+	b.workstationPassword = nil
+	b.runningDesk = pbxReply{}
 	if b.desk != nil {
 		_ = b.desk.Lock(context.Background())
 		b.desk = nil
@@ -43,6 +46,14 @@ func (b *teamBoard) closeDesk() {
 func (b *teamBoard) deskVault() string { return filepath.Join(b.dir, "workstation.vault") }
 func (b *teamBoard) deskPage() teamBoardPage {
 	p := teamBoardPage{Title: "Workstation and cards", Unlocked: b.admin != nil}
+	if b.page == "desk-runtime" {
+		p.Detail = "Workstation unlocked · " + b.runningDesk.WorkstationLine + "\nAssistant  " + b.runningDesk.WorkstationActor + "\n\nClosing Switchboard keeps your PBX connected. Lock workstation to stop use of its keys."
+		p.ExtensionLine, p.ExtensionName = b.runningDesk.WorkstationLine, b.runningDesk.WorkstationActor
+		p.button("@assistant", "Set up assistant")
+		p.button("desk-lock-runtime", "Lock workstation")
+		p.button("desk-close", "Close")
+		return p
+	}
 	if b.desk == nil {
 		exists, err := wizardExists(b.deskVault())
 		if err != nil {
@@ -69,17 +80,21 @@ func (b *teamBoard) deskPage() teamBoardPage {
 		p.Detail = fmt.Sprintf("Relay  %s\nLine  %x\nWorkstation  %s\nUp to %d assistants · Receives encrypted conversations: %t", desc.RelayOrigin.URL, desc.LineID, inv.Namespace, inv.Limit, inv.Reader)
 		p.field("First assistant name", inv.Namespace, false)
 		p.button("desk-request", "Request to join")
+	} else if b.join.Status == "Active" {
+		p.button("desk-connect", "Connect workstation PBX")
+		p.Detail = fmt.Sprintf("Active on the Line as %s. This workstation owns the assistant %s and has verified its encryption key.", b.join.Invitation.Namespace, b.join.Actor)
 	} else if b.join.Local && b.join.Status != "" {
 		p.Detail = "Workstation  " + b.join.Invitation.Namespace + "\nAssistant  " + b.join.Actor + "\nStatus  " + b.join.Status
-		if b.join.Status != "Activation pending" && b.admin != nil {
+		if b.join.Status == "Activation pending" {
+			p.button("desk-activate", "Activate workstation")
+			p.Poll = "desk-activate"
+		} else if b.admin != nil {
 			p.button("desk-self-resume", "Finish adding this desk")
 		}
 	} else if b.join.Status != "" {
 		p.Detail = fmt.Sprintf("Workstation  %s\nAssistant  %s\nStatus  %s\n\nTell your operator this workstation code by a trusted channel:\n%s", b.join.Invitation.Namespace, b.join.Actor, b.join.Status, wizardCode(b.join.Digest))
 		p.button("desk-check", "Check progress")
-		if b.join.Status != "Activation pending" {
-			p.Poll = "desk-check"
-		}
+		p.Poll = "desk-check"
 	} else {
 		p.Detail = "Open the invitation file and enter the string your operator sent separately."
 		p.field("Red card file", "", false)
@@ -149,8 +164,23 @@ func fetchCardInvitation(ctx context.Context, c ldrcard.RedCard) (wizardInvitati
 
 func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 	switch r.Action {
+	case "desk-lock-runtime":
+		if _, err := b.workstationRPC(ctx, pbxRequest{Op: "workstation-lock"}); err != nil {
+			return err
+		}
+		b.closeDesk()
+		b.page = "desk-cards"
+		return nil
+	case "desk-connect":
+		return b.connectDesk(ctx, b.join)
 	case "desk-create", "desk-unlock":
-		return b.openDeskVault(r.Action, r.Values)
+		if err := b.openDeskVault(r.Action, r.Values); err != nil {
+			return err
+		}
+		if b.join.Status == "Active" {
+			return b.connectDesk(ctx, b.join)
+		}
+		return nil
 	case "desk-inspect":
 		file, err := wizardRead(expandTeamPath(strings.TrimSpace(r.Values[0])))
 		if err != nil {
@@ -177,6 +207,8 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 			return err
 		}
 		b.page = "desk-cards"
+	case "desk-activate":
+		return b.activateDesk(ctx, b.join)
 	case "desk-self-resume":
 		return b.admitThisDesk(ctx, b.current())
 	case "desk-check":
@@ -184,6 +216,9 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 		return errors.New("unknown workstation action")
 	}
 	j := b.join
+	if j.Status == "Activation pending" {
+		return b.activateDesk(ctx, j)
+	}
 	t, err := ldrclient.ParsePairTicket(j.Card.Ticket)
 	if err != nil {
 		return err
@@ -221,6 +256,9 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 	}
 	if err != nil {
 		return err
+	}
+	if (status == http.StatusGone || status == http.StatusNotFound) && len(j.ProofEnvelope) != 0 {
+		return b.activateDesk(ctx, j)
 	}
 	if status != http.StatusOK || rep.Class != "ok" {
 		return fmt.Errorf("the relay could not confirm this request (%s); check progress to retry", rep.Code)
@@ -296,6 +334,9 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 	if err = b.desk.Update(func(tx *ldrvault.Tx) error { return putTeamJoin(tx, j) }); err == nil {
 		b.join = j
 	}
+	if err == nil && j.Status == "Activation pending" {
+		return b.activateDesk(ctx, j)
+	}
 	return err
 }
 
@@ -322,6 +363,7 @@ func (b *teamBoard) openDeskVault(action string, values []string) error {
 		return err
 	}
 	b.desk = s
+	b.workstationPassword = []byte(values[0])
 	err = writeState(locPath, teamVaultLocation{Path: b.deskVault(), ID: s.Info().VaultID})
 	if err == nil {
 		var raw []byte

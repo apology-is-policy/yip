@@ -1840,6 +1840,20 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     return quit;
 }
 
+extern "C" void board_team_assistant(const char *line, const char *name) {
+    if (!*line || !*name || (busy && result_owner == AddAgent)) return;
+    launch_form(AddAgent, "Add Extension");
+    const int index = desk[AddAgent].action;
+    if (index < 0) return;
+    auto &fields = actions[index].fields;
+    const std::string label = std::string("PBX · ") + line;
+    if (std::find(pbx_lines.begin(), pbx_lines.end(), label) == pbx_lines.end())
+        pbx_lines.push_back(label);
+    std::snprintf(fields[EXT_LINE].value.data(), fields[EXT_LINE].value.size(), "%s", label.c_str());
+    std::snprintf(fields[EXT_NAME].value.data(), fields[EXT_NAME].value.size(), "%s", name);
+    focus_extension_name = false;
+    desk[Team].open = false;
+}
 extern "C" void board_team_open() { present(Team); }
 extern "C" int board_team_visible() { return desk[Team].open; }
 extern "C" const char *board_team_command() { return team_request.c_str(); }
