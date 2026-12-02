@@ -1345,7 +1345,7 @@ func riaRun(ctx context.Context, o riaOpts, out io.Writer) (err error) {
 	}()
 
 	if o.RelayListen != "" {
-		if err := wizardSave(riaListenPath(ws), []byte(o.RelayListen)); err != nil {
+		if err := riaSave(riaListenPath(ws), []byte(o.RelayListen)); err != nil {
 			return fmt.Errorf("where the relay listens could not be written down: %w", err)
 		}
 	}
