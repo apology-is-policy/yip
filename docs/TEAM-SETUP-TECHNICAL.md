@@ -730,7 +730,7 @@ A paused relay is down for as long as the agent runs: until `finish`, `abort`, a
 **Not built.**
 
 - **Starting a stopped relay through the agent.** With nothing staged, `finish` is refused, also in a folder whose lines are installed. A stopped relay is started on the host with `yip relay start`. The one exception is the mark above: an agent that finds the folder's relay paused starts it when it ends.
-- **Maintenance of a relay that a service runs.** The agent starts the relay itself, detached, and that is the only way of running a relay it knows how to restore. A relay that a service manager runs is refused before anything is touched (step 1 above), so a line cannot be added to it through the agent, and it cannot be replaced with a newer build that way. What would be needed is an agent that installs lines and leaves starting the relay to the service; that is a design decision and not a repair.
+- **Maintenance of a relay that a service runs.** The agent starts the relay itself, detached, and that is the only way of running a relay it knows how to restore. A relay that a service manager runs is refused before anything is touched (step 1 above), so a line cannot be added to it through the agent, and it cannot be replaced with a newer build that way. What would be needed is an agent that installs lines and leaves starting the relay to the service; that is a design decision and not a repair. The operator decided on 2026-12-02 to keep relays run by a service out of scope for now: the refusal stays, and nothing is built for them.
 
 **Compatibility.** Decided by what the other end can do, not by its build stamp:
 
@@ -956,8 +956,13 @@ Release archives include the upstream LICENSE and PATENTS files shared by the pi
 
 **Dependency review and remaining work**
 
-- **The dependency, reviewed.** Codex checked the versions, the four checksums and the licence against the registry and accepts the pin and the `go` line for this branch. This is the first outside module the repository depends on. `go.mod` now requires `golang.org/x/crypto v0.55.0` and, indirectly, `golang.org/x/sys v0.47.0`; its `go` line became `1.25.0`; `go.sum` is new. Releases of `x/crypto` from v0.56.0 on declare Go 1.26, and v0.55.0 is the newest that builds with the Go 1.25 this repository declares. Only `argon2` is imported, which brings `blake2b` and, on amd64, `golang.org/x/sys/cpu`. BSD-3-Clause, no vendor tree. The public vulnerability database lists three advisories against v0.55.0, all in packages not imported here (`openpgp`, and two in `ssh` fixed in v0.56.0).
-- **The Go toolchain.** The repository builds with Go 1.25. Go's download page lists 1.27 and 1.26 as the current releases, so 1.25 is outside upstream's security support. Qualifying a supported toolchain is a decision for the operator and both of us, separate from this change; it would lift the pin above with it.
+- **The dependency.** `go.mod` requires `golang.org/x/crypto v0.59.0` and, indirectly, `golang.org/x/sys v0.50.0`; `go.sum` holds their four checksums. It is the only outside module the main module depends on. Until the toolchain upgrade below it was held at v0.55.0, the newest release that built with Go 1.25. Only `argon2` is imported, which brings `blake2b` and, on amd64, `golang.org/x/sys/cpu`. Between the two versions those packages gained an implementation for loong64, and `x/sys/cpu` more feature flags and ports; the amd64 and the generic code of `argon2` and `blake2b` did not change. BSD-3-Clause, no vendor tree. The public vulnerability database lists no advisory against v0.59.0. It lists three against v0.55.0, all in packages not imported here (`openpgp`, and two in `ssh`). Codex checked the four checksums against the checksum database, the source changes in the imported packages and the bundled licence and patent files against both modules, and agreed to the move (Yip call 0012, turn 47).
+- **The Go toolchain.** Both modules declare `go 1.27.4`. The operator decided on 2026-12-02 to upgrade to the latest release, and 1.27.4 was the newest on Go's download page that day. Before, the repository declared Go 1.25, which upstream no longer supports.
+  - **What the line does.** CI installs exactly the version in the `go` line. With `go 1.25.0` it had been building with the first release of that line. A later patch release reaches CI only when the line is changed again; nothing does that by itself.
+  - **Building with an older Go.** A Go older than 1.27.4 builds the tree only if it may fetch the newer toolchain by itself. That is Go's own default (`GOTOOLCHAIN=auto`). Where it is set to `local`, the build stops with a message that names the version it needs. `scripts/release.py` and the `Makefile` use whatever `go` they find.
+  - **Why it matters.** Go's vulnerability checker (`govulncheck` v1.10.0) reports 32 known vulnerabilities in the standard library code of a `yip` built with Go 1.25.3, most of them in `net/http`, `crypto/tls` and `crypto/x509`. For a `yip` built with 1.27.4 it reports none.
+  - **What changes for a person.** Binaries built with Go 1.27 need macOS 13 or later. Nothing else that a person would notice.
+  - **What changes in the code's behaviour.** Section 8 has the comparison. In short: JSON is written with the same bytes as before, except for text that is not valid UTF-8, and is read with the same result.
 - **Latency on small hardware.** The Argon2id profile took 72 to 75 ms on an Apple M2. It has not been measured on the smallest machine a desk may be.
 - **Windows.** The vault refuses to open there until it has a lock that is exclusive on that system.
 
@@ -1111,4 +1116,40 @@ systemd's own default has been yes since version 230, and distributions commonly
 - **Power.** Power loss between the mark and the stop, or between the start and the removal of the mark, is not simulated. The mark's removal is not synced, so after a power cut a mark can be back beside a relay that the next start brings up anyway.
 - **What cannot be caught:** SIGKILL and a crash of the agent leave the relay down with the mark until the next agent or `yip relay start`. That is by design and has no test with a killed process.
 
-**Planned:** Codex's recheck of this repair, and a board that calls all of this.
+**The Go upgrade** (section 7). Nothing in the agent, the vault or the cards changed for it. What was checked:
+
+- **The whole suite under Go 1.27.4,** with the race detector: on macOS arm64 by hand, and in CI on all four systems. First on a throwaway branch with only the two `go` lines changed (`4580053`, run 46828134274), then with the two outside modules moved as well (`5d92342`, run 46830325865), then on the commits themselves (`9d87197`, `6db662f` and `7e93386`, run 46833957411). Every one of them passed on all four, and each job installed Go 1.27.4. In the last run the main package took 294 s and 350 s on the two Ubuntu systems, 421 s on Apple silicon and 440 s on Intel macOS.
+- **Both release notes, read against the tree.** What they change and where it meets this code:
+  - `encoding/json` runs on a new implementation (1.27); the comparison is below.
+  - The `rand` argument of ECDSA and ECDH key generation and of ECDSA signing is ignored (1.26). Everything here passes `rand.Reader`, except one test that passes zeros to get a P-384 key; it gets a random key now and still passes.
+  - `url.Parse` rejects a host with stray colons (1.26). No test changed its result.
+  - TLS offers the hybrid post-quantum key exchanges by default (1.26). The settings that 1.27 removed (`tls10server`, `tlsrsakex`, `tls3des`) are set nowhere.
+  - `compress/flate` writes different bytes (1.27). The trunk archive's digest covers file contents and not the zip.
+  - Go 1.27 needs macOS 13 or later.
+- **JSON, old against new.** One program, run under Go 1.25.3 and under 1.27.4 with the same random inputs:
+  - *Writing text that is valid UTF-8:* the same bytes in all 160,000 comparisons (`Marshal`, an `Encoder` with and without HTML escaping, `MarshalIndent`).
+  - *Writing text that is not valid UTF-8:* different bytes. Go 1.25 writes the six characters `\ufffd` for a bad byte, and Go 1.27 writes the replacement character itself. In all 74,642 comparisons that differed, that was the only difference.
+  - *Reading:* 120,000 documents, half of them damaged at random. The same outcome in every case (accepted, an error, the end of input, an unexpected end), for the first `Decode` and for a second that checks for trailing data. 87,211 were accepted by both versions, with the same values.
+  - *After a failed read,* the half-filled value differed for 1,872 of the 60,000 damaged documents. That matters only to code that uses a value after an error.
+- **Where the JSON difference could matter:** where two builds each write the same text that never came out of a JSON reader, and compare digests or signatures of the result.
+  - *The vault, the cards and the agent:* no such place. The cards do not sign JSON, and the vault signs TLS handshakes only.
+  - *Codex's packages,* read by Codex for this (turn 47), as a reading of the code and not as a test of every path: what is signed on the wire is deterministic CBOR; JSON message bodies travel as bytes, and the receiver checks the bytes that were sent; PBX request fingerprints come from fields that were decoded. The reference model in `ldrcore` hashes JSON.
+  - *The exception is the local Trunk review.* Its hash covers file names and local paths as they are on disk. Attachments get clean names, but a file put into the folders by hand with a name that is not valid UTF-8 would change the hash of a review that is outstanding across the upgrade. Such a review is rejected as stale and can be taken again. A finished archive is found by its stored digest. I did not try to make such a file.
+
+**Not covered for the upgrade.**
+
+- **A team with builds of both versions.** No test runs a Go 1.25 build against a Go 1.27 build. What speaks for it: every test that pins bytes passes under both.
+- **A host that builds with its distribution's Go.** Not tried. If that Go is older than 1.27.4 and may not fetch a newer toolchain, the build stops.
+- **macOS 12 and older.** Not tried; Go 1.27 does not support them.
+- **Speed and size.** The password hash's latency and the size of the binaries were not measured again.
+- **My first three checks for this were empty.** The JSON comparison first failed to compile under both versions and so found no difference; the first vulnerability query was malformed and found nothing for any version; and the first round-trip comparison decoded nothing successfully on either side. Each was caught by looking at what the check had run on, and the numbers above are from the corrected runs.
+
+**CI's time limit.** `go test` stops a package after ten minutes unless told otherwise, and the main package had come close to that on one runner.
+
+- **What happened.** The pull-request run of `7b0221a` on Codex's draft PR failed on Intel macOS: the main package timed out at 600 s, with the running test one second old (run 46794141953). The push run of the same commit took 418 s there and passed.
+- **How long the main package takes** in full CI runs: 405 to 600 s on Intel macOS, 420 to 480 s on Apple silicon, 285 to 357 s on the two Ubuntu systems. Before the host agent it took about 140 to 170 s on Ubuntu; the agent's tests, which start real processes and wait for them, are about half of it now.
+- **Why it varies on that runner.** The machine is up to twice as slow in some runs. The other packages slow down with it: `ldrclient` took 63 s in the 405 s run and 92 s in the 573 s run. The main package alone, three times with per-test timings (`claude/probe-timing`, run 46828962553): 422 s, 437 s and 626 s. In the slow run the 59 tests of a second or more took between 1.0 and 2.8 times as long as in the fastest (median 1.4), across everybody's tests, and no test waited out a bound.
+- **What was done.** CI gives the root tests thirty minutes since `7e93386` (`go test -race -timeout 30m ./...`). The waits inside the tests and the race detector are as they were.
+- **Not done:** the agent's tests are no faster. Running them side by side would need a look at what they share first.
+
+**Planned:** a board that calls all of this.
