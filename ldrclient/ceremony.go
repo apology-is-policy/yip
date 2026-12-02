@@ -77,7 +77,7 @@ func SaveCreationDescriptor(path string, raw []byte) error {
 	return publishFileNoClobber(path, raw, 0o644, false)
 }
 
-func marshalJoinRequest(req ldrcrypto.JoinRequest) ([]byte, error) {
+func EncodeJoinRequest(req ldrcrypto.JoinRequest) ([]byte, error) {
 	if _, err := ldrcrypto.VerifyJoinRequest(req); err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func marshalJoinRequest(req ldrcrypto.JoinRequest) ([]byte, error) {
 // modifying it; conflicting regular files, symlinks, and directories fail with
 // ErrOutputExists.
 func SaveJoinRequest(path string, req ldrcrypto.JoinRequest) error {
-	raw, err := marshalJoinRequest(req)
+	raw, err := EncodeJoinRequest(req)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func SaveJoinRequest(path string, req ldrcrypto.JoinRequest) error {
 }
 
 func saveJoinRequestCreateOnly(path string, req ldrcrypto.JoinRequest) error {
-	raw, err := marshalJoinRequest(req)
+	raw, err := EncodeJoinRequest(req)
 	if err != nil {
 		return err
 	}
@@ -144,6 +144,11 @@ func LoadJoinRequest(path string) (ldrcrypto.JoinRequest, [32]byte, error) {
 	if err != nil {
 		return ldrcrypto.JoinRequest{}, [32]byte{}, err
 	}
+	return DecodeJoinRequest(raw)
+}
+
+// DecodeJoinRequest verifies a signed request received through a pairing slot.
+func DecodeJoinRequest(raw []byte) (ldrcrypto.JoinRequest, [32]byte, error) {
 	dec, err := ldrcrypto.UnmarshalCBORDefault(raw)
 	if err != nil {
 		return ldrcrypto.JoinRequest{}, [32]byte{}, err
@@ -194,7 +199,7 @@ func LoadJoinRequest(path string) (ldrcrypto.JoinRequest, [32]byte, error) {
 	return req, dig, nil
 }
 
-func marshalJoinChallenge(ch ldrcrypto.JoinChallenge) ([]byte, error) {
+func EncodeJoinChallenge(ch ldrcrypto.JoinChallenge) ([]byte, error) {
 	opC, err := ch.OperatorKey.ToCBOR()
 	if err != nil {
 		return nil, err
@@ -223,7 +228,7 @@ func marshalJoinChallenge(ch ldrcrypto.JoinChallenge) ([]byte, error) {
 	})
 }
 
-func unmarshalJoinChallenge(raw []byte) (ldrcrypto.JoinChallenge, error) {
+func DecodeJoinChallenge(raw []byte) (ldrcrypto.JoinChallenge, error) {
 	dec, err := ldrcrypto.UnmarshalCBORDefault(raw)
 	if err != nil {
 		return ldrcrypto.JoinChallenge{}, err
@@ -257,7 +262,7 @@ func unmarshalJoinChallenge(raw []byte) (ldrcrypto.JoinChallenge, error) {
 // SaveJoinChallenge publishes an operator-created P3 JoinChallenge to path
 // without clobbering any existing destination (never includes secret).
 func SaveJoinChallenge(path string, ch ldrcrypto.JoinChallenge) error {
-	raw, err := marshalJoinChallenge(ch)
+	raw, err := EncodeJoinChallenge(ch)
 	if err != nil {
 		return err
 	}
@@ -270,13 +275,21 @@ func LoadJoinChallenge(path string) (ldrcrypto.JoinChallenge, error) {
 	if err != nil {
 		return ldrcrypto.JoinChallenge{}, err
 	}
-	return unmarshalJoinChallenge(raw)
+	return DecodeJoinChallenge(raw)
 }
 
 // SaveJoinProof publishes a joiner's signed P3 JoinProof to path without
 // clobbering conflicting destinations (accepts an existing byte-identical regular file).
 func SaveJoinProof(path string, pr ldrcrypto.JoinProof) error {
-	raw, err := ldrcrypto.MarshalCBOR(ldrcrypto.Map{
+	raw, err := EncodeJoinProof(pr)
+	if err != nil {
+		return err
+	}
+	return publishFileNoClobber(path, raw, 0o644, true)
+}
+
+func EncodeJoinProof(pr ldrcrypto.JoinProof) ([]byte, error) {
+	return ldrcrypto.MarshalCBOR(ldrcrypto.Map{
 		{Key: "challenge_id", Value: pr.ChallengeID},
 		{Key: "request_digest", Value: pr.RequestDigest[:]},
 		{Key: "schema", Value: "ldr.join-proof-file.v1"},
@@ -284,10 +297,6 @@ func SaveJoinProof(path string, pr ldrcrypto.JoinProof) error {
 		{Key: "sig", Value: pr.Sig},
 		{Key: "v", Value: uint64(1)},
 	})
-	if err != nil {
-		return err
-	}
-	return publishFileNoClobber(path, raw, 0o644, true)
 }
 
 // LoadJoinProof reads a P3 JoinProof file.
@@ -296,6 +305,10 @@ func LoadJoinProof(path string) (ldrcrypto.JoinProof, error) {
 	if err != nil {
 		return ldrcrypto.JoinProof{}, err
 	}
+	return DecodeJoinProof(raw)
+}
+
+func DecodeJoinProof(raw []byte) (ldrcrypto.JoinProof, error) {
 	dec, err := ldrcrypto.UnmarshalCBORDefault(raw)
 	if err != nil {
 		return ldrcrypto.JoinProof{}, err
@@ -341,7 +354,7 @@ func SaveJoinSecretWithChallenge(path string, secret []byte, ch ldrcrypto.JoinCh
 	if len(secret) != 32 {
 		return errors.New("ldrclient: join secret must be 32 bytes")
 	}
-	chRaw, err := marshalJoinChallenge(ch)
+	chRaw, err := EncodeJoinChallenge(ch)
 	if err != nil {
 		return err
 	}
@@ -408,7 +421,7 @@ func LoadJoinSecretWithChallenge(path string) ([]byte, ldrcrypto.JoinChallenge, 
 	if err != nil {
 		return nil, ldrcrypto.JoinChallenge{}, errors.New("ldrclient: join secret file has no resumable challenge")
 	}
-	ch, err := unmarshalJoinChallenge(chRaw)
+	ch, err := DecodeJoinChallenge(chRaw)
 	if err != nil {
 		return nil, ldrcrypto.JoinChallenge{}, err
 	}

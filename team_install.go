@@ -28,6 +28,9 @@ type teamBoardLine struct {
 	Operator                ldrcrypto.PublicKey
 	Host                    wizardHost
 	Recovery                [2]string
+	Cards                   []teamCardEntry
+	Reader                  ldrvault.CredentialInfo
+	ReaderRequestID         []byte
 }
 
 func (b *teamBoard) installPage() teamBoardPage {
@@ -77,11 +80,21 @@ func (b *teamBoard) installPage() teamBoardPage {
 		p.field("Recovery file", l.Recovery[0], false)
 		p.field("Recovery phrase", "", true)
 		p.button("finish", "Finish setup")
+	case "issue-card", "issued-card":
+		b.cardPage(&p)
+	case "self-desk":
+		b.selfDeskPage(&p)
 	case "line":
 		p.Title = "Team · " + l.Name
 		p.Detail = "Relay   " + l.URL + "\nLine    " + l.Name + "\nStatus  " + l.Stage
 		if l.Stage != "Ready" {
 			p.button("resume", "Resume setup")
+		} else {
+			p.button("self-desk", "Add this desk")
+			p.button("issue-card", "Issue a red card")
+			for _, entry := range l.Cards {
+				p.button("card/"+entry.ID, entry.Desk)
+			}
 		}
 	default:
 		p.Detail = "Admin unlocked. Install a relay or open a team on this desk."
@@ -89,6 +102,7 @@ func (b *teamBoard) installPage() teamBoardPage {
 			p.button("line/"+t.Name, t.Name)
 		}
 		p.button("install", "Install a relay")
+		p.button("open-desk", "Workstation and cards")
 		return p
 	}
 	p.button("back", "Team")
@@ -101,7 +115,15 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		b.page = "line"
 		return nil
 	}
+	if strings.HasPrefix(r.Action, "card/") || b.page == "issue-card" || b.page == "issued-card" || r.Action == "issue-card" {
+		return b.cardAction(ctx, l, r)
+	}
 	switch r.Action {
+	case "self-desk":
+		b.page = "self-desk"
+		return nil
+	case "add-self":
+		return b.addThisDesk(ctx, l, r.Values)
 	case "install":
 		b.page = "install"
 		return nil
