@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"syscall"
@@ -28,4 +29,12 @@ func riaPeerPID(c *net.UnixConn) (int, error) {
 		return 0, errRIAOtherLogin
 	}
 	return int(cred.Pid), nil
+}
+
+// riaCgroupRecord returns the system's record of the control groups a process
+// is in. A record that cannot be read is an error, and never taken for "the
+// process is in none".
+func riaCgroupRecord(pid int) (string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	return string(raw), err
 }
