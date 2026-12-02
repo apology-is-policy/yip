@@ -1102,4 +1102,41 @@ func TestRIAConfirmedLineIsSentAgain(t *testing.T) {
 		}
 		_ = r.wait(30 * time.Second)
 	})
+
+	// The whole staged folder is gone. The confirmed line that is not
+	// installed is sent again, the folder is made anew for it, private, and
+	// the run completes.
+	t.Run("the staged folder is gone", func(t *testing.T) {
+		healed.Store(false)
+		ws := riaShortDir(t)
+		r, c, host := riaAgentWithIdentity(t, ws, b, nil)
+		lines, raws := riaStage(t, c, host, 1, 2)
+		if h, err := c.Finish(ctx, host, lines); err != nil || h.Done || len(h.Failed) != 1 {
+			t.Fatalf("finish: %+v, %v", h, err)
+		}
+		r.stop()
+		healed.Store(true)
+		if err := os.RemoveAll(riaStagedDir(ws)); err != nil {
+			t.Fatal(err)
+		}
+		r = startRIA(t, ws, b.owner, nil)
+		c = r.dial(b)
+		if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Confirmed, lines...) || !riaSameLines(st.Installed, lines[0]) || len(st.Staged) != 0 {
+			t.Fatalf("the next agent's state: %+v", st)
+		}
+		if id, digest, err := c.Line(ctx, raws[1]); err != nil || riaLineOf(id, digest) != lines[1] {
+			t.Fatalf("the confirmed descriptor sent again: %v", err)
+		}
+		staged2 := filepath.Join(riaStagedDir(ws), lines[1].LineID+".cbor")
+		if now, err := os.ReadFile(staged2); err != nil || !bytes.Equal(now, raws[1]) {
+			t.Fatalf("the staged file is not the confirmed descriptor (%v)", err)
+		}
+		if fi, err := os.Stat(riaStagedDir(ws)); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("the staged folder made anew: %v, %v", fi, err)
+		}
+		if h, err := c.Finish(ctx, host, lines); err != nil || !h.Done || !riaSameLines(h.Lines, lines...) {
+			t.Fatalf("finish after the line was sent again: %+v, %v", h, err)
+		}
+		_ = r.wait(30 * time.Second)
+	})
 }

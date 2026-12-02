@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -1327,36 +1329,53 @@ func TestRIAMaintenanceRefusesARelayItCannotStartAgain(t *testing.T) {
 		riaRelayServes(t, ws, host, lines...)
 	})
 
-	// Something listens on the folder's socket and does not answer as a relay.
-	// The folder is not treated as free, with or without --maintenance.
-	t.Run("a listener that is no relay", func(t *testing.T) {
-		ws := riaShortDir(t)
-		r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
-		r.stop()
-		ln, err := net.Listen("unix", ldrrelay.DefaultAdminSocketPath(riaRelayDir(ws)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		go func() {
-			for {
-				c, err := ln.Accept()
-				if err != nil {
-					return
+	// Something listens on the folder's socket and does not answer as a relay:
+	// it closes every connection, it answers something that is no status, or
+	// it answers an error whose text could be read as a status. The folder is
+	// not treated as free, and what listens is not taken for a relay, with or
+	// without --maintenance.
+	for name, answer := range map[string]func(c net.Conn){
+		"closes every connection": func(c net.Conn) {},
+		"answers something that is no status": func(c net.Conn) {
+			_, _ = http.ReadRequest(bufio.NewReader(c))
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello\n")
+		},
+		"answers an error with a status for a body": func(c net.Conn) {
+			_, _ = http.ReadRequest(bufio.NewReader(c))
+			body := fmt.Sprintf(`{"lines":[],"pid":%d,"launch":"detached","instance":%q}`, os.Getpid(), strings.Repeat("ab", 16))
+			_, _ = fmt.Fprintf(c, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+		},
+	} {
+		t.Run("a listener that is no relay: "+name, func(t *testing.T) {
+			ws := riaShortDir(t)
+			r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
+			r.stop()
+			ln, err := net.Listen("unix", ldrrelay.DefaultAdminSocketPath(riaRelayDir(ws)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					answer(c)
+					_ = c.Close()
 				}
-				_ = c.Close()
+			}()
+			for with, change := range map[string]func(*riaOpts){"with": riaMaintenance(&riaConsole{answer: true}, nil), "without": nil} {
+				_, err := tryStartRIA(t, ws, b.owner, change)
+				if err == nil || !strings.Contains(err.Error(), "something listens on this folder's relay socket and could not be identified as the folder's relay, so it is left as it is") {
+					t.Fatalf("%s --maintenance beside a listener that is no relay: %v", with, err)
+				}
 			}
-		}()
-		for name, change := range map[string]func(*riaOpts){"with": riaMaintenance(&riaConsole{answer: true}, nil), "without": nil} {
-			_, err := tryStartRIA(t, ws, b.owner, change)
-			if err == nil || !strings.Contains(err.Error(), "something listens on this folder's relay socket and could not be identified as the folder's relay, so it is left as it is") {
-				t.Fatalf("%s --maintenance beside a listener that is no relay: %v", name, err)
+			if riaExists(riaPausedPath(ws)) {
+				t.Fatal("a mark was written")
 			}
-		}
-		if riaExists(riaPausedPath(ws)) {
-			t.Fatal("a mark was written")
-		}
-	})
+		})
+	}
 
 	// What the record of a relay's control group leads to, with records put in
 	// the place of the system's. That is the same on every system; the tests
