@@ -1083,6 +1083,20 @@ func TestRIAConfirmedLineIsSentAgain(t *testing.T) {
 		if now, err := os.ReadFile(staged2); err != nil || !bytes.Equal(now, raws[1]) || failed.Load() != 2 {
 			t.Fatalf("the staged file after the second attempt (%v), written %d time(s)", err, failed.Load())
 		}
+		// A descriptor that is there already is not written again, so that
+		// nothing which fails later takes a good file away.
+		if id, digest, err := c.Line(ctx, raws[1]); err != nil || riaLineOf(id, digest) != lines[1] || failed.Load() != 2 {
+			t.Fatalf("the confirmed descriptor sent a third time: %v, written %d time(s)", err, failed.Load())
+		}
+		// And nothing is written for a confirmed line that is installed: its
+		// staged file is not needed any more, and one that is gone stays gone.
+		staged1 := filepath.Join(riaStagedDir(ws), lines[0].LineID+".cbor")
+		if err := os.Remove(staged1); err != nil {
+			t.Fatal(err)
+		}
+		if id, digest, err := c.Line(ctx, raws[0]); err != nil || riaLineOf(id, digest) != lines[0] || riaExists(staged1) {
+			t.Fatalf("the descriptor of an installed line sent again: %v, its staged file there: %v", err, riaExists(staged1))
+		}
 		if h, err := c.Finish(ctx, host, lines); err != nil || !h.Done || !riaSameLines(h.Lines, lines...) {
 			t.Fatalf("finish after the line was sent again: %+v, %v", h, err)
 		}
