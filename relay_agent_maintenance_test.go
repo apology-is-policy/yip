@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1196,5 +1197,241 @@ func TestRIAReplaceOwner(t *testing.T) {
 	}
 	if now, _ := os.ReadFile(idPath); !bytes.Equal(now, after) {
 		t.Fatal("a replacement that was not confirmed changed the identity")
+	}
+}
+
+// A relay that this agent could not start again the way it was started is not
+// paused, and nobody is asked: one of a build that cannot be asked to stop
+// over its socket, one that this build's launcher did not start, one that
+// reports another process than the listener, and a listener that is no relay.
+func TestRIAMaintenanceRefusesARelayItCannotStartAgain(t *testing.T) {
+	b := newRIABoard(t)
+	refused := func(t *testing.T, ws string, pid int, yes *riaConsole, r *riaRunning, err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("maintenance: %v\nwant: %s", err, want)
+		}
+		if len(yes.prompts()) != 0 || strings.Contains(r.out.String(), "Maintenance pauses it") {
+			t.Fatalf("a person was asked about a relay that is never paused:\n%s", r.out.String())
+		}
+		if riaExists(riaPausedPath(ws)) {
+			t.Fatal("a relay that was not paused has a mark")
+		}
+		if now, perr := riaRelayPID(ws); !riaProcessAlive(pid) || perr != nil || now != pid {
+			t.Fatalf("the relay afterwards: process %d alive %v, the folder's listener is %d (%v)", pid, riaProcessAlive(pid), now, perr)
+		}
+	}
+	for how, want := range map[string]string{
+		"old":     "is from a build that cannot be asked to stop through its local socket, and this agent sends no signal to a process. It is left running. To replace it with this build, stop it where it was started and then run: yip relay start",
+		"by-hand": "was not started by `yip relay start` or by an agent. Whatever started it looks after it, and this agent could not start it again the same way, so it does not pause it. Nothing was changed",
+		"liar":    "is not the relay that answers on it (which says it is process",
+	} {
+		t.Run("a stand-in relay: "+how, func(t *testing.T) {
+			ws := riaShortDir(t)
+			r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
+			r.stop()
+			pid := riaStandInProcess(t, ws, how).Process.Pid
+			yes := &riaConsole{answer: true}
+			r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(yes, nil))
+			refused(t, ws, pid, yes, r, err, want)
+			if !strings.Contains(err.Error(), fmt.Sprintf("(process %d)", pid)) && how != "liar" {
+				t.Fatalf("the refusal does not name the process: %v", err)
+			}
+		})
+	}
+
+	// The real relay, started as a service manager or a person would start it:
+	// by its own command, and not by this build's launcher.
+	t.Run("a relay started by its own command", func(t *testing.T) {
+		useHelperRelay(t)
+		ws := riaShortDir(t)
+		host, lines, addr, _ := riaRunningRelay(t, ws, b, 1)
+		stopHelperRelays()
+		cmd, err := riaRelayCommand(host.serveArgs(riaRelayDir(ws), addr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = cmd.Wait() }()
+		for deadline := time.Now().Add(20 * time.Second); !riaRelayRunning(ws); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the relay did not answer on the folder's socket")
+			}
+		}
+		pid := cmd.Process.Pid
+		yes := &riaConsole{answer: true}
+		r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(yes, nil))
+		refused(t, ws, pid, yes, r, err, fmt.Sprintf("the relay that runs from this folder (process %d) was not started by `yip relay start` or by an agent", pid))
+		riaRelayServes(t, ws, host, lines...)
+		// Nor does it take the request to stop from anybody, as its launcher
+		// keeps it.
+		seen, _, err := riaRelayLook(ws)
+		if err != nil || seen.Status.Launch != "" || seen.Status.PID != pid {
+			t.Fatalf("the relay's status: %+v, %v", seen, err)
+		}
+		if err := riaStopRelay(ws, seen, time.Second); !errors.Is(err, errRIARelayKept) || !strings.Contains(err.Error(), "HTTP 409") {
+			t.Fatalf("a request to stop sent to a relay its launcher keeps: %v", err)
+		}
+		riaRelayServes(t, ws, host, lines...)
+	})
+
+	// Something listens on the folder's socket and does not answer as a relay.
+	// The folder is not treated as free, with or without --maintenance.
+	t.Run("a listener that is no relay", func(t *testing.T) {
+		ws := riaShortDir(t)
+		r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
+		r.stop()
+		ln, err := net.Listen("unix", ldrrelay.DefaultAdminSocketPath(riaRelayDir(ws)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+		for name, change := range map[string]func(*riaOpts){"with": riaMaintenance(&riaConsole{answer: true}, nil), "without": nil} {
+			_, err := tryStartRIA(t, ws, b.owner, change)
+			if err == nil || !strings.Contains(err.Error(), "something listens on this folder's relay socket and could not be identified as the folder's relay, so it is left as it is") {
+				t.Fatalf("%s --maintenance beside a listener that is no relay: %v", name, err)
+			}
+		}
+		if riaExists(riaPausedPath(ws)) {
+			t.Fatal("a mark was written")
+		}
+	})
+}
+
+// After the yes, the relay that was shown is asked to stop over the folder's
+// socket, and no process is sent a signal. A relay that says no, or that is
+// another instance by then, goes on serving and nothing is changed. One that
+// stops without an answer has stopped.
+func TestRIAMaintenanceAsksTheRelayItShowedToStop(t *testing.T) {
+	b := newRIABoard(t)
+
+	for how, want := range map[string]string{
+		"refuses": "did not take the request to stop (HTTP 409: this relay is managed by its launcher): the relay was not paused, and nothing was changed. Run this again",
+		"fickle":  "is no longer the relay that runs from this folder, so nothing was paused and nothing was changed. Run this again",
+	} {
+		t.Run("a stand-in relay: "+how, func(t *testing.T) {
+			ws := riaShortDir(t)
+			r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
+			r.stop()
+			pid := riaStandInProcess(t, ws, how).Process.Pid
+			yes := &riaConsole{answer: true}
+			r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(yes, nil))
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), fmt.Sprintf("process %d", pid)) {
+				t.Fatalf("maintenance: %v", err)
+			}
+			if len(yes.prompts()) != 1 || strings.Contains(r.out.String(), "The relay has stopped") || strings.Contains(r.out.String(), "Paste this line") {
+				t.Fatalf("asked %d time(s); the agent said:\n%s", len(yes.prompts()), r.out.String())
+			}
+			if riaExists(riaPausedPath(ws)) || !riaProcessAlive(pid) || !riaRelayRunning(ws) {
+				t.Fatalf("mark %v, relay alive %v, answering %v", riaExists(riaPausedPath(ws)), riaProcessAlive(pid), riaRelayRunning(ws))
+			}
+		})
+	}
+
+	// The relay ends on the request and its answer never arrives. It has
+	// stopped, so the agent goes on, and brings the folder's relay back.
+	t.Run("a relay that stops without an answer", func(t *testing.T) {
+		useHelperRelay(t)
+		ws := riaShortDir(t)
+		host, lines, _, _ := riaRunningRelay(t, ws, b, 1)
+		stopHelperRelays()
+		pid := riaStandInProcess(t, ws, "silent").Process.Pid
+		yes := &riaConsole{answer: true}
+		r := startRIA(t, ws, b.owner, riaMaintenance(yes, nil))
+		riaSays(t, "the agent", r.out.String(), fmt.Sprintf("(process %d)", pid), "The relay has stopped.")
+		if st := riaMustState(t, r.dial(b)); !st.RelayPaused || riaProcessAlive(pid) {
+			t.Fatalf("paused %v, the stand-in alive %v", st.RelayPaused, riaProcessAlive(pid))
+		}
+		if err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+		riaRelayServes(t, ws, host, lines...)
+		if riaExists(riaPausedPath(ws)) {
+			t.Fatal("the mark stayed beside the relay that was started")
+		}
+	})
+
+	// A request meant for one process is not sent when the system names
+	// another as the listener.
+	t.Run("another listener gets no request", func(t *testing.T) {
+		ws := riaShortDir(t)
+		if err := os.MkdirAll(riaRelayDir(ws), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", ldrrelay.DefaultAdminSocketPath(riaRelayDir(ws)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got atomic.Int32
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			got.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		})}
+		go func() { _ = srv.Serve(ln) }()
+		defer srv.Close()
+		peer, _, _, answers, err := riaRelayCall(ws, http.MethodPost, "/admin/v1/stop", map[string]string{"instance": "x"}, os.Getpid()+1)
+		if !answers || !errors.Is(err, errRIAOtherListener) || peer != os.Getpid() {
+			t.Fatalf("a request for another process: listener %d, answers %v, %v", peer, answers, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got.Load() != 0 {
+			t.Fatal("the request was sent to a process it was not meant for")
+		}
+		// And is sent when the listener is the one that is meant.
+		if _, status, _, _, err := riaRelayCall(ws, http.MethodPost, "/admin/v1/stop", map[string]string{"instance": "x"}, os.Getpid()); err != nil || status != http.StatusOK || got.Load() != 1 {
+			t.Fatalf("a request for this listener: HTTP %d, %v, received %d", status, err, got.Load())
+		}
+		seen := riaRelaySeen{Peer: os.Getpid() + 1}
+		if err := riaStopRelay(ws, seen, time.Second); !errors.Is(err, errRIARelayKept) || got.Load() != 1 {
+			t.Fatalf("stopping a relay that is not the listener: %v, received %d", err, got.Load())
+		}
+	})
+}
+
+// Which service, if any, looks after a process is read from its control
+// groups, and compared with this agent's own: a relay the agent starts lies
+// where the agent lies.
+func TestRIAControlGroupsSayWhoKeepsARelay(t *testing.T) {
+	const (
+		session  = "0::/user.slice/user-1000.slice/session-5.scope\n"
+		session2 = "0::/user.slice/user-1000.slice/session-9.scope\n"
+		unit     = "0::/system.slice/yip-relay.service\n"
+		runner   = "0::/system.slice/runner.service\n"
+	)
+	for _, c := range []struct {
+		name, relay, self string
+		unit              string
+		owner             riaOwner
+	}{
+		{"a login session, and the agent in a later one", session, session2, "session-5.scope", riaOwnerScope},
+		{"a system service", unit, session, "yip-relay.service", riaOwnerService},
+		{"a service with groups of its own beneath it", "0::/system.slice/yip-relay.service/payload/relay\n", session, "yip-relay.service", riaOwnerService},
+		{"a user's own service", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/yip-relay.service\n", session, "yip-relay.service", riaOwnerService},
+		{"a scope beneath a user's manager", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-77.scope\n", session, "app-term-77.scope", riaOwnerScope},
+		{"a scheduler's service, where a job started it", "0::/system.slice/crond.service\n", session, "crond.service", riaOwnerService},
+		{"the service the agent runs in as well", runner, runner, "runner.service", riaOwnerShared},
+		{"another group of the same service", "0::/system.slice/runner.service/a\n", "0::/system.slice/runner.service/b\n", "runner.service", riaOwnerService},
+		{"a slice and nothing nearer", "0::/user.slice/user-1000.slice\n", session, "/user.slice/user-1000.slice", riaOwnerUnclear},
+		{"the same slice as the agent", "0::/user.slice/user-1000.slice\n", "0::/user.slice/user-1000.slice\n", "/user.slice/user-1000.slice", riaOwnerShared},
+		{"a container without a service manager", "0::/\n", "0::/\n", "", riaOwnerNone},
+		{"a container's own group", "0::/docker/0123abcd\n", session, "", riaOwnerNone},
+		{"no record at all", "", session, "", riaOwnerNone},
+		{"several hierarchies, a service in the manager's own", "12:pids:/user.slice\n1:name=systemd:/system.slice/yip-relay.service\n0::/user.slice/user-1000.slice/session-5.scope\n", session, "yip-relay.service", riaOwnerService},
+		{"several hierarchies, a session in the manager's own", "12:pids:/system.slice/yip-relay.service\n1:name=systemd:/user.slice/user-1000.slice/session-5.scope\n", session, "session-5.scope", riaOwnerScope},
+	} {
+		if unit, owner := riaKeptBy(c.relay, c.self); unit != c.unit || owner != c.owner {
+			t.Errorf("%s: unit %q, owner %d; want %q, %d", c.name, unit, owner, c.unit, c.owner)
+		}
 	}
 }

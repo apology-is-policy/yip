@@ -115,6 +115,13 @@ func riaBringUpRelay(ws string, host wizardHost, listen string, expect []riaLine
 		return nil, err
 	}
 	cmd.Dir = ws
+	// The relay is told that this launcher started it detached. It says so in
+	// its status and then takes a request to stop on its local socket, which
+	// is how a later agent may pause it for maintenance.
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, riaRelayLaunchEnv+"="+riaRelayDetached)
 	cmd.Stdin = nil
 	cmd.Stdout = log
 	cmd.Stderr = log

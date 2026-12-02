@@ -29,3 +29,8 @@ func riaPeerPID(c *net.UnixConn) (int, error) {
 	}
 	return pid, sockErr
 }
+
+// riaCgroupRecord has nothing to read on macOS: there are no control groups.
+// What decides there is whether the relay says that this build's own launcher
+// started it.
+func riaCgroupRecord(int) (string, error) { return "", nil }

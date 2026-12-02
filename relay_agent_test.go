@@ -18,11 +18,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -623,11 +623,24 @@ func stopHelperRelays() {
 }
 
 // riaStandInRelay stands for a relay in a process of its own: it answers on a
-// folder's local admin socket and serves nothing. how says what it does when
-// it is asked to stop: "stubborn" ignores the request, "lingers" stops
-// answering and stays, "polite" ends, and "restarted" ends once another
-// stand-in answers in its place, as a relay does that a service manager starts
-// again. It ends in any case when the test run that started it is gone.
+// folder's local admin socket as a relay of this build does, and serves
+// nothing. how says in what it differs from a relay that can be paused:
+//
+//   - "polite" ends when it is asked to stop.
+//   - "stubborn" says yes to the request and goes on serving.
+//   - "lingers" says yes, stops answering, and its process stays.
+//   - "restarted" says yes and ends once another stand-in answers in its
+//     place, as a relay does that a service manager starts again.
+//   - "silent" ends on the request without answering it.
+//   - "refuses" answers the request as a relay does that its launcher keeps.
+//   - "fickle" reports another instance every time it is asked.
+//   - "old" answers as a relay of a build before the request to stop existed.
+//   - "by-hand" reports that this build's launcher did not start it.
+//   - "liar" reports another process than its own.
+//
+// It handles no signal, so one that is sent a stop signal ends, and a test
+// that finds it running knows that none was sent. It ends in any case when the
+// test run that started it is gone.
 func riaStandInRelay(sock, how string) {
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -643,53 +656,85 @@ func riaStandInRelay(sock, how string) {
 		parent := os.Getppid()
 		alive = func() bool { return os.Getppid() == parent }
 	}
-	switch how {
-	case "stubborn":
-		signal.Ignore(syscall.SIGTERM, syscall.SIGINT)
-	case "lingers":
-		asked := make(chan os.Signal, 1)
-		signal.Notify(asked, syscall.SIGTERM)
-		go func() {
-			<-asked
-			_ = ln.Close()
-		}()
-	case "restarted":
-		asked := make(chan os.Signal, 1)
-		signal.Notify(asked, syscall.SIGTERM)
-		go func() {
-			<-asked
-			_ = ln.Close()
-			next := exec.Command(os.Args[0], "-test.run=^TestRIAHelperRelay$")
-			next.Env = append(os.Environ(), "YIP_RIA_STANDIN=polite", fmt.Sprintf("YIP_RIA_STANDIN_OWNER=%d", os.Getppid()))
-			if err := next.Start(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(2)
-			}
-			// This one ends only when the next one answers, so the socket is
-			// never quiet while this process is gone.
-			for {
-				if c, err := net.Dial("unix", sock); err == nil {
-					_ = c.Close()
-					os.Exit(0)
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-		}()
-	}
 	go func() {
 		for alive() {
 			time.Sleep(200 * time.Millisecond)
 		}
 		os.Exit(3)
 	}()
-	_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"lines":[]}`)
-	}))
-	if how == "lingers" || how == "restarted" {
-		select {}
+	var asked atomic.Int32
+	instance := func() string {
+		n := int32(0)
+		if how == "fickle" {
+			n = asked.Add(1)
+		}
+		return fmt.Sprintf("%016x%016x", os.Getpid(), n)
 	}
-	os.Exit(0)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/admin/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		st := map[string]any{"lines": []any{}, "pid": os.Getpid(), "launch": "detached", "instance": instance()}
+		switch how {
+		case "old":
+			st = map[string]any{"lines": []any{}}
+		case "by-hand":
+			st["launch"] = ""
+		case "liar":
+			st["pid"] = os.Getppid()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(st)
+	})
+	mux.HandleFunc("/admin/v1/stop", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Instance string `json:"instance"`
+		}
+		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&req) != nil || req.Instance != instance() {
+			http.Error(w, "the running relay differs from the reviewed instance", http.StatusConflict)
+			return
+		}
+		switch how {
+		case "old", "by-hand", "refuses":
+			http.Error(w, "this relay is managed by its launcher", http.StatusConflict)
+			return
+		case "silent":
+			os.Exit(0)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid(), "instance": req.Instance})
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		go func() {
+			// Once the answer is on its way.
+			time.Sleep(50 * time.Millisecond)
+			switch how {
+			case "stubborn":
+			case "lingers":
+				_ = ln.Close()
+			case "restarted":
+				_ = ln.Close()
+				next := exec.Command(os.Args[0], "-test.run=^TestRIAHelperRelay$")
+				next.Env = append(os.Environ(), "YIP_RIA_STANDIN=polite", fmt.Sprintf("YIP_RIA_STANDIN_OWNER=%d", os.Getppid()))
+				if err := next.Start(); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(2)
+				}
+				// This one ends only when the next one answers, so the socket
+				// is never quiet while this process is gone.
+				for {
+					if c, err := net.Dial("unix", sock); err == nil {
+						_ = c.Close()
+						os.Exit(0)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			default:
+				os.Exit(0)
+			}
+		}()
+	})
+	_ = http.Serve(ln, mux)
+	select {}
 }
 
 // TestRIAHelperRelay is not a test. Started by useHelperRelay, it is the
