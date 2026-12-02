@@ -22,6 +22,7 @@ import (
 const invitePurpose = "yip.ldr.workstation-invitation"
 
 type wizardInvitation struct {
+	LineName   string `json:"line_name,omitempty"`
 	Version    int    `json:"version"`
 	ID         []byte `json:"invitation_id"`
 	Descriptor []byte `json:"signed_descriptor"`
@@ -33,7 +34,11 @@ type wizardInvitation struct {
 }
 
 func (v wizardInvitation) body() ([]byte, error) {
-	return ldrcrypto.MarshalCBOR([]any{uint64(1), v.ID, v.Descriptor, v.Operator, v.Namespace, v.Limit, v.Reader})
+	body := []any{uint64(v.Version), v.ID, v.Descriptor, v.Operator, v.Namespace, v.Limit, v.Reader}
+	if v.Version == 2 {
+		body = append(body, v.LineName)
+	}
+	return ldrcrypto.MarshalCBOR(body)
 }
 
 func (v *wizardInvitation) sign(signer ldrcrypto.Signer) error {
@@ -50,7 +55,7 @@ func (v wizardInvitation) validate() (ldrcrypto.CreationDescriptor, [32]byte, er
 	if err != nil {
 		return desc, d, err
 	}
-	if v.Version != 1 || len(v.ID) != 16 || len(v.Namespace) > 128 || strings.IndexFunc(v.Namespace, unicode.IsControl) >= 0 {
+	if (v.Version != 1 && v.Version != 2) || (v.Version == 1 && v.LineName != "") || (v.Version == 2 && !bayName(v.LineName)) || len(v.ID) != 16 || len(v.Namespace) > 128 || strings.IndexFunc(v.Namespace, unicode.IsControl) >= 0 {
 		return desc, d, errors.New("invalid workstation invitation")
 	}
 	if err = (ldrcrypto.JoinGrant{NamespaceID: v.Namespace, ActorLimit: v.Limit, Reader: v.Reader}).Validate(); err != nil {

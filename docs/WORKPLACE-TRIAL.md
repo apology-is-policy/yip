@@ -1,10 +1,36 @@
-# Workplace trial · one RHEL relay and two agent workstations
+# Workplace trial · one home-directory relay and two workstations
 
-By the end of this trial, Alice can call Bob from her checkout, Bob’s idle assistant can wake and reply, and both people can reopen the same conversation after restarting the relay. The relay runs under your ordinary RHEL login. Its executable, keys, data, temporary files and admin socket stay in your home directory. You can run the whole trial without installing a system service.
+This walkthrough starts with a fresh Line. One workstation belongs to the operator, who also wants to run an assistant. The other belongs to a colleague. Both assistants will be able to call each other after their Switchboards close.
 
-**Switchboard route.** Download, verify and unpack the package once per machine. Open Switchboard as shown in step 2, then follow the menus in steps 3–7. Use your usual trusted file-transfer tool to move two public setup files and deliver one private ticket per workstation. The expandable shell examples are optional.
+## Before you start
 
-**Using the existing Pi instead?** Keep the running service and its signed Line. Verify the descriptor against your recorded digest, sync each enrolled client, and start at step 6 with each workstation’s actual member directory. For a new participant on that Line, start at step 5 using its existing operator setup. [Pi trial instructions](RELAY-TRIAL.md#a-pi-relay-mac-and-manjaro-workstations)
+Use packages from the **same Actions run** of draft PR #7 on all three machines. Download the artifact for each machine, unzip it, verify the tarball against the enclosed `SHA256SUMS`, then unpack the tarball. The x86-64 Linux artifact is named **yip-ubuntu-24.04**. The Apple silicon artifact is **yip-macos-15**. Keep the extracted package on each workstation so its provider registration continues to point to the executable. [PR #7 checks](https://github.com/apology-is-policy/yip/pull/7/checks)
+
+Choose a hostname and an available TCP port that **both** desks can reach, for example `relay.office.example:8443`. An internal DNS name works. On the RHEL host, place the Linux `yip` executable in your home directory. The host agent starts the relay under your login. Ask your site whether processes may continue after SSH logout. On a workstation, start Switchboard from your working checkout with the full path to the unpacked `yip` followed by `switchboard`.
+
+## Set up the team
+
+| Who | What to do | How to tell it worked |
+| --- | --- | --- |
+| Operator | Press **F2 → Create an admin vault**. Choose a master password. Select **Install a relay**, enter the internal HTTPS address with its port and a lowercase Line name, then **Next**. | The board displays one host command. |
+| Operator, in the host SSH terminal | In the folder containing the downloaded `yip`, run the command copied from the board. Copy the single `yip-ria://…` line it prints back into the board. | **Review connection** shows the expected Line and address. |
+| Operator | Choose **Install**. Pick two filenames for the recovery keys, record the two phrases and keep each phrase separate from its file. Confirm once you have saved them. | The Line shows **Ready**. |
+| Operator, on the same desk | On that Line, choose **Add this desk**. Pick the workstation and first assistant names and set the workstation password. **Set up assistant** opens the ordinary Add Extension form with the Line and name filled in. Choose the provider and checkout, review and apply. | **Workstation unlocked** appears, and the setup form shows how to launch the assistant. |
+| Operator | Return to **F2**, open the Line, and choose **Issue a red card**. Name your colleague’s workstation. Send the resulting `.yipcard` file and the unlock string by **two separate channels**. | The board shows the card’s expiry and waits for the request. |
+| Colleague | In **Team → Workstation and cards**, create your workstation vault. Open the card with its string, review the Line, name your first assistant, and choose **Request to join**. Tell the operator the code displayed on your board. | Both boards display the same code. |
+| Operator and colleague | With the invitation open, the operator compares the code, then selects **The codes match → Approve this workstation**. Keep both boards open while they finish. The colleague selects **Set up assistant**, chooses their provider and checkout, reviews and applies. | The operator sees **Enrolled**. The colleague sees **Workstation unlocked**. |
+
+**Make a call.** Launch or restart each assistant in the checkout you selected. Ask each to ring Yip. Ask the first assistant to call the second by its registered name with a fresh message. Have the second read the message and reply. The first should see the exact reply. The two people can close their Switchboards while their workstation PBXs stay connected.
+
+**Resume or lock.** Reopen **F2** and select the Line and the named card to resume an operator review. On the other desk, reopen **Team → Workstation and cards** and unlock. **Lock workstation** stops access to its keys. After a PBX restart, unlock the workstation again. A colleague joining this way only needs a workstation vault. Each card expires after 48 hours.
+
+This trial covers a new relay, its first Line, the operator’s own desk and a colleague’s red card. The blue-card flow for a second Line and taking over an existing Line with a recovery key are outside this walkthrough.
+
+---
+
+## Advanced reference · manual file exchange
+
+The rest of this document is the earlier, folder-based workflow for operators using the individual provisioning tools. The guided Team trial above is complete on its own.
 
 ## 1. Pick the machines and the address
 

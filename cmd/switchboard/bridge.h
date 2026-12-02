@@ -10,6 +10,7 @@ void board_team_open(void);
 int board_team_visible(void);
 const char *board_team_command(void);
 const char *board_team_value(int index);
+void board_team_assistant(const char *line, const char *name);
 void board_team_sent(int waiting);
 void board_team_reset(const char *title,const char *detail,const char *error,const char *copy,int unlocked);
 void board_team_field(const char *label,const char *value,int secret);

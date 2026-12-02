@@ -25,7 +25,7 @@ func OpenClientWait(ctx context.Context, dir string) (*Client, error) {
 
 func openClientWait(ctx context.Context, dir string, recoverOutbox bool) (*Client, error) {
 	for {
-		cl, err := openClient(dir, nil, nil, recoverOutbox)
+		cl, err := openClient(dir, nil, nil, recoverOutbox, workstationVaultFrom(ctx))
 		if err == nil {
 			return cl, nil
 		}

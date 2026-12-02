@@ -67,7 +67,7 @@ func (b *teamBoard) addThisDesk(ctx context.Context, l teamBoardLine, values []s
 		if err != nil {
 			return err
 		}
-		inv := wizardInvitation{Version: 1, ID: id[:], Descriptor: l.Descriptor, Operator: tok, Namespace: name, Limit: 4, Reader: true}
+		inv := wizardInvitation{Version: 2, LineName: l.Name, ID: id[:], Descriptor: l.Descriptor, Operator: tok, Namespace: name, Limit: 4, Reader: true}
 		g, err := b.admin.Approve(l.ID, l.Operator, ldrvault.Scope{Purposes: []string{invitePurpose}, Max: 1})
 		if err != nil {
 			return err
@@ -132,5 +132,5 @@ func (b *teamBoard) admitThisDesk(ctx context.Context, l teamBoardLine) error {
 	}
 	b.join = j
 	b.page = "desk-cards"
-	return nil
+	return b.activateDesk(ctx, j)
 }

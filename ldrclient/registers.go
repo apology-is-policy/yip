@@ -401,7 +401,7 @@ func (c *Client) PublishRegister(ctx context.Context, sess *ldrrelay.SessionClie
 			return ldrrelay.RegisterPutReply{}, fmt.Errorf("%w: %s", ErrRegisterRejected, ldrcore.RegRekeyPending)
 		}
 		keyEpoch := uint64(c.state.Line.KeyEpoch)
-		epKey, ok := c.epochs.Keys[keyEpoch]
+		epKey, ok := c.payloadKey(keyEpoch)
 		if !ok || keyEpoch == 0 {
 			c.mu.Unlock()
 			return ldrrelay.RegisterPutReply{}, ErrNoEpochKey
@@ -425,7 +425,7 @@ func (c *Client) PublishRegister(ctx context.Context, sess *ldrrelay.SessionClie
 			c.mu.Unlock()
 			return ldrrelay.RegisterPutReply{}, err
 		}
-		pkg, err := ldrcrypto.SealPayload(epKey, ctxBytes, plaintext)
+		pkg, err := epKey.Seal(ctxBytes, plaintext)
 		if err != nil {
 			c.mu.Unlock()
 			return ldrrelay.RegisterPutReply{}, err
@@ -644,7 +644,7 @@ func (c *Client) ReadRegisters(ctx context.Context, sess *ldrrelay.SessionClient
 			AcceptedAtMS: ent.AcceptedAtMS,
 			Historical:   historical,
 		}
-		epKey, hasKey := c.epochs.Keys[env.KeyEpoch]
+		epKey, hasKey := c.payloadKey(env.KeyEpoch)
 		if !hasKey {
 			vr.ReadStatus = ldrcore.ReadNoKey
 		} else {
@@ -654,7 +654,10 @@ func (c *Client) ReadRegisters(ctx context.Context, sess *ldrrelay.SessionClient
 			)
 			if err != nil {
 				vr.ReadStatus = ldrcore.ReadUndecryptable
-			} else if plain, err := ldrcrypto.OpenPayload(epKey, ctxBytes, ent.Payload); err != nil {
+			} else if plain, err := epKey.Open(ctxBytes, ent.Payload); err != nil {
+				if vaultUnavailable(err) {
+					return nil, err
+				}
 				vr.ReadStatus = ldrcore.ReadUndecryptable
 			} else {
 				vr.ReadStatus = ldrcore.ReadOK
