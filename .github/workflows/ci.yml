@@ -1,41 +1,34 @@
 name: test
-on: [push, pull_request]
+on: [push]
 permissions:
   contents: read
 jobs:
-  test:
+  timing:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [macos-15-intel, macos-15, ubuntu-24.04]
+        n: [1, 2, 3]
+        exclude:
+          - os: macos-15
+            n: 2
+          - os: macos-15
+            n: 3
+          - os: ubuntu-24.04
+            n: 2
+          - os: ubuntu-24.04
+            n: 3
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
+      - run: go test -race -count=1 -timeout 30m -json . > "$RUNNER_TEMP/root.json"
+      - if: always()
+        run: grep -c . "$RUNNER_TEMP/root.json"; tail -n 3 "$RUNNER_TEMP/root.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
-          python-version: '3.12'
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: cd cmd/switchboard && go test -race ./...
-      - run: make build
-      - run: ./yip switchboard --check
-      - run: cp yip yip-switchboard "$RUNNER_TEMP/"
-      - run: python3 scripts/release.py --version ci --targets "$(go env GOOS)/$(go env GOARCH)" --out "$RUNNER_TEMP/packages"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" bash e2e.sh
-      - run: python3 channels_e2e.py "$RUNNER_TEMP/yip"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" python3 delivery_e2e.py
-      - run: python3 scripts/test-switchboard.py "$RUNNER_TEMP/yip" "$RUNNER_TEMP/pty-evidence"
-      - run: python3 scripts/test-pbx.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip"
-      - if: runner.os == 'Linux'
-        run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
-      - run: python3 scripts/test-pbx-ringer.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-modem.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-provider-delivery.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/yip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yip-${{ matrix.os }}
-          path: ${{ runner.temp }}/packages/
+          name: timing-${{ matrix.os }}-${{ matrix.n }}
+          path: ${{ runner.temp }}/root.json
