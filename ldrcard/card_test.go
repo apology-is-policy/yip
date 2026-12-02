@@ -145,18 +145,14 @@ func TestRedCardDoesNotOpenWithoutItsOwnString(t *testing.T) {
 	_, err = OpenRed(file, otherUnlock)
 	wantErr(t, "the string of the other card", err, ErrNotOpened)
 
-	// A mistyped string is told apart from a wrong one, before anything is
-	// opened.
+	// Change the check symbol. A change to a random data symbol can yield
+	// the same five-bit checksum and correctly reach file authentication.
 	typo := []byte(unlock)
-	for i := range typo {
-		if typo[i] != '-' {
-			if typo[i] == '2' {
-				typo[i] = '3'
-			} else {
-				typo[i] = '2'
-			}
-			break
-		}
+	last := len(typo) - 1
+	if typo[last] == '2' {
+		typo[last] = '3'
+	} else {
+		typo[last] = '2'
 	}
 	_, err = OpenRed(file, string(typo))
 	wantErr(t, "a mistyped string", err, sealfile.ErrStringMistyped)
