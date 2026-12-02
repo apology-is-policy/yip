@@ -74,6 +74,11 @@ func LDRCLI(args []string, out io.Writer) error {
 	switch group {
 	case "handover":
 		return applyHandoverCLI(rest, out)
+	case "team-board":
+		if len(rest) != 0 {
+			return errors.New("team-board takes input from Switchboard")
+		}
+		return runTeamBoard(os.Stdin, out)
 	case "wizard":
 		return wizardCLI(rest, out)
 	case "inspect":

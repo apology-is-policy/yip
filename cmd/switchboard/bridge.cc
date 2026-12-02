@@ -294,6 +294,7 @@ enum View {
     Trunk,
     WorkstationPBX,
     WorkstationBays,
+    Team,
     ViewCount
 };
 struct WindowSpec {
@@ -392,7 +393,8 @@ const WindowSpec windows[] = {
     {"Workstation Bays", 100, 38,
      "A Bay is an exclusive resource on this workstation. All local PBX Extensions share its queue across Lines. "
      "Ask your Extension to hold the Bay before a build. A queue offer reserves a place; hold confirms the lease. "
-     "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."}};
+     "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."},
+    {"Team administration", 88, 30, "Create or unlock your admin vault, install a relay, and resume a setup. On the host, run the displayed command using the verified Yip executable. Each recovery file has a separate phrase. Team locks after ten minutes without input or when this pane closes."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0, footer_rows = 1;
@@ -1163,7 +1165,10 @@ void guide_section(const char *title, const char *body) {
     ImGui::TextColored(fore_blue, "%s", title);
     ImGui::TextWrapped("%s", body);
 }
+#include "team_window.inc"
+
 void pane_body(View v, DialogFooter &footer) {
+    if (v == Team) { team_form(footer); return; }
     if (v == WorkstationBays) {
         if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
         else status_lines(extra_text[4], extra_inks[4], true);
@@ -1631,6 +1636,11 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::PopStyleColor();
             ImGui::EndMenu();
         }
+        if (live && ImGui::BeginMenu("Team")) {
+            if (ImGui::MenuItem("Administration", "F2")) present(Team);
+            if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
+            ImGui::EndMenu();
+        }
         if (live && ImGui::BeginMenu("Actions")) {
             for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, WorkstationPBX, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
                 if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
@@ -1828,3 +1838,20 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     std::fill_n(io.KeysDown,IM_ARRAYSIZE(io.KeysDown),false);
     return quit;
 }
+
+extern "C" void board_team_open() { present(Team); }
+extern "C" int board_team_visible() { return desk[Team].open; }
+extern "C" const char *board_team_command() { return team_request.c_str(); }
+extern "C" const char *board_team_value(int i) { return i >= 0 && i < int(team_fields.size()) ? team_fields[i].value.data() : nullptr; }
+extern "C" void board_team_sent(int waiting) { team_request.clear(); team_waiting = waiting; }
+extern "C" void board_team_reset(const char *title, const char *detail, const char *error, const char *copy, int unlocked) {
+    team_scrub_fields(); team_fields.clear(); team_buttons.clear();
+    team_wipe(team_detail); team_wipe(team_copy);
+    team_title = title; team_detail = detail; team_error = error; team_copy = copy;
+    team_unlocked = unlocked; team_waiting = false; team_request.clear();
+}
+extern "C" void board_team_field(const char *label, const char *value, int secret) {
+    TeamField f{}; f.label=label; f.secret=secret;
+    std::snprintf(f.value.data(), f.value.size(), "%s", value); team_fields.push_back(f);
+}
+extern "C" void board_team_button(const char *id, const char *label) { team_buttons.emplace_back(id,label); }

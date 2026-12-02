@@ -161,6 +161,24 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 def extension_text(label):
                     return any(label in row for row in terminal_rows(output, 160, 44))
 
+                os.write(master,b'\x1bOQ')  # F2 opens Team administration.
+                wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')
+                click_label('Create an admin vault')
+                wait_for(lambda: extension_text('Repeat master password'), 'masked admin creation form')
+                click_label('Master password', 1)
+                os.write(master,b'board-test-password')
+                drain(.2)
+                click_label('Repeat master password', 1)
+                os.write(master,b'board-test-password')
+                drain(.2)
+                assert not extension_text('board-test-password')
+                click_label('Create vault')
+                wait_for(lambda: extension_text('Install a relay'), 'unlocked Team page')
+                click_label('Lock admin')
+                wait_for(lambda: extension_text('Unlock this desk'), 'locked Team page')
+                os.write(master,b'\x1b')
+                drain(.3)
+
                 os.write(master, b'\x1b[19~')  # F8 opens Add Extension
                 wait_for(lambda: extension_text('Name others will call'), 'extension name field')
                 drain(.2)  # focus is applied on the next ImGui frame
