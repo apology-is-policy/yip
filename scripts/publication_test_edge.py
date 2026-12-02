@@ -1,7 +1,12 @@
 """Loopback HTTPS edge for the Linux WebSocket publication fixture."""
 import asyncio
+import os
 import ssl
 import sys
+import time
+
+# PROBE ONLY: start late, as a slow interpreter start would.
+time.sleep(float(os.environ.get("YIP_PROBE_EDGE_DELAY", "0")))
 
 
 async def serve():

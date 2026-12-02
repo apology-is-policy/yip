@@ -1,12 +1,13 @@
-name: test
-on: [push, pull_request]
+name: probe-edge-race
+on: [push]
 permissions:
   contents: read
 jobs:
-  test:
+  probe:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -16,26 +17,45 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: cd cmd/switchboard && go test -race ./...
       - run: make build
-      - run: ./yip switchboard --check
       - run: cp yip yip-switchboard "$RUNNER_TEMP/"
-      - run: python3 scripts/release.py --version ci --targets "$(go env GOOS)/$(go env GOARCH)" --out "$RUNNER_TEMP/packages"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" bash e2e.sh
-      - run: python3 channels_e2e.py "$RUNNER_TEMP/yip"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" python3 delivery_e2e.py
-      - run: python3 scripts/test-switchboard.py "$RUNNER_TEMP/yip" "$RUNNER_TEMP/pty-evidence"
-      - run: python3 scripts/test-pbx.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip"
-      - if: runner.os == 'Linux'
-        run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
-      - run: python3 scripts/test-pbx-ringer.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-modem.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-provider-delivery.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/yip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yip-${{ matrix.os }}
-          path: ${{ runner.temp }}/packages/
+      - name: A. unchanged script, edge proxy starts 3 s late; expect the failure of run 46778460831
+        run: |
+          set +e
+          YIP_PROBE_EDGE_DELAY=3 python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel 2> a.err
+          code=$?
+          cat a.err
+          test $code -ne 0 || { echo "PROBE A: the unchanged script passed beside a late edge"; exit 1; }
+          grep -q 'connect: connection refused' a.err || { echo "PROBE A: it failed another way"; exit 1; }
+          grep -q 'line 130' a.err || { echo "PROBE A: it failed at another line"; exit 1; }
+          echo "PROBE A: reproduced"
+      - name: B. script that waits for the edge, proxy starts 3 s late; expect a pass
+        run: YIP_PROBE_EDGE_DELAY=3 python3 scripts/test-pbx-publication-waits.py "$RUNNER_TEMP/yip" --tunnel
+      - name: C. script that waits for the edge, no delay, 30 times; expect 30 passes
+        run: |
+          for i in $(seq 30); do
+            python3 scripts/test-pbx-publication-waits.py "$RUNNER_TEMP/yip" --tunnel >/dev/null || { echo "PROBE C: failed on run $i"; exit 1; }
+          done
+          echo "PROBE C: 30 of 30 passed"
+      - name: D. unchanged script, no delay, 150 times; count failures
+        run: |
+          fails=0
+          for i in $(seq 150); do
+            python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel >/dev/null 2> d.err || { fails=$((fails+1)); echo "run $i: $(tail -1 d.err | cut -c1-260)"; }
+          done
+          echo "PROBE D: $fails of 150 runs failed"
+      - name: E. unchanged script, no delay, file cache dropped before each of 40 runs; count failures
+        run: |
+          fails=0
+          for i in $(seq 40); do
+            sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+            python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel >/dev/null 2> e.err || { fails=$((fails+1)); echo "run $i: $(tail -1 e.err | cut -c1-260)"; }
+          done
+          echo "PROBE E: $fails of 40 runs failed"
+      - name: F. script that waits for the edge, file cache dropped before each of 40 runs; expect 40 passes
+        run: |
+          for i in $(seq 40); do
+            sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+            python3 scripts/test-pbx-publication-waits.py "$RUNNER_TEMP/yip" --tunnel >/dev/null || { echo "PROBE F: failed on run $i"; exit 1; }
+          done
+          echo "PROBE F: 40 of 40 passed"
