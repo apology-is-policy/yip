@@ -145,12 +145,23 @@ func TestRedCardDoesNotOpenWithoutItsOwnString(t *testing.T) {
 	_, err = OpenRed(file, otherUnlock)
 	wantErr(t, "the string of the other card", err, ErrNotOpened)
 
-	// A mistyped string is told apart from a wrong one, before anything is
-	// opened, whenever the check symbol catches it. The check symbol is five
-	// bits of a hash, so about one changed symbol in 32 gets past it and is
-	// then refused as a wrong string. Neither opens the card. Every other
-	// symbol is tried in the first place, so the test does not depend on
-	// which string was drawn.
+	// A changed check symbol is always told apart as mistyped, before
+	// anything is opened.
+	typo := []byte(unlock)
+	last := len(typo) - 1
+	if typo[last] == '2' {
+		typo[last] = '3'
+	} else {
+		typo[last] = '2'
+	}
+	_, err = OpenRed(file, string(typo))
+	wantErr(t, "a mistyped string", err, sealfile.ErrStringMistyped)
+
+	// A changed data symbol is told apart whenever the check symbol catches
+	// it. The check symbol is five bits of a hash, so about one changed symbol
+	// in 32 gets past it and is then refused as a wrong string. Neither opens
+	// the card. Every other symbol is tried in the first place, so the test
+	// does not depend on which string was drawn.
 	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	first := strings.IndexFunc(unlock, func(r rune) bool { return r != '-' })
 	caughtByCheck := 0
