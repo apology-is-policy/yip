@@ -184,7 +184,7 @@ func (seen riaRelaySeen) pausable() error {
 		return fmt.Errorf("the running relay's process could not be identified, so it is left running: the relay's local socket names process %d, which cannot be a relay", seen.Peer)
 	}
 	if st.PID == 0 || len(st.Instance) != 32 || !riaLowerHex(st.Instance) {
-		return fmt.Errorf("the relay that runs from this folder (process %d) is from a build that cannot be asked to stop through its local socket, and this agent sends no signal to a process. It is left running. To replace it with this build, stop it where it was started and then run: yip relay start", seen.Peer)
+		return fmt.Errorf("the relay that runs from this folder (process %d) is from an older build that cannot be asked to stop through its local socket, and this agent sends no signal to a process. It was left running. This agent pauses only a relay of the current build that the current launcher started, so upgrade the relay through that launcher first: yip relay start", seen.Peer)
 	}
 	if st.PID != seen.Peer {
 		return fmt.Errorf("the process that listens on this folder's relay socket (%d) is not the relay that answers on it (which says it is process %d), so it is left running", seen.Peer, st.PID)
@@ -203,7 +203,6 @@ const (
 	riaOwnerScope                   // a scope: processes that something else started, such as a login session
 	riaOwnerService                 // a service: the service manager started its processes and looks after them
 	riaOwnerUnclear                 // inside the service manager's tree, and in no service or scope
-	riaOwnerShared                  // a service or unclear group that this agent is in as well
 )
 
 // riaCgroupPath reads the content of /proc/<pid>/cgroup on Linux and returns
@@ -255,34 +254,24 @@ func riaCgroupOwner(content string) (unit string, owner riaOwner) {
 	return "", riaOwnerNone
 }
 
-// riaKeptBy decides from the control-group records of the relay and of this
-// agent whether pausing the relay would take it away from something that
-// looks after it. A relay that this agent starts lies in the agent's own
-// group. So a relay in a service's group stays with that service only if the
-// agent is in the very same group; in any other case it would leave it.
-func riaKeptBy(relay, self string) (unit string, owner riaOwner) {
-	unit, owner = riaCgroupOwner(relay)
-	if owner != riaOwnerService && owner != riaOwnerUnclear {
-		return unit, owner
-	}
-	there, _ := riaCgroupPath(relay)
-	if here, found := riaCgroupPath(self); found && here == there {
-		return unit, riaOwnerShared
-	}
-	return unit, owner
-}
+// riaControlGroups reads the control-group record of a process. Tests replace
+// it, so that what a service manager's record leads to is tried on every
+// system, and not only where there is a service manager.
+var riaControlGroups = riaCgroupRecord
 
-// riaRelayKeeper refuses a relay that something on the host looks after in a
-// way this agent would undo by starting the relay again itself.
+// riaRelayKeeper refuses a relay that a service on the host looks after. The
+// agent would stop it and start it again itself, and a relay it starts is not
+// the service's any more: where the agent lies does not change that, because
+// lying in a service's group does not make a process the one the service
+// watches and starts again. So the agent's own group is not asked.
 func riaRelayKeeper(pid int) error {
-	relay, err := riaCgroupRecord(pid)
+	record, err := riaControlGroups(pid)
 	if err != nil {
 		return fmt.Errorf("this agent could not read which service, if any, looks after the relay that runs from this folder (process %d): %w. It does not pause a relay that it may not be able to start again the same way. Nothing was changed", pid, err)
 	}
-	self, _ := riaCgroupRecord(os.Getpid())
-	switch unit, owner := riaKeptBy(relay, self); owner {
+	switch unit, owner := riaCgroupOwner(record); owner {
 	case riaOwnerService:
-		return fmt.Errorf("the relay that runs from this folder (process %d) belongs to the service %s on this host. This agent would stop it and then start it again itself, outside that service, which would no longer look after it. It does not pause it. Maintenance of a relay that a service runs is not built. Nothing was changed", pid, unit)
+		return fmt.Errorf("the relay that runs from this folder (process %d) is running in the service %s. Yip cannot preserve that service's supervision during maintenance, so the relay was left running and nothing was changed", pid, unit)
 	case riaOwnerUnclear:
 		return fmt.Errorf("this agent could not establish that nothing else on this host looks after the relay that runs from this folder (process %d, control group %q). It does not pause a relay that it may not be able to start again the same way. Nothing was changed", pid, unit)
 	}
@@ -296,22 +285,31 @@ func riaRelayKeeper(pid int) error {
 // was shown: no signal is sent to a process number. It never forces: a relay
 // that does not stop in time is left as it is, and that is the error.
 //
-// errRIARelayKept means the relay refused and goes on serving. A process that
-// is gone has closed its socket, so if a relay answers from the folder after
-// that, it is another one, started by something else on the host:
-// errRIARelayStartedAgain.
-func riaStopRelay(ws string, seen riaRelaySeen, wait time.Duration) error {
+// Once the request has been sent, only two things are taken from the answer.
+// A 409 is the relay's own no: it goes on serving, which is errRIARelayKept,
+// and so is a request that was not sent because another process listens. Its
+// own yes is expected. Anything else is not known to mean either: no answer,
+// a 200 that is not the relay's own receipt, any other status. Then, as after
+// a yes, what the process and the socket do decides, and odd says what the
+// answer was. A relay may well have taken the request and answered badly.
+//
+// A process that is gone has closed its socket, so if a relay answers from
+// the folder after that, it is another one, started by something else on the
+// host: errRIARelayStartedAgain.
+func riaStopRelay(ws string, seen riaRelaySeen, wait time.Duration) (odd string, err error) {
 	pid := seen.Peer
 	_, status, raw, answers, err := riaRelayCall(ws, http.MethodPost, "/admin/v1/stop", map[string]string{"instance": seen.Status.Instance}, pid)
 	switch {
 	case !answers:
-		// Nothing listens any more. Whether the process is gone is seen below.
+		// Nothing listens any more, and nothing was sent. Whether the process
+		// is gone is seen below.
 	case errors.Is(err, errRIAOtherListener):
 		// Nothing was sent.
-		return fmt.Errorf("process %d is no longer the relay that runs from this folder: %w", pid, errRIARelayKept)
+		return "", fmt.Errorf("process %d is no longer the relay that runs from this folder: %w", pid, errRIARelayKept)
 	case err != nil:
 		// The request may have arrived. A relay that accepted it stops whether
-		// or not its answer came back, so what it does now decides.
+		// or not its answer came back.
+		odd = "no answer came back"
 	case status == http.StatusOK:
 		var reply struct {
 			OK       bool   `json:"ok"`
@@ -319,27 +317,30 @@ func riaStopRelay(ws string, seen riaRelaySeen, wait time.Duration) error {
 			Instance string `json:"instance"`
 		}
 		if json.Unmarshal(raw, &reply) != nil || !reply.OK || reply.PID != pid || reply.Instance != seen.Status.Instance {
-			return fmt.Errorf("the relay (process %d) gave an answer to the request to stop that is not its own: %w", pid, errRIARelayKept)
+			odd = "it answered HTTP 200 with something that is not its own receipt"
 		}
+	case status == http.StatusConflict:
+		return "", fmt.Errorf("the relay (process %d) did not take the request to stop (HTTP %d: %s): %w", pid, status, strings.TrimSpace(string(raw)), errRIARelayKept)
 	default:
-		return fmt.Errorf("the relay (process %d) did not take the request to stop (HTTP %d: %s): %w", pid, status, strings.TrimSpace(string(raw)), errRIARelayKept)
+		odd = fmt.Sprintf("it answered HTTP %d", status)
 	}
 	deadline := time.Now().Add(wait)
 	for {
 		gone := errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
-		next, answers, _ := riaRelayLook(ws)
-		if gone && !answers {
-			return nil
-		}
-		if gone {
-			who := "another process"
-			if next.Peer != 0 {
-				who = fmt.Sprintf("another process (%d)", next.Peer)
-			}
-			return fmt.Errorf("the relay (process %d) stopped, and %s answers from this folder in its place: %w", pid, who, errRIARelayStartedAgain)
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the relay (process %d) did not stop within %s", pid, wait)
+		next, answers, lookErr := riaRelayLook(ws)
+		late := time.Now().After(deadline)
+		switch {
+		case gone && !answers:
+			return odd, nil
+		case gone && lookErr == nil && next.Peer > 1 && next.Status.PID == next.Peer:
+			// What answers names itself as the process that listens: a relay.
+			return odd, fmt.Errorf("the relay (process %d) stopped, and another process (%d) answers from this folder in its place: %w", pid, next.Peer, errRIARelayStartedAgain)
+		case gone && late:
+			return odd, fmt.Errorf("the relay (process %d) stopped, and what listens on this folder's relay socket now does not answer as a relay of this build", pid)
+		case late && odd != "":
+			return odd, fmt.Errorf("the relay (process %d) did not stop within %s, and whether it took the request to stop is not known: %s", pid, wait, odd)
+		case late:
+			return odd, fmt.Errorf("the relay (process %d) did not stop within %s", pid, wait)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -383,8 +384,8 @@ func riaPauseForMaintenance(ctx context.Context, ws string, o riaOpts, relayList
 	}
 	// Everything that makes this relay one the agent must not pause is looked
 	// at now, before anybody is asked and before anything is written: a relay
-	// it cannot ask to stop, one it did not start itself, and one that a
-	// service on the host looks after.
+	// it cannot ask to stop, one this build's launcher did not start, and one
+	// that a service on the host looks after.
 	if err := seen.pausable(); err != nil {
 		return false, err
 	}
@@ -416,16 +417,22 @@ func riaPauseForMaintenance(ctx context.Context, ws string, o riaOpts, relayList
 	if err := wizardSave(riaPausedPath(ws), []byte("paused\n")); err != nil {
 		return false, err
 	}
-	if err := riaStopRelay(ws, seen, o.Times.RelayDown); err != nil {
+	// The mark is removed again in two cases only: the relay said no, or was
+	// not asked, and so goes on serving; or a relay is seen to run from the
+	// folder. In every other case it stays, because the relay may have
+	// stopped, or may yet stop, and would then be owed a start.
+	odd, err := riaStopRelay(ws, seen, o.Times.RelayDown)
+	if err != nil {
 		switch {
 		case errors.Is(err, errRIARelayKept):
-			// The relay goes on serving, so none is owed a start.
 			return false, errors.Join(fmt.Errorf("%w, and nothing was changed. Run this again", err), riaClearPaused(ws))
 		case errors.Is(err, errRIARelayStartedAgain):
-			// A relay runs from the folder, so none is owed a start.
 			return false, errors.Join(fmt.Errorf("%w. Nothing else was changed", err), riaClearPaused(ws))
 		}
 		return false, fmt.Errorf("%w. Nothing else was changed. If it stops later, start it again with: yip relay start --workspace %s", err, shellQuote(ws))
+	}
+	if odd != "" {
+		fmt.Fprintf(out, "The relay did not answer the request to stop as expected: %s. Its process is gone and nothing answers from this folder, so it has stopped.\n", odd)
 	}
 	fmt.Fprintln(out, "The relay has stopped.")
 	return true, nil
