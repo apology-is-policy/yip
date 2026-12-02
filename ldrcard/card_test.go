@@ -146,20 +146,31 @@ func TestRedCardDoesNotOpenWithoutItsOwnString(t *testing.T) {
 	wantErr(t, "the string of the other card", err, ErrNotOpened)
 
 	// A mistyped string is told apart from a wrong one, before anything is
-	// opened.
-	typo := []byte(unlock)
-	for i := range typo {
-		if typo[i] != '-' {
-			if typo[i] == '2' {
-				typo[i] = '3'
-			} else {
-				typo[i] = '2'
-			}
-			break
+	// opened, whenever the check symbol catches it. The check symbol is five
+	// bits of a hash, so about one changed symbol in 32 gets past it and is
+	// then refused as a wrong string. Neither opens the card. Every other
+	// symbol is tried in the first place, so the test does not depend on
+	// which string was drawn.
+	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	first := strings.IndexFunc(unlock, func(r rune) bool { return r != '-' })
+	caughtByCheck := 0
+	for _, r := range alphabet {
+		if byte(r) == unlock[first] {
+			continue
+		}
+		typed := unlock[:first] + string(r) + unlock[first+1:]
+		_, err = OpenRed(file, typed)
+		switch {
+		case errors.Is(err, sealfile.ErrStringMistyped):
+			caughtByCheck++
+		case errors.Is(err, ErrNotOpened):
+		default:
+			t.Fatalf("first symbol changed to %c: got %v, want a mistyped string or a card that does not open", r, err)
 		}
 	}
-	_, err = OpenRed(file, string(typo))
-	wantErr(t, "a mistyped string", err, sealfile.ErrStringMistyped)
+	if caughtByCheck < 20 {
+		t.Fatalf("the check symbol caught only %d of 31 mistypings of the first symbol", caughtByCheck)
+	}
 	_, err = OpenRed(file, "")
 	if err == nil {
 		t.Fatal("an empty string opened a card")
