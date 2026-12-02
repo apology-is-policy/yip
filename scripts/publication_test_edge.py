@@ -8,7 +8,7 @@ async def serve():
     async def connection(reader, writer):
         downstream = None
         try:
-            peer, downstream = await asyncio.open_connection("127.0.0.1", int(sys.argv[2]))
+            peer, downstream = await asyncio.open_connection("127.0.0.1", int(sys.argv[1]))
 
             async def pipe(source, dest):
                 while block := await source.read(65536):
@@ -29,8 +29,9 @@ async def serve():
                 downstream.close()
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(sys.argv[3], sys.argv[4])
-    async with await asyncio.start_server(connection, "127.0.0.1", int(sys.argv[1]), ssl=context) as server:
+    context.load_cert_chain(sys.argv[2], sys.argv[3])
+    async with await asyncio.start_server(connection, "127.0.0.1", 0, ssl=context) as server:
+        print(server.sockets[0].getsockname()[1], flush=True)
         await server.serve_forever()
 
 

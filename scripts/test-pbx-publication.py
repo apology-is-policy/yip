@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -43,31 +44,35 @@ with tempfile.TemporaryDirectory(prefix="yh-", dir="/tmp") as scratch:
         proc.wait(timeout=15)
         raise RuntimeError("CO listener did not start")
 
-    with socket.socket() as reserve:
-        reserve.bind(("127.0.0.1", 0))
-        port = reserve.getsockname()[1]
-    origin = f"https://127.0.0.1:{port}"
-    carrier_args = []
-    proxy = None
-    if tunnel:
-        with socket.socket() as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            edge = reserve.getsockname()[1]
-        origin = f"https://127.0.0.1:{edge}/v1/tunnel"
-        carrier_args = ["--tunnel"]
-        cert, key = root/"edge.pem", root/"edge.key"
-        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",key,
-                        "-out",cert,"-days","1","-subj","/CN=Yip disposable edge",
-                        "-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        env["SSL_CERT_FILE"] = str(cert)
-        proxy = subprocess.Popen([sys.executable, Path(__file__).with_name("publication_test_edge.py"),
-                                  str(edge), str(port), cert, key])
     host = root/"host"
     transfer = root/"transfer"
-    co = None
+    proxy = co = None
     log = (root/"relay.log").open("w")
     try:
+        carrier_args = []
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+            origin = f"https://127.0.0.1:{port}"
+            if tunnel:
+                cert, key = root/"edge.pem", root/"edge.key"
+                subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",key,
+                                "-out",cert,"-days","1","-subj","/CN=Yip disposable edge",
+                                "-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE"],
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                env["SSL_CERT_FILE"] = str(cert)
+                proxy = subprocess.Popen([sys.executable, Path(__file__).with_name("publication_test_edge.py"),
+                                          str(port), cert, key], stdout=subprocess.PIPE, text=True)
+                # The child reports its own port once its TLS listener is ready.
+                # Reserve the CO port until then so the two cannot coincide.
+                with proxy.stdout as ready:
+                    if not select.select([ready], [], [], 20)[0]:
+                        raise RuntimeError("timed out waiting for the publication edge to listen")
+                    edge = ready.readline().strip()
+                    if not edge.isdecimal() or not 1 <= int(edge) <= 65535:
+                        raise RuntimeError("the publication edge exited without reporting a listening port")
+                origin = f"https://127.0.0.1:{edge}/v1/tunnel"
+                carrier_args = ["--tunnel"]
         run("ldr", "wizard", "host", "--workspace", host, "--url", origin, *carrier_args)
         run("line", "create", "studio")
         for name in ("alice", "bob"):
