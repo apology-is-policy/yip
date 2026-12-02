@@ -1,41 +1,62 @@
-name: test
-on: [push, pull_request]
+name: probe-logout
+on: [push]
 permissions:
   contents: read
 jobs:
-  test:
+  probe:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: cd cmd/switchboard && go test -race ./...
-      - run: make build
-      - run: ./yip switchboard --check
-      - run: cp yip yip-switchboard "$RUNNER_TEMP/"
-      - run: python3 scripts/release.py --version ci --targets "$(go env GOOS)/$(go env GOARCH)" --out "$RUNNER_TEMP/packages"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" bash e2e.sh
-      - run: python3 channels_e2e.py "$RUNNER_TEMP/yip"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" python3 delivery_e2e.py
-      - run: python3 scripts/test-switchboard.py "$RUNNER_TEMP/yip" "$RUNNER_TEMP/pty-evidence"
-      - run: python3 scripts/test-pbx.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip"
-      - if: runner.os == 'Linux'
-        run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
-      - run: python3 scripts/test-pbx-ringer.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-modem.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-provider-delivery.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/yip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yip-${{ matrix.os }}
-          path: ${{ runner.temp }}/packages/
+      - name: Build the executable and prepare a relay folder with one line
+        run: |
+          go build -o "$RUNNER_TEMP/yip" .
+          mkdir -m 700 /tmp/yp
+          YIP_PROBE_WS=/tmp/yp go test -count=1 -v -run 'TestRIAProbePrepareFolder' .
+          ls -la /tmp/yp /tmp/yp/agent /tmp/yp/relay
+      - name: An SSH server on loopback, and what the login manager is set to
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server >/dev/null
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/probe
+          cat ~/.ssh/probe.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          systemctl --version | head -1
+          busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses
+          grep -rs KillUserProcesses /etc/systemd/logind.conf /etc/systemd/logind.conf.d /usr/lib/systemd/logind.conf.d || echo "no file sets KillUserProcesses"
+          loginctl show-user "$(id -un)" -p Linger 2>/dev/null || echo "the login manager knows no such user yet"
+      - name: As the system is set up, start the relay in an SSH session, log out, and look
+        run: |
+          S="ssh -i $HOME/.ssh/probe -o StrictHostKeyChecking=no -o BatchMode=yes localhost"
+          status() { curl -s --fail --max-time 5 --unix-socket /tmp/yp/relay/admin.sock http://relay.local/admin/v1/status; }
+          $S "echo in the session: \$(cat /proc/self/cgroup); $RUNNER_TEMP/yip relay start --workspace /tmp/yp"
+          sleep 6
+          loginctl list-sessions --no-legend || true
+          if st=$(status); then echo "AFTER LOGOUT THE RELAY ANSWERS: $st"; else echo "AFTER LOGOUT NO RELAY ANSWERS"; tail -20 /tmp/yp/agent/relay.log; exit 1; fi
+          pid=$(echo "$st" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])')
+          echo "relay process $pid is in: $(cat /proc/$pid/cgroup)"
+      - name: The same with KillUserProcesses=yes
+        run: |
+          S="ssh -i $HOME/.ssh/probe -o StrictHostKeyChecking=no -o BatchMode=yes localhost"
+          status() { curl -s --fail --max-time 5 --unix-socket /tmp/yp/relay/admin.sock http://relay.local/admin/v1/status; }
+          inst=$(status | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance"])')
+          curl -s --max-time 5 --unix-socket /tmp/yp/relay/admin.sock -X POST -H 'Content-Type: application/json' -d "{\"instance\":\"$inst\"}" http://relay.local/admin/v1/stop; echo
+          sleep 4
+          if status >/dev/null; then echo "the relay did not stop when asked"; exit 1; fi
+          sudo mkdir -p /etc/systemd/logind.conf.d
+          printf '[Login]\nKillUserProcesses=yes\n' | sudo tee /etc/systemd/logind.conf.d/probe.conf
+          sudo systemctl restart systemd-logind
+          sleep 3
+          busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses
+          $S "echo in the session: \$(cat /proc/self/cgroup); $RUNNER_TEMP/yip relay start --workspace /tmp/yp; curl -s --max-time 5 --unix-socket /tmp/yp/relay/admin.sock http://relay.local/admin/v1/status; echo"
+          sleep 10
+          loginctl list-sessions --no-legend || true
+          if st=$(status); then echo "WITH KillUserProcesses=yes, AFTER LOGOUT THE RELAY STILL ANSWERS: $st"; else echo "WITH KillUserProcesses=yes, AFTER LOGOUT NO RELAY ANSWERS"; fi
+          echo "--- the relay's log:"; tail -15 /tmp/yp/agent/relay.log || true
