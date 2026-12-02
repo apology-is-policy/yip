@@ -878,6 +878,41 @@ func TestRIAMaintenanceNeverForcesARelayToStop(t *testing.T) {
 		}
 	})
 
+	// The relay ends as asked and another one answers from the folder at once,
+	// as under a service manager that starts it again. The agent needs the
+	// relay to stay stopped, so it does not go on, and it says what happened
+	// instead of waiting for a relay that has in fact stopped.
+	t.Run("a relay that something starts again", func(t *testing.T) {
+		ws := riaShortDir(t)
+		r, _, _ := riaAgentWithIdentity(t, ws, b, nil)
+		r.stop()
+		pid := riaStandInProcess(t, ws, "restarted").Process.Pid
+		t.Cleanup(func() {
+			if next, err := riaRelayPID(ws); err == nil && next != pid {
+				_ = syscall.Kill(next, syscall.SIGKILL)
+			}
+		})
+		yes := &riaConsole{answer: true}
+		r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(yes, func(o *riaOpts) { o.Times.RelayDown = 5 * time.Second }))
+		next, perr := riaRelayPID(ws)
+		if perr != nil || next == pid {
+			t.Fatalf("the stand-in was not started again: process %d, %v (the agent: %v)", next, perr, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the relay (process %d) stopped, and another process (%d) answers from this folder in its place: something on this host starts the relay again by itself. This agent needs the relay to stay stopped until it starts it again itself, so it does not go on. Nothing else was changed", pid, next)) {
+			t.Fatalf("maintenance beside a relay that is started again: %v", err)
+		}
+		if strings.Contains(r.out.String(), "The relay has stopped") || strings.Contains(r.out.String(), "Paste this line") || strings.Contains(r.out.String(), "running again") {
+			t.Fatalf("the agent went on beside a relay that was started again:\n%s", r.out.String())
+		}
+		if len(yes.prompts()) != 1 || riaProcessAlive(pid) || !riaRelayRunning(ws) {
+			t.Fatalf("asked %d time(s), first relay alive %v, a relay answering %v", len(yes.prompts()), riaProcessAlive(pid), riaRelayRunning(ws))
+		}
+		// A relay runs from the folder, so none is owed a start.
+		if riaExists(riaPausedPath(ws)) {
+			t.Fatal("the mark of a paused relay stayed beside a relay that runs")
+		}
+	})
+
 	t.Run("a socket that names this process", func(t *testing.T) {
 		ws := riaShortDir(t)
 		r, _, _ := riaAgentWithIdentity(t, ws, b, nil)

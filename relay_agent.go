@@ -1252,9 +1252,26 @@ func relayCLIAgent(args []string, out io.Writer) error {
 		return errors.New("use: yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>] [--maintenance]")
 	}
 	o.Times = riaDefaultTimes()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), riaStopSignals()...)
 	defer stop()
+	// Output that nobody reads any more must not end the agent: writing to a
+	// pipe whose reader is gone would, and a paused relay would stay down.
+	signal.Ignore(syscall.SIGPIPE)
 	return riaRun(ctx, o, out)
+}
+
+// riaStopSignals are the signals that end the agent in order. A relay paused
+// for maintenance comes back only if the agent ends that way, so the list has
+// everything a terminal or a session sends a foreground program: Ctrl-C, a
+// stop request, Ctrl-\, and the hangup of a terminal that closes or an SSH
+// session that drops. A hangup that was ignored when the agent started, as
+// under nohup, stays ignored.
+func riaStopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
 }
 
 // riaRun runs the agent until it hands over, is aborted, has been idle for too
