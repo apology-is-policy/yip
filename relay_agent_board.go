@@ -286,6 +286,14 @@ func (c *riaConn) Identity(ctx context.Context, url string, tunnel bool) (wizard
 // Line hands the agent a signed creation descriptor to stage. The agent
 // verifies it and requires that it names this host's relay. The answer is
 // compared with what this side computes from the same bytes.
+//
+// Once Finish was accepted (the stage committing) the set of lines is fixed,
+// and Line does one thing only: it sends a confirmed line's own descriptor
+// again. That is for a line that State lists under Confirmed and neither
+// under Staged nor under Installed, whose staged descriptor was lost or
+// damaged on the host. The agent writes it again, and Finish with the same
+// lines then installs it. Sending it twice is harmless. Any other line, and
+// any other descriptor for a confirmed line, is refused with "other-lines".
 func (c *riaConn) Line(ctx context.Context, signedDescriptor []byte) (lineID []byte, digest [32]byte, err error) {
 	d, cd, _, _, err := ldrcrypto.VerifyCreationDescriptor(signedDescriptor)
 	if err != nil {

@@ -272,9 +272,11 @@ func TestRIAEveryOperationHasItsStages(t *testing.T) {
 	}
 	_, err = c.Identity(ctx, host.URL, false)
 	riaRefused(t, "identity in committing", err, http.StatusConflict, "stage")
+	// A line is taken in committing only if it is one of the run's own, with
+	// the descriptor it was confirmed with (TestRIAConfirmedLineIsSentAgain).
 	other, _ := riaTestLine(t, host, 0x02)
 	_, _, err = c.Line(ctx, other)
-	riaRefused(t, "a line in committing", err, http.StatusConflict, "stage")
+	riaRefused(t, "a line that is not the run's, in committing", err, http.StatusConflict, "other-lines")
 	riaRefused(t, "abort in committing", c.Abort(ctx), http.StatusConflict, "stage")
 	if got := riaNames(t, riaStagedDir(ws)); len(got) != 1 || got[0] != line.LineID+".cbor" || !riaExists(riaMarkerPath(ws)) {
 		t.Fatalf("after refusals in committing the staged folder holds %v, marker %v", got, riaExists(riaMarkerPath(ws)))

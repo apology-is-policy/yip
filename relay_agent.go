@@ -941,7 +941,8 @@ func (a *riaAgent) handleLine(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusBadRequest, "invalid-line", "not a signed line: "+err.Error())
 		return
 	}
-	if _, ok := a.begin(w, riaStageIdentity, riaStageStaged); !ok {
+	stage, ok := a.begin(w, riaStageIdentity, riaStageStaged, riaStageCommitting)
+	if !ok {
 		return
 	}
 	defer a.op.Unlock()
@@ -957,6 +958,10 @@ func (a *riaAgent) handleLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	line := riaLine{LineID: hex.EncodeToString(d.LineID), Digest: hex.EncodeToString(cd[:])}
+	if stage == riaStageCommitting {
+		a.lineAgain(w, raw, line, installed)
+		return
+	}
 	for _, have := range installed {
 		if have.LineID != line.LineID {
 			continue
@@ -997,6 +1002,57 @@ func (a *riaAgent) handleLine(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.setStage(riaStageStaged)
+	a.reply(w, http.StatusOK, line)
+}
+
+// lineAgain is the line operation after a run was confirmed. The set of lines
+// is fixed by then, so the only thing taken is the descriptor a confirmed line
+// was confirmed with, for a line whose staged file was lost or damaged before
+// it was installed. The file is written again with exactly these bytes, and
+// finish for the same lines can then install it. Sending it twice, or for a
+// line that is installed already, changes nothing.
+func (a *riaAgent) lineAgain(w http.ResponseWriter, raw []byte, line riaLine, installed []riaLine) {
+	m := a.run()
+	if m == nil {
+		a.refuse(w, http.StatusInternalServerError, "incomplete", "the record of the confirmed run cannot be read; this needs a person to look at it on the host")
+		return
+	}
+	confirmed := false
+	for _, l := range m.Lines {
+		confirmed = confirmed || l == line
+	}
+	if !confirmed {
+		a.refuse(w, http.StatusConflict, "other-lines", "a run is confirmed here, and this is not one of its lines with the descriptor it was confirmed with; the state lists them as lines_confirmed")
+		return
+	}
+	for _, have := range installed {
+		if have == line {
+			a.reply(w, http.StatusOK, line)
+			return
+		}
+	}
+	path := filepath.Join(riaStagedDir(a.ws), line.LineID+".cbor")
+	old, err := riaReadBounded(path, riaMaxLineBody)
+	if err == nil && bytes.Equal(old, raw) {
+		a.reply(w, http.StatusOK, line)
+		return
+	}
+	// What lies there is not this descriptor: nothing, or something that could
+	// not be installed for this run in any case. It goes, and the confirmed
+	// descriptor takes its place. If the agent stops in between, the file is
+	// missing, which is the state this operation repairs.
+	if err := os.MkdirAll(riaStagedDir(a.ws), 0o700); err != nil {
+		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.refuse(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if err := riaSave(path, raw); err != nil {
+		a.refuse(w, http.StatusInternalServerError, "internal", "the confirmed descriptor could not be written again: "+err.Error())
+		return
+	}
 	a.reply(w, http.StatusOK, line)
 }
 
