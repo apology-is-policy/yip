@@ -34,6 +34,9 @@ var (
 	// errRIARelayRunning is the answer to an agent started without
 	// --maintenance in a folder whose relay runs.
 	errRIARelayRunning = errors.New("a relay is running from this folder. To add a line, or to replace the relay with this build, run the same command with --maintenance: it says what will be interrupted and asks before it pauses the relay")
+	// errRIARelayStartedAgain reports a relay that stopped as asked and was
+	// replaced at once by another one, which this agent did not start.
+	errRIARelayStartedAgain = errors.New("something on this host starts the relay again by itself. This agent needs the relay to stay stopped until it starts it again itself, so it does not go on")
 )
 
 // riaPausedPath is the mark of a relay that was stopped for maintenance and is
@@ -91,6 +94,10 @@ func riaRelayPID(ws string) (int, error) {
 // riaStopRelay asks one process to stop, as Ctrl-C would, and waits until it
 // is gone and the folder's local socket no longer answers. It never forces: a
 // relay that does not stop in time is left as it is, and that is the error.
+//
+// A process that is gone has closed its socket. If a relay answers from the
+// folder all the same, it is another one, started by something else on the
+// host: errRIARelayStartedAgain.
 func riaStopRelay(ws string, pid int, wait time.Duration) error {
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("the relay (process %d) could not be asked to stop: %w", pid, err)
@@ -98,8 +105,16 @@ func riaStopRelay(ws string, pid int, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
 		gone := errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
-		if gone && !riaRelayRunning(ws) {
+		answers := riaRelayRunning(ws)
+		if gone && !answers {
 			return nil
+		}
+		if gone {
+			who := "another process"
+			if next, err := riaRelayPID(ws); err == nil {
+				who = fmt.Sprintf("another process (%d)", next)
+			}
+			return fmt.Errorf("the relay (process %d) stopped, and %s answers from this folder in its place: %w", pid, who, errRIARelayStartedAgain)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the relay (process %d) did not stop within %s", pid, wait)
@@ -169,6 +184,10 @@ func riaPauseForMaintenance(ctx context.Context, ws string, o riaOpts, relayList
 		return false, err
 	}
 	if err := riaStopRelay(ws, pid, o.Times.RelayDown); err != nil {
+		if errors.Is(err, errRIARelayStartedAgain) {
+			// A relay runs from the folder, so none is owed a start.
+			return false, errors.Join(fmt.Errorf("%w. Nothing else was changed", err), riaClearPaused(ws))
+		}
 		return false, fmt.Errorf("%w. Nothing else was changed. If it stops later, start it again with: yip relay start --workspace %s", err, shellQuote(ws))
 	}
 	fmt.Fprintln(out, "The relay has stopped.")

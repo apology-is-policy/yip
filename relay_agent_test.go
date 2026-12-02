@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -624,13 +625,23 @@ func stopHelperRelays() {
 // riaStandInRelay stands for a relay in a process of its own: it answers on a
 // folder's local admin socket and serves nothing. how says what it does when
 // it is asked to stop: "stubborn" ignores the request, "lingers" stops
-// answering and stays, "polite" ends. It ends in any case when the test run
-// that started it is gone.
+// answering and stays, "polite" ends, and "restarted" ends once another
+// stand-in answers in its place, as a relay does that a service manager starts
+// again. It ends in any case when the test run that started it is gone.
 func riaStandInRelay(sock, how string) {
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	// The test run is this process's parent, or, for a stand-in that another
+	// stand-in started, the process named in the environment.
+	alive := func() bool { return true }
+	if owner, err := strconv.Atoi(os.Getenv("YIP_RIA_STANDIN_OWNER")); err == nil {
+		alive = func() bool { return syscall.Kill(owner, 0) == nil }
+	} else {
+		parent := os.Getppid()
+		alive = func() bool { return os.Getppid() == parent }
 	}
 	switch how {
 	case "stubborn":
@@ -642,10 +653,31 @@ func riaStandInRelay(sock, how string) {
 			<-asked
 			_ = ln.Close()
 		}()
+	case "restarted":
+		asked := make(chan os.Signal, 1)
+		signal.Notify(asked, syscall.SIGTERM)
+		go func() {
+			<-asked
+			_ = ln.Close()
+			next := exec.Command(os.Args[0], "-test.run=^TestRIAHelperRelay$")
+			next.Env = append(os.Environ(), "YIP_RIA_STANDIN=polite", fmt.Sprintf("YIP_RIA_STANDIN_OWNER=%d", os.Getppid()))
+			if err := next.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			// This one ends only when the next one answers, so the socket is
+			// never quiet while this process is gone.
+			for {
+				if c, err := net.Dial("unix", sock); err == nil {
+					_ = c.Close()
+					os.Exit(0)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
 	}
-	parent := os.Getppid()
 	go func() {
-		for os.Getppid() == parent {
+		for alive() {
 			time.Sleep(200 * time.Millisecond)
 		}
 		os.Exit(3)
@@ -654,7 +686,7 @@ func riaStandInRelay(sock, how string) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"lines":[]}`)
 	}))
-	if how == "lingers" {
+	if how == "lingers" || how == "restarted" {
 		select {}
 	}
 	os.Exit(0)
@@ -675,10 +707,18 @@ func TestRIAHelperRelay(t *testing.T) {
 		os.Exit(2)
 	}
 	// The relay is detached, as it has to be. If the test run that started it
-	// dies without stopping it, nobody else will, so it stops itself.
-	parent := os.Getppid()
+	// dies without stopping it, nobody else will, so it stops itself. The test
+	// run is this process's parent, or, for a relay that a helper agent
+	// started, the process named in the environment.
+	alive := func() bool { return true }
+	if owner, err := strconv.Atoi(os.Getenv("YIP_RIA_HELPER_OWNER")); err == nil {
+		alive = func() bool { return syscall.Kill(owner, 0) == nil }
+	} else {
+		parent := os.Getppid()
+		alive = func() bool { return os.Getppid() == parent }
+	}
 	go func() {
-		for os.Getppid() == parent {
+		for alive() {
 			time.Sleep(500 * time.Millisecond)
 		}
 		os.Exit(3)
