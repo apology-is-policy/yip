@@ -307,7 +307,14 @@ func runRelayServe(ctx context.Context, opts relayServeOpts, out io.Writer) erro
 		opts.MaxPerLine = 256
 	}
 	relaySrv.ConfigureAdmission(opts.MaxAuth, opts.MaxPerLine)
-	adminSrv, err := ldrrelay.StartAdminServer(adminSock, eng, relaySrv.AdmissionStatus)
+	adminOptions := ldrrelay.AdminServerOptions{Admission: relaySrv.AdmissionStatus}
+	if os.Getenv("YIP_RELAY_LAUNCH") == "detached" {
+		var stopDetached context.CancelFunc
+		ctx, stopDetached = context.WithCancel(ctx)
+		defer stopDetached()
+		adminOptions.StopDetached = stopDetached
+	}
+	adminSrv, err := ldrrelay.StartAdminServerWithOptions(adminSock, eng, adminOptions)
 	if err != nil {
 		_ = eng.Shutdown()
 		return err
