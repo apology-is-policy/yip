@@ -2,6 +2,6 @@ module github.com/apology-is-policy/yip
 
 go 1.27.4
 
-require golang.org/x/crypto v0.55.0
+require golang.org/x/crypto v0.59.0
 
-require golang.org/x/sys v0.47.0 // indirect
+require golang.org/x/sys v0.50.0 // indirect
