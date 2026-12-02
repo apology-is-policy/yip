@@ -700,7 +700,11 @@ func riaStandInRelay(sock, how string) {
 			os.Exit(0)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid(), "instance": req.Instance})
+		if how == "short-receipt" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid(), "instance": req.Instance})
+		}
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}

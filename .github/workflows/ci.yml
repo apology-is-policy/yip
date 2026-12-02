@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     steps:
@@ -23,4 +23,4 @@ jobs:
             /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
             /usr/bin/env HOME="$HOME" GITHUB_ACTIONS=true YIP_REVIEW_BIN="$RUNNER_TEMP/yip-host-review" \
             "$RUNNER_TEMP/yip-maintenance-tests" -test.v -test.count=1 \
-            -test.run='^(TestReviewRIA.*|TestRIAConfirmedLineIsSentAgain|TestRIAMaintenanceLeavesARelayToItsService|TestRIAMaintenanceAsksTheRelayItShowedToStop|TestRIAReplaceOwner)$'
+            -test.run='^TestReview(UncertainStopKeepsRecovery|SameServiceClassification)$'

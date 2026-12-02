@@ -231,3 +231,37 @@ print("agent exit code:", os.waitstatus_to_exitcode(status), flush=True)
 	}
 	riaRelayServes(t, ws, host, lines...)
 }
+
+// A parsed HTTP 200 without its instance is inconclusive. The stand-in
+// performs the same graceful stop after sending that abbreviated receipt.
+func TestReviewUncertainStopKeepsRecovery(t *testing.T) {
+	useHelperRelay(t)
+	ws, b := riaShortDir(t), newRIABoard(t)
+	host, lines, addr, _ := riaRunningRelay(t, ws, b, 1)
+	stopHelperRelays()
+	pid := riaStandInProcess(t, ws, "short-receipt").Process.Pid
+	r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(&riaConsole{answer: true}, func(o *riaOpts) { o.Listen = addr }))
+	if err == nil {
+		if err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+		riaRelayServes(t, ws, host, lines...)
+		return
+	}
+	until := time.Now().Add(5 * time.Second)
+	for riaProcessAlive(pid) && time.Now().Before(until) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !riaProcessAlive(pid) && !riaRelayRunning(ws) && !riaExists(riaPausedPath(ws)) {
+		t.Fatalf("stop returned %v; original process exited, relay is down, and pause marker was cleared", err)
+	}
+}
+
+func TestReviewSameServiceClassification(t *testing.T) {
+	for _, path := range []string{"0::/system.slice/team-relay.service", "0::/system.slice/team-relay.service/workers"} {
+		unit, owner := riaKeptBy(path, path)
+		if owner != riaOwnerService {
+			t.Errorf("%s: shared membership classified as %v (unit %q), want a service-owned relay", path, owner, unit)
+		}
+	}
+}
