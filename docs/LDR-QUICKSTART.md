@@ -14,7 +14,7 @@ The [relay administration manual](LDR-ADMINISTRATION.md) covers ongoing operatio
 
 ## 0. Build and install `yip`
 
-On the relay host and each workstation (Go 1.25+, zero third-party dependencies):
+On the relay host and each workstation. Building from source needs Go 1.27.4 or newer and fetches one outside module, `golang.org/x/crypto`. A machine that is given a prebuilt binary needs no Go. On macOS, binaries need macOS 13 or later.
 
 ```sh
 make install
