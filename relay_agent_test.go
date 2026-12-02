@@ -50,6 +50,16 @@ func riaShortDir(t *testing.T) string {
 	return dir
 }
 
+// The tests do not depend on where they are run. A test run on a CI runner
+// lies in the control group of a service, and so does every relay it starts,
+// which the agent rightly does not pause. So in the tests the agent reads no
+// control-group record, unless a test plants one or, where a service manager
+// is at hand, asks for the system's own. This holds in the helper processes
+// as well, which are this same executable.
+func init() {
+	riaControlGroups = func(int) (string, error) { return "", nil }
+}
+
 // riaBoard is an administrator: an admin vault with one host-control key.
 type riaBoard struct {
 	session *ldrvault.Session
@@ -633,10 +643,17 @@ func stopHelperRelays() {
 //     place, as a relay does that a service manager starts again.
 //   - "silent" ends on the request without answering it.
 //   - "refuses" answers the request as a relay does that its launcher keeps.
+//   - "garbled" answers the request with HTTP 200 and half a receipt, and
+//     then ends; "garbled-stays" answers the same and goes on serving.
+//   - "error" answers the request with HTTP 500 and then ends; "error-stays"
+//     answers the same and goes on serving.
 //   - "fickle" reports another instance every time it is asked.
 //   - "old" answers as a relay of a build before the request to stop existed.
 //   - "by-hand" reports that this build's launcher did not start it.
 //   - "liar" reports another process than its own.
+//
+// With YIP_RIA_STANDIN_INSTANCE set it reports that instance, as a process
+// would that passes itself off as a relay that ran before it.
 //
 // It handles no signal, so one that is sent a stop signal ends, and a test
 // that finds it running knows that none was sent. It ends in any case when the
@@ -664,6 +681,9 @@ func riaStandInRelay(sock, how string) {
 	}()
 	var asked atomic.Int32
 	instance := func() string {
+		if fixed := os.Getenv("YIP_RIA_STANDIN_INSTANCE"); fixed != "" {
+			return fixed
+		}
 		n := int32(0)
 		if how == "fickle" {
 			n = asked.Add(1)
@@ -698,6 +718,24 @@ func riaStandInRelay(sock, how string) {
 			return
 		case "silent":
 			os.Exit(0)
+		case "garbled", "garbled-stays", "error", "error-stays":
+			if strings.HasPrefix(how, "garbled") {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"ok":true,"pid":%d,"inst`, os.Getpid())
+			} else {
+				http.Error(w, "something went wrong", http.StatusInternalServerError)
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if !strings.HasSuffix(how, "-stays") {
+				go func() {
+					// Once the answer is on its way.
+					time.Sleep(50 * time.Millisecond)
+					os.Exit(0)
+				}()
+			}
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid(), "instance": req.Instance})
