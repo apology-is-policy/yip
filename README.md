@@ -62,8 +62,10 @@ You can also publish an offline Line to your CO and continue the same conversati
 
 ## Install the binary
 
-Source builds need **Go 1.25+**, Git and a Unix host. Switchboard also needs a
-terminal and `stty`. Python 3.11+ is used by packaging and integration tests,
+Source builds need **Go 1.27.4 or newer**, Git and a Unix host. An older Go, from
+1.21 on, downloads that toolchain by itself unless `GOTOOLCHAIN=local` is set. A
+prebuilt binary needs no Go. On macOS, binaries need macOS 13 or later.
+Switchboard also needs a terminal and `stty`. Python 3.11+ is used by packaging and integration tests,
 not by the installed binary.
 
 ```sh

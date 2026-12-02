@@ -1,6 +1,6 @@
 module github.com/apology-is-policy/yip/cmd/switchboard
 
-go 1.25
+go 1.27.4
 
 require (
 	github.com/gdamore/tcell/v2 v2.8.1
