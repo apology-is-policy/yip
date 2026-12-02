@@ -3,6 +3,7 @@ package ldrrelay
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -38,12 +39,13 @@ func DefaultAdminSocketPath(dataDir string) string {
 // clock resume under LDR-GO-RELAY-DESIGN §4.1) strictly over an owner-only
 // (0600) Unix domain socket — never on any network interface.
 type AdminServer struct {
-	sockPath  string
-	sockInfo  os.FileInfo
-	ln        net.Listener
-	srv       *http.Server
-	engine    *RelayEngine
-	admission func() AdmissionStatus
+	sockPath string
+	sockInfo os.FileInfo
+	ln       net.Listener
+	srv      *http.Server
+	engine   *RelayEngine
+	options  AdminServerOptions
+	instance string
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -53,6 +55,24 @@ type AdminServer struct {
 // sockPath and serves local operator control endpoints for engine.
 // It refuses to replace any non-socket file or an already-active socket.
 func StartAdminServer(sockPath string, engine *RelayEngine, status ...func() AdmissionStatus) (*AdminServer, error) {
+	var options AdminServerOptions
+	if len(status) > 0 {
+		options.Admission = status[0]
+	}
+	return StartAdminServerWithOptions(sockPath, engine, options)
+}
+
+// AdminServerOptions provides the optional controls of the hosting relay.
+type AdminServerOptions struct {
+	Admission func() AdmissionStatus
+	// StopDetached cancels the normal serve loop of a Yip-launched detached
+	// relay. Other hosts retain control of their relay's lifetime.
+	StopDetached context.CancelFunc
+}
+
+// StartAdminServerWithOptions serves the same owner-only socket and optionally
+// allows an operator to stop the detached relay instance they reviewed.
+func StartAdminServerWithOptions(sockPath string, engine *RelayEngine, options AdminServerOptions) (*AdminServer, error) {
 	if sockPath == "" {
 		return nil, errors.New("ldrrelay: empty admin socket path")
 	}
@@ -95,18 +115,20 @@ func StartAdminServer(sockPath string, engine *RelayEngine, status ...func() Adm
 		return nil, err
 	}
 
+	var instance [16]byte
+	rand.Read(instance[:])
 	as := &AdminServer{
 		sockPath: sockPath,
 		sockInfo: fi,
 		ln:       ln,
 		engine:   engine,
+		options:  options,
+		instance: hex.EncodeToString(instance[:]),
 		done:     make(chan struct{}),
-	}
-	if len(status) > 0 {
-		as.admission = status[0]
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admin/v1/status", as.handleStatus)
+	mux.HandleFunc("/admin/v1/stop", as.handleStop)
 	mux.HandleFunc("/admin/v1/clock/resume", as.handleClockResume)
 	as.srv = &http.Server{
 		Handler:           mux,
@@ -149,12 +171,48 @@ func (a *AdminServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	response := map[string]any{"lines": a.engine.Status()}
-	if a.admission != nil {
-		response["admission"] = a.admission()
+	response := RelayAdminStatus{PID: os.Getpid(), Instance: a.instance, Lines: a.engine.Status()}
+	if a.options.StopDetached != nil {
+		response.Launch = "detached"
 	}
-	_ = json.NewEncoder(w).Encode(response)
+	if a.options.Admission != nil {
+		admission := a.options.Admission()
+		response.Admission = &admission
+	}
+	writeAdminJSON(w, http.StatusOK, response)
+}
+
+func (a *AdminServer) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Instance string `json:"instance"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, adminMaxBodyBytes))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil || json.Unmarshal(raw, &req) != nil || req.Instance == "" {
+		http.Error(w, "expected the reviewed relay instance", http.StatusBadRequest)
+		return
+	}
+	if req.Instance != a.instance {
+		http.Error(w, "the running relay differs from the reviewed instance", http.StatusConflict)
+		return
+	}
+	if a.options.StopDetached == nil {
+		http.Error(w, "this relay is managed by its launcher", http.StatusConflict)
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "pid": os.Getpid(), "instance": a.instance})
+	// Once accepted, shutdown continues even if the caller loses its reply.
+	// The serve loop drains this handler before closing the admin socket.
+	a.options.StopDetached()
 }
 
 type adminClockResumeRequest struct {
@@ -265,6 +323,9 @@ func AdminStatus(ctx context.Context, sockPath string) ([]LineStatus, error) {
 }
 
 type RelayAdminStatus struct {
+	PID       int              `json:"pid"`
+	Launch    string           `json:"launch"`
+	Instance  string           `json:"instance"`
 	Lines     []LineStatus     `json:"lines"`
 	Admission *AdmissionStatus `json:"admission,omitempty"`
 }
