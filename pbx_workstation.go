@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ func activeWorkstation(dir string, vault *ldrvault.Session) (pbxReply, error) {
 	if err != nil {
 		return pbxReply{}, err
 	}
-	return pbxReply{Message: "Unlocked", WorkstationLine: j.Invitation.LineName, WorkstationActor: j.Actor, WorkstationMember: member}, nil
+	return pbxReply{Message: "Unlocked", WorkstationLine: j.Invitation.LineName, WorkstationActor: j.Actor, WorkstationMember: member, WorkstationDescriptorSHA256: fmt.Sprintf("%x", sha256.Sum256(j.Invitation.Descriptor))}, nil
 }
 
 func (w *pbxWorkstation) operation(ctx context.Context, home string, r pbxRequest) (pbxReply, error) {

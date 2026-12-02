@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -28,9 +28,24 @@ type teamBoardLine struct {
 	Operator                ldrcrypto.PublicKey
 	Host                    wizardHost
 	Recovery                [2]string
+	ProposedRoots           []ldrcrypto.PublicKey
 	Cards                   []teamCardEntry
 	Reader                  ldrvault.CredentialInfo
 	ReaderRequestID         []byte
+}
+
+// Team setup accepts direct HTTPS origins. The path "/" and the default
+// HTTPS port do not distinguish two host agents.
+func teamHostPort(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 func (b *teamBoard) installPage() teamBoardPage {
@@ -50,26 +65,40 @@ func (b *teamBoard) installPage() teamBoardPage {
 			p.Error = err.Error()
 			break
 		}
-		u, _ := url.Parse(l.URL)
-		port := u.Port()
-		if port == "" {
-			port = "443"
-		}
-		addr := net.JoinHostPort(u.Hostname(), port)
+		addr := teamHostPort(l.URL)
 		p.Copy = fmt.Sprintf("./yip relay agent --owner yip-admin:%x --address %s", h.PublicKey().Bytes, shellQuote(addr))
 		p.Detail = "On the host, in the folder containing the verified Yip executable, run the command below. Paste the connection line it prints."
+		for _, other := range b.lines {
+			if other.Name != l.Name && other.HostRef == l.HostRef && other.Stage == "Ready" {
+				p.Copy += " --maintenance"
+				p.Detail = "This host already serves a Line. The host command asks you to confirm a brief relay pause before adding this Line. Paste its connection line here."
+				break
+			}
+		}
 		p.field("Line from the host agent", l.Agent, false)
 		p.button("inspect", "Review connection")
 	case "review":
 		p.Title = "Review relay installation"
 		p.Detail = fmt.Sprintf("Line %s\nRelay %s\n\nThe host agent is authenticated. Install will create the relay identity on the host. You will save two separately encrypted recovery keys before the Line is sent to the agent.", l.Name, l.URL)
 		p.button("identity", "Install")
-	case "recovery":
+	case "recovery", "new-pair":
 		p.Title = "Save two recovery keys"
 		p.Detail = "Choose two new filenames. Each key can recover this Line and has a separate phrase. Keep the files and phrases apart."
+		if b.page == "new-pair" {
+			p.Detail += " Only the new pair you confirm will recover this Line. Keep any earlier files separate."
+		}
 		p.field("First recovery file", "", false)
 		p.field("Second recovery file", "", false)
 		p.button("export", "Save recovery keys")
+	case "recover-export":
+		p.Title = "Resume saving recovery keys"
+		p.Detail = "Setup stopped before the two recovery phrases were confirmed. If you recorded both, open the original files below to keep that pair. If a file or phrase is missing, choose a new pair. The host is still waiting for this Line."
+		p.field("First recovery file", l.Recovery[0], false)
+		p.field("First recovery phrase", "", true)
+		p.field("Second recovery file", l.Recovery[1], false)
+		p.field("Second recovery phrase", "", true)
+		p.button("verify-export", "Confirm saved pair and continue")
+		p.button("replace-export", "Choose a new pair")
 	case "phrases":
 		p.Title = "Record the recovery phrases"
 		p.Detail = fmt.Sprintf("Both files were saved and verified. Record each phrase separately now.\n\n%s\n%s\n\n%s\n%s", b.recoveryPaths[0], b.phrases[0], b.recoveryPaths[1], b.phrases[1])
@@ -120,6 +149,12 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 	}
 	switch r.Action {
 	case "self-desk":
+		if reply, e := b.workstationRPC(ctx, pbxRequest{Op: "workstation-status"}); e == nil && reply.Message == "Unlocked" {
+			if reply.WorkstationLine != l.Name || reply.WorkstationDescriptorSHA256 != fmt.Sprintf("%x", sha256.Sum256(l.Descriptor)) {
+				return onlyTeamMembership(reply.WorkstationLine)
+			}
+			return b.finishDesk(ctx, reply)
+		}
 		b.page = "self-desk"
 		return nil
 	case "add-self":
@@ -152,7 +187,8 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		next := slices.Clone(b.lines)
 		err := b.admin.Update(func(tx *ldrvault.Tx) error {
 			for _, prior := range next {
-				if prior.URL == address {
+				if strings.EqualFold(teamHostPort(prior.URL), teamHostPort(address)) {
+					l.URL = prior.URL
 					l.HostRef = prior.HostRef
 					break
 				}
@@ -182,8 +218,10 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		switch {
 		case len(l.Descriptor) > 0:
 			b.page = "resume"
+		case len(l.ProposedRoots) == 2:
+			b.page = "recover-export"
 		case l.Host.URL != "":
-			b.page = "recovery"
+			b.page = "new-pair"
 		default:
 			b.page = "agent"
 		}
@@ -194,15 +232,7 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		if err != nil {
 			return err
 		}
-		u, err := url.Parse(l.URL)
-		if err != nil {
-			return err
-		}
-		port := u.Port()
-		if port == "" {
-			port = "443"
-		}
-		if !strings.EqualFold(addr, net.JoinHostPort(u.Hostname(), port)) {
+		if !strings.EqualFold(addr, teamHostPort(l.URL)) {
 			return errors.New("the agent address differs from the relay host and port you entered")
 		}
 		if l.Agent != "" && l.Agent != line {
@@ -233,6 +263,33 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		}
 		b.page = "recovery"
 		return nil
+	case "replace-export":
+		// The replacement is persisted only when the operator exports it.
+		b.page = "new-pair"
+		return nil
+	case "verify-export":
+		if len(l.ProposedRoots) != 2 {
+			return errors.New("no recorded pair to confirm")
+		}
+		var keys [2]ldrvault.RecoverySigner
+		for i, label := range []string{ldrvault.RecoveryLabelA, ldrvault.RecoveryLabelB} {
+			path := expandTeamPath(r.Values[2*i])
+			data, e := wizardRead(path)
+			if e != nil {
+				return e
+			}
+			k, e := ldrvault.OpenRecoveryKey(data, r.Values[2*i+1])
+			if e != nil {
+				return fmt.Errorf("recovery file %d could not be opened with that phrase", i+1)
+			}
+			defer k.Close()
+			if !bytes.Equal(k.LineID(), l.ID) || k.Label() != label || !l.ProposedRoots[i].Equal(k.PublicKey()) {
+				return fmt.Errorf("recovery file %d differs from the pair recorded for this Line", i+1)
+			}
+			l.Recovery[i] = path
+			keys[i] = k
+		}
+		return b.confirmRecovery(ctx, l, keys[0])
 	case "export":
 		paths := [2]string{expandTeamPath(r.Values[0]), expandTeamPath(r.Values[1])}
 		for _, p := range paths {
@@ -244,9 +301,32 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 		if err != nil {
 			return err
 		}
+		defer func() {
+			if b.pair != pair {
+				pair.Close()
+			}
+		}()
+		for _, path := range paths {
+			exists, e := wizardExists(path)
+			if e != nil {
+				return e
+			}
+			if exists {
+				return fmt.Errorf("a file already exists at %s; choose a new recovery filename", path)
+			}
+		}
+		if filepath.Clean(paths[0]) == filepath.Clean(paths[1]) {
+			return errors.New("choose two different recovery filenames")
+		}
+		first, second := pair.PublicKeys()
+		l.ProposedRoots = []ldrcrypto.PublicKey{first, second}
+		l.Recovery = paths
+		if err = b.saveLine(l); err != nil {
+			return err
+		}
+		b.page = "recover-export"
 		a, z, err := pair.Export(l.ID, paths[0], paths[1])
 		if err != nil {
-			pair.Close()
 			return err
 		}
 		b.forgetRecovery()
@@ -260,27 +340,9 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 			return errors.New("save the two recovery keys first")
 		}
 		root, _ := b.pair.Signers()
-		a, z := b.pair.PublicKeys()
-		origin, err := l.Host.origin()
-		if err != nil {
-			return err
-		}
-		signed, err := ldrcrypto.SignCreationDescriptor(root, ldrcrypto.CreationDescriptor{Version: 1, Generation: 1, LineID: l.ID, RootKeys: []ldrcrypto.PublicKey{a, z}, RelayOrigin: origin, Profile: ldrcrypto.ProfileV1()})
-		if err != nil {
-			return err
-		}
-		l.Descriptor, err = signed.MarshalCanonical()
-		if err != nil {
-			return err
-		}
-		l.Recovery = b.recoveryPaths
-		l.Stage = "Recovery keys saved"
-		if err = b.saveLine(l); err != nil {
-			return err
-		}
-		b.page = "resume"
 		defer b.forgetRecovery()
-		return b.finishHost(ctx, l, root)
+		b.page = "recover-export"
+		return b.confirmRecovery(ctx, l, root)
 	case "finish":
 		data, err := wizardRead(expandTeamPath(r.Values[0]))
 		if err != nil {
@@ -302,6 +364,28 @@ func (b *teamBoard) installAction(ctx context.Context, r teamBoardRequest) error
 	}
 	return errors.New("unknown Team action")
 }
+func (b *teamBoard) confirmRecovery(ctx context.Context, l teamBoardLine, root ldrcrypto.Signer) error {
+	origin, err := l.Host.origin()
+	if err != nil {
+		return err
+	}
+	signed, err := ldrcrypto.SignCreationDescriptor(root, ldrcrypto.CreationDescriptor{Version: 1, Generation: 1, LineID: l.ID, RootKeys: l.ProposedRoots, RelayOrigin: origin, Profile: ldrcrypto.ProfileV1()})
+	if err != nil {
+		return err
+	}
+	l.Descriptor, err = signed.MarshalCanonical()
+	if err != nil {
+		return err
+	}
+	l.ProposedRoots = nil
+	l.Stage = "Recovery keys saved"
+	if err = b.saveLine(l); err != nil {
+		return err
+	}
+	b.page = "resume"
+	return b.finishHost(ctx, l, root)
+}
+
 func (b *teamBoard) dialHost(ctx context.Context, l teamBoardLine) (*riaConn, error) {
 	h, err := b.admin.HostControl(l.HostRef)
 	if err != nil {
@@ -343,34 +427,18 @@ func (b *teamBoard) finishHost(ctx context.Context, l teamBoardLine, root ldrcry
 		}
 	}
 	dir := b.lineDir(l)
-	if err = wizardInitDir(dir, func(stage string) error {
-		cl, e := ldrclient.InitClientDir(ldrclient.InitDirOptions{Dir: stage, DirKind: ldrclient.DirKindAdmin, SignedDescriptor: l.Descriptor, Activated: true})
-		if e == nil {
-			cl.Close()
-		}
-		return e
-	}); err != nil {
-		return err
-	}
-	cl, err := ldrclient.OpenClient(dir)
+	cl, err := openTeamAdmin(dir, l.Descriptor)
 	if err != nil {
 		return err
 	}
 	defer cl.Close()
-	if !bytes.Equal(cl.SignedDescriptor(), l.Descriptor) {
-		return errors.New("local checkpoint belongs to another Line")
-	}
 	km := &ldrclient.SigningKeyMaterial{Alg: root.PublicKey().Alg, Signer: root}
-	const initAction = "team-line-init"
-	const authAction = "team-authorize-operator"
-	line, err := wizardAnchor(cl, km, true, initAction, authAction)
-	if err != nil {
+	if err = resumeTeamGenesis(ctx, cl, dir, l.Descriptor, km); err != nil {
 		return err
 	}
-	if line.Generation == 0 {
-		if err = ldrInitializeClient(cl, km, io.Discard, initAction); err != nil {
-			return err
-		}
+	_, err = wizardAnchor(cl, km, true, authAction)
+	if err != nil {
+		return err
 	}
 	tok, err := ldrrelay.KeyToken(l.Operator)
 	if err != nil {

@@ -56,11 +56,7 @@ func (b *teamBoard) cardPage(p *teamBoardPage) {
 		p.button("publish-card", "Finish issuing card")
 	case "Request received":
 		p.Detail += "\n\nCompare this code with the workstation owner using a trusted channel:\n" + wizardCode(c.Digest) + "\n\nThis workstation can receive conversations and register up to four assistants."
-		p.button("review-match", "The codes match")
-		p.button("cancel-card", "Decline")
-	case "Confirm approval":
-		p.Detail += "\n\nAdmit " + c.Desk + " for this exact request?\n" + wizardCode(c.Digest)
-		p.button("approve-card", "Approve this workstation")
+		p.button("approve-card", "Codes match · approve")
 		p.button("cancel-card", "Decline")
 	case "Awaiting proof", "Proof verified":
 		p.Detail += "\n\nThe operator approved this request. Waiting for the workstation and relay to finish."
@@ -276,7 +272,7 @@ func (b *teamBoard) cardAction(ctx context.Context, l teamBoardLine, r teamBoard
 	switch r.Action {
 	case "create-card", "publish-card":
 		rep, err = sc.PairOpen(ctx, ldrrelay.PairOpenRequest{SlotID: pm.SlotID, PairPub: pm.Signer.PublicKey(), ExpiresMS: c.Expires, Invitation: c.Envelope})
-	case "refresh-card", "review-match", "approve-card":
+	case "refresh-card", "approve-card":
 		rep, err = sc.PairOperatorPoll(ctx, pm.SlotID, 0, 0)
 	case "cancel-card":
 		rep, err = sc.PairCancel(ctx, pm.SlotID)
@@ -374,16 +370,12 @@ func (b *teamBoard) reviewRequest(ctx context.Context, l teamBoardLine, c *teamI
 	}
 	c.Digest = dig
 	c.Binding = rep.RequestSHA256
-	if action == "review-match" {
-		c.State = "Confirm approval"
-		return nil
-	}
 	if !c.Approved && action != "approve-card" {
 		c.State = "Request received"
 		return nil
 	}
 	if !c.Approved {
-		if rep.State != ldrrelay.PairStateRequested || c.State != "Confirm approval" {
+		if rep.State != ldrrelay.PairStateRequested || c.State != "Request received" {
 			return errors.New("review this request again before approving")
 		}
 		c.Challenge, c.Secret, err = ldrcrypto.CreateJoinChallenge(l.Operator, req)

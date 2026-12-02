@@ -13,8 +13,10 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/apology-is-policy/yip/internal/sealfile"
 	"github.com/apology-is-policy/yip/ldrcard"
 	"github.com/apology-is-policy/yip/ldrclient"
+	"github.com/apology-is-policy/yip/ldrcore"
 	"github.com/apology-is-policy/yip/ldrcrypto"
 	"github.com/apology-is-policy/yip/ldrrelay"
 	"github.com/apology-is-policy/yip/ldrvault"
@@ -47,7 +49,7 @@ func (b *teamBoard) deskVault() string { return filepath.Join(b.dir, "workstatio
 func (b *teamBoard) deskPage() teamBoardPage {
 	p := teamBoardPage{Title: "Workstation and cards", Unlocked: b.admin != nil}
 	if b.page == "desk-runtime" {
-		p.Detail = "Workstation unlocked · " + b.runningDesk.WorkstationLine + "\nAssistant  " + b.runningDesk.WorkstationActor + "\n\nClosing Switchboard keeps your PBX connected. Lock workstation to stop use of its keys."
+		p.Detail = "Workstation unlocked · " + b.runningDesk.WorkstationLine + "\nAssistant  " + b.runningDesk.WorkstationActor + "\n\nThis workstation supports one team Line. Closing Switchboard keeps your PBX connected. Lock workstation to stop use of its keys."
 		p.ExtensionLine, p.ExtensionName = b.runningDesk.WorkstationLine, b.runningDesk.WorkstationActor
 		p.button("@assistant", "Set up assistant")
 		p.button("desk-lock-runtime", "Lock workstation")
@@ -91,6 +93,12 @@ func (b *teamBoard) deskPage() teamBoardPage {
 		} else if b.admin != nil {
 			p.button("desk-self-resume", "Finish adding this desk")
 		}
+	} else if invitationEnded(b.join.Status) {
+		p.Detail = b.join.Status + ". Ask the operator for a fresh invitation. You can open it with this workstation vault."
+		p.button("desk-another", "Open another card")
+	} else if b.join.Status == "Checking membership" {
+		p.Detail = "The card closed after your proof was sent. Check whether the operator finished enrollment. Your keys and proof are saved."
+		p.button("desk-check", "Check enrollment")
 	} else if b.join.Status != "" {
 		p.Detail = fmt.Sprintf("Workstation  %s\nAssistant  %s\nStatus  %s\n\nTell your operator this workstation code by a trusted channel:\n%s", b.join.Invitation.Namespace, b.join.Actor, b.join.Status, wizardCode(b.join.Digest))
 		p.button("desk-check", "Check progress")
@@ -116,6 +124,33 @@ func putTeamJoin(tx *ldrvault.Tx, j teamJoin) error {
 	return tx.PutState("pending-team-join", raw)
 }
 
+const (
+	cardWithdrawn   = "Invitation declined or withdrawn"
+	cardClaimed     = "Invitation already claimed by another workstation"
+	cardUnavailable = "Invitation expired or no longer available"
+)
+
+func invitationEnded(s string) bool {
+	return s == cardWithdrawn || s == cardClaimed || s == cardUnavailable
+}
+
+// These are terminal replies for this request, from the pinned relay. A
+// missing slot after proof is ambiguous: membership may already be committed.
+func endedInvitation(status int, rep ldrrelay.PairStatusReply, proof bool) string {
+	switch {
+	case status == http.StatusGone && rep.Class == ldrcore.Rejected && rep.Code == "cancelled":
+		return cardWithdrawn
+	case status == http.StatusConflict && rep.Class == ldrcore.Rejected && rep.Code == "already_claimed" && !proof:
+		return cardClaimed
+	case status == http.StatusNotFound && rep.Class == ldrcore.ClassAdmission && rep.Code == "pair_not_found":
+		if proof {
+			return "Checking membership"
+		}
+		return cardUnavailable
+	}
+	return ""
+}
+
 func fetchCardInvitation(ctx context.Context, c ldrcard.RedCard) (wizardInvitation, error) {
 	var inv wizardInvitation
 	t, err := ldrclient.ParsePairTicket(c.Ticket)
@@ -135,8 +170,14 @@ func fetchCardInvitation(ctx context.Context, c ldrcard.RedCard) (wizardInvitati
 	if err != nil {
 		return inv, err
 	}
+	if msg := endedInvitation(status, rep, false); msg != "" {
+		return inv, errors.New(msg + ". Ask the operator for a new card.")
+	}
 	if status != http.StatusOK || rep.Class != "ok" || rep.ExpiresMS != c.ExpiresMS {
 		return inv, errors.New("the relay could not confirm this invitation; ask the operator whether it is still open")
+	}
+	if rep.HasRequest || rep.State != ldrrelay.PairStateOpen {
+		return inv, errors.New("this card has already been used; ask the operator for a new card")
 	}
 	raw, err := pm.Open(ldrclient.PairStepInvitation, rep.Invitation)
 	if err != nil {
@@ -171,6 +212,23 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 		b.closeDesk()
 		b.page = "desk-cards"
 		return nil
+	case "desk-another":
+		if !invitationEnded(b.join.Status) {
+			return errors.New("this request can still be active")
+		}
+		// The relay closed this request before admitting it. Discard only
+		// this request and its unused credential in one vault transaction.
+		if err := b.desk.Update(func(tx *ldrvault.Tx) error {
+			if err := tx.RemoveCredential(b.join.Credential.Ref); err != nil {
+				return err
+			}
+			return tx.DeleteState("pending-team-join")
+		}); err != nil {
+			return err
+		}
+		b.join = teamJoin{}
+		b.page = "desk-cards"
+		return nil
 	case "desk-connect":
 		return b.connectDesk(ctx, b.join)
 	case "desk-create", "desk-unlock":
@@ -187,6 +245,12 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 			return err
 		}
 		card, err := ldrcard.OpenRed(file, r.Values[1])
+		if errors.Is(err, sealfile.ErrStringFormat) || errors.Is(err, sealfile.ErrStringMistyped) {
+			return errors.New("check the card string from the operator and enter it again")
+		}
+		if errors.Is(err, ldrcard.ErrNotOpened) {
+			return errors.New("this file and card string do not open together; check both with the operator")
+		}
 		if err != nil {
 			return err
 		}
@@ -216,7 +280,7 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 		return errors.New("unknown workstation action")
 	}
 	j := b.join
-	if j.Status == "Activation pending" {
+	if j.Status == "Activation pending" || j.Status == "Checking membership" {
 		return b.activateDesk(ctx, j)
 	}
 	t, err := ldrclient.ParsePairTicket(j.Card.Ticket)
@@ -257,8 +321,16 @@ func (b *teamBoard) deskAction(ctx context.Context, r teamBoardRequest) error {
 	if err != nil {
 		return err
 	}
-	if (status == http.StatusGone || status == http.StatusNotFound) && len(j.ProofEnvelope) != 0 {
-		return b.activateDesk(ctx, j)
+	if reason := endedInvitation(status, rep, len(j.ProofEnvelope) > 0); reason != "" {
+		j.Status = reason
+		if err = b.desk.Update(func(tx *ldrvault.Tx) error { return putTeamJoin(tx, j) }); err != nil {
+			return err
+		}
+		b.join = j
+		if reason == "Checking membership" {
+			return b.activateDesk(ctx, j)
+		}
+		return nil
 	}
 	if status != http.StatusOK || rep.Class != "ok" {
 		return fmt.Errorf("the relay could not confirm this request (%s); check progress to retry", rep.Code)

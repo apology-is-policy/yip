@@ -62,8 +62,19 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
         phrases = saved["Detail"].splitlines()
         phrase = phrases[phrases.index(keys[0])+1]
         assert len(phrase)>20 and all(Path(k).is_file() for k in keys)
-        # The host holds no line until both phrases are acknowledged.
-        ready = step("confirm")
+        second_phrase = phrases[phrases.index(keys[1])+1]
+        # Close the board while writing down the phrases. The new helper can
+        # verify the original files without regenerating either root.
+        end()
+        board = launch()
+        step("unlock", pw)
+        step("line/office")
+        resume = step("resume")
+        assert [f["Value"] for f in resume["Fields"]] == [keys[0], "", keys[1], ""]
+        assert [f["Secret"] for f in resume["Fields"]] == [False, True, False, True]
+        step("verify-export", keys[0], phrase, keys[1], "wrong", error=True)
+        step("verify-export", keys[1], second_phrase, keys[0], phrase, error=True)
+        ready = step("verify-export", keys[0], phrase, keys[1], second_phrase)
         assert "Ready" in ready["Detail"]
         end()
         assert agent.wait(timeout=20)==0
@@ -75,11 +86,19 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
         local_pw=secrets.token_hex(16)
         assert "Workstation unlocked" in step("add-self","office-desk","alice",local_pw,local_pw)["Detail"]
         step("desk-close")
-        step("line/office")
-        step("issue-card")
-        issued = step("create-card", "colleague")["Detail"].splitlines()
-        card_path = next(v for v in issued if v.endswith(".yipcard"))
-        card_string = issued[-1]
+        step("install")
+        maintenance = step("host", addr + "/", "another-line")
+        assert "--maintenance" in shlex.split(maintenance["Copy"])
+        assert "--maintenance" not in args
+        assert maintenance["Copy"].removesuffix(" --maintenance") == first["Copy"]
+        step("back")
+
+        def issue_card():
+            step("line/office")
+            step("issue-card")
+            issued = step("create-card", "colleague")["Detail"].splitlines()
+            return next(v for v in issued if v.endswith(".yipcard")), issued[-1]
+        card_path, card_string = issue_card()
         peer_root = root / "second"
         peer_root.mkdir(mode=0o700)
         peer_env = dict(env, HOME=str(peer_root), YIP_V2_HOME=str(peer_root/"v2"))
@@ -90,7 +109,9 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
         try:
             peer_step("open-desk")
             peer_step("desk-create",peer_password,peer_password)
-            peer_step("desk-inspect",card_path,"wrong",error=True)
+            identity_path = peer_root/"v2"/"team-board"/"workstation-location.json"
+            vault_identity = identity_path.read_bytes()
+            assert "card string" in peer_step("desk-inspect", card_path, "wrong", error=True)["Error"]
             peer_step("desk-inspect",card_path,card_string)
             page = peer_step("desk-request","reviewer")
             assert "Waiting for operator review" in page["Detail"]
@@ -103,7 +124,41 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
             peer_step("open-desk")
             peer_step("desk-unlock",peer_password)
             assert "Waiting for operator review" in peer_step("desk-check")["Detail"]
-            step("review-match")
+            assert "Cancelled" in step("cancel-card")["Detail"]
+            assert "declined or withdrawn" in peer_step("desk-check")["Detail"]
+            peer.stdin.close()
+            assert peer.wait(timeout=10) == 0
+            peer = launch(peer_env)
+            peer_step("open-desk")
+            terminal = peer_step("desk-unlock", peer_password)
+            assert any(b["ID"] == "desk-another" for b in terminal["Buttons"])
+            peer_step("desk-another")
+            assert "new card" in peer_step("desk-inspect", card_path, card_string, error=True)["Error"]
+            step("back")
+            card_path, card_string = issue_card()
+            peer_step("desk-inspect", card_path, card_string)
+            # Both desks preview the fresh invitation. Only the first submitted
+            # request owns it; the other desk can immediately open another.
+            other_root = root/"third"
+            other_root.mkdir(mode=0o700)
+            other_env = dict(env, HOME=str(other_root), YIP_V2_HOME=str(other_root/"v2"))
+            other = launch(other_env)
+            try:
+                step("open-desk", target=other)
+                step("desk-create", peer_password, peer_password, target=other)
+                step("desk-inspect", card_path, card_string, target=other)
+                request = peer_step("desk-request", "reviewer")
+                loser = step("desk-request", "other", target=other)
+                assert "already claimed" in loser["Detail"]
+                step("desk-another", target=other)
+                assert "already been used" in step("desk-inspect", card_path, card_string, target=other, error=True)["Error"]
+            finally:
+                other.stdin.close()
+                assert other.wait(timeout=10) == 0
+            review = step("refresh-card")
+            assert request["Detail"].splitlines()[-1] in review["Detail"]
+            assert {"ID": "approve-card", "Label": "Codes match · approve"} in review["Buttons"]
+            assert identity_path.read_bytes() == vault_identity
             assert "Awaiting proof" in step("approve-card")["Detail"]
             assert "Proof delivered" in peer_step("desk-check")["Detail"]
             assert "Enrolled" in step("refresh-card")["Detail"]
@@ -176,8 +231,8 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
         for path in (root/"v2").rglob("*"):
             if path.is_file():
                 data = path.read_bytes()
-                assert all(value.encode() not in data for value in [pw,local_pw,phrase,card_string]), path
-        print("PASS: admin create, lock, unlock, pinned host handoff, recovery files, Line initialization, red-card approval, two-way PBX calls, explicit lock, daemon restart, and registered Codex and Claude MCP reads")
+                assert all(value.encode() not in data for value in [pw,local_pw,phrase,second_phrase,card_string]), path
+        print("PASS: admin create, lock, unlock, pinned host handoff, saved recovery pair after restart, maintenance command, declined and competing invitations, single-step code approval, two-way PBX calls, explicit lock, daemon restart, and registered Codex and Claude MCP reads")
     finally:
         for h in [root/"v2",root/"second"/"v2"]:
             if (h/"admin.key").is_file():
