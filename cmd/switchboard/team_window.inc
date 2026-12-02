@@ -27,7 +27,7 @@ void team_scrub_fields() {
     }
 }
 void team_form(DialogFooter &footer) {
-    if (team_title.empty() && !team_waiting) team_request = "status";
+    if (team_title.empty() && !team_waiting && team_request.empty()) team_request = "status";
     if (!team_title.empty()) ImGui::TextColored(fore_yellow, "%s", team_title.c_str());
     divider();
     if (!team_detail.empty()) ImGui::TextWrapped("%s", team_detail.c_str());

@@ -1638,6 +1638,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
         }
         if (live && ImGui::BeginMenu("Team")) {
             if (ImGui::MenuItem("Administration", "F2")) present(Team);
+            if (ImGui::MenuItem("Workstation and cards")) { present(Team); team_request = "open-desk"; }
             if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
             ImGui::EndMenu();
         }

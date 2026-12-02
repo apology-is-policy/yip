@@ -36,6 +36,15 @@ func (v wizardInvitation) body() ([]byte, error) {
 	return ldrcrypto.MarshalCBOR([]any{uint64(1), v.ID, v.Descriptor, v.Operator, v.Namespace, v.Limit, v.Reader})
 }
 
+func (v *wizardInvitation) sign(signer ldrcrypto.Signer) error {
+	body, err := v.body()
+	if err != nil {
+		return err
+	}
+	v.Signature, err = ldrcrypto.SignDomain(signer, invitePurpose, 1, body)
+	return err
+}
+
 func (v wizardInvitation) validate() (ldrcrypto.CreationDescriptor, [32]byte, error) {
 	desc, d, _, _, err := ldrcrypto.VerifyLineBootstrap(v.Descriptor)
 	if err != nil {
@@ -135,12 +144,7 @@ func (w wizardArgs) createInvite() (string, error) {
 		if _, err = rand.Read(inv.ID); err != nil {
 			return "", err
 		}
-		body, e := inv.body()
-		if e != nil {
-			return "", e
-		}
-		inv.Signature, err = ldrcrypto.SignDomain(km.Signer, invitePurpose, 1, body)
-		if err != nil {
+		if err = inv.sign(km.Signer); err != nil {
 			return "", err
 		}
 	} else {

@@ -29,10 +29,10 @@ type teamBoardField struct {
 }
 type teamBoardButton struct{ ID, Label string }
 type teamBoardPage struct {
-	Title, Detail, Error, Copy string
-	Fields                     []teamBoardField
-	Buttons                    []teamBoardButton
-	Unlocked                   bool
+	Title, Detail, Error, Copy, Poll string
+	Fields                           []teamBoardField
+	Buttons                          []teamBoardButton
+	Unlocked                         bool
 }
 
 func (p *teamBoardPage) button(id, label string) {
@@ -51,6 +51,9 @@ type teamBoard struct {
 	location            teamVaultLocation
 	admin               *ldrvault.Session
 	lines               []teamBoardLine
+	desk                *ldrvault.Session
+	join                teamJoin
+	card                teamIssuedCard
 	pair                *ldrvault.RecoveryPair
 	phrases             [2]string
 	recoveryPaths       [2]string
@@ -114,10 +117,12 @@ func (b *teamBoard) forgetRecovery() {
 }
 func (b *teamBoard) lock() {
 	b.forgetRecovery()
+	b.closeDesk()
 	if b.admin != nil {
 		_ = b.admin.Lock(context.Background())
 		b.admin = nil
 	}
+	b.card = teamIssuedCard{}
 	b.lines = nil
 	b.selected = ""
 	b.page = ""
@@ -201,8 +206,15 @@ func expandTeamPath(path string) string {
 	return path
 }
 func (b *teamBoard) pageView() teamBoardPage {
+	if strings.HasPrefix(b.page, "desk-") {
+		return b.deskPage()
+	}
 	if b.admin == nil {
-		return b.vaultPage()
+		p := b.vaultPage()
+		if b.page != "create" {
+			p.button("open-desk", "Workstation and cards")
+		}
+		return p
 	}
 	p := b.installPage()
 	p.Unlocked = true
@@ -210,6 +222,11 @@ func (b *teamBoard) pageView() teamBoardPage {
 	return p
 }
 func (b *teamBoard) step(ctx context.Context, r teamBoardRequest) teamBoardPage {
+	if r.Action == "open-desk" {
+		b.forgetRecovery()
+		b.page = "desk-cards"
+		return b.pageView()
+	}
 	old := b.pageView()
 	if r.Action == "" || r.Action == "status" {
 		return old
@@ -226,7 +243,11 @@ func (b *teamBoard) step(ctx context.Context, r teamBoardRequest) teamBoardPage 
 	switch r.Action {
 	case "lock":
 		b.lock()
+	case "desk-close":
+		b.closeDesk()
+		b.page = "team"
 	case "back":
+		b.card = teamIssuedCard{}
 		b.forgetRecovery()
 		b.page = "team"
 		if b.admin == nil {
@@ -237,7 +258,11 @@ func (b *teamBoard) step(ctx context.Context, r teamBoardRequest) teamBoardPage 
 	case "create", "locate", "unlock":
 		err = b.unlock(r.Action, r.Values)
 	default:
-		err = b.installAction(ctx, r)
+		if strings.HasPrefix(b.page, "desk-") {
+			err = b.deskAction(ctx, r)
+		} else {
+			err = b.installAction(ctx, r)
+		}
 	}
 	p := b.pageView()
 	if err != nil {

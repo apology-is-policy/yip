@@ -979,22 +979,9 @@ func ldrJoinAction(args []string, out io.Writer, action string) error {
 		if _, err := cl.Anchor(ctx, sess); err != nil {
 			return err
 		}
-		skC, _ := req.SigningKey.ToCBOR()
-		ekC, _ := req.EncryptionKey.ToCBOR()
 		opID, err := cl.ComposeAndPersist(ldrclient.ComposeParams{
 			Action: action, Origin: ldrcore.OriginOperator, OpType: "credential_enroll",
-			Fields: ldrcrypto.Map{
-				{Key: "cred_id", Value: req.CredID[:]},
-				{Key: "encryption_key", Value: ekC},
-				{Key: "grant", Value: ldrcrypto.Map{
-					{Key: "actor_limit", Value: req.Grant.ActorLimit},
-					{Key: "namespace_id", Value: req.Grant.NamespaceID},
-					{Key: "reader", Value: req.Grant.Reader},
-				}},
-				{Key: "join_request_digest", Value: reqDig[:]},
-				{Key: "join_request_id", Value: req.RequestID},
-				{Key: "signing_key", Value: skC},
-			},
+			Fields: teamEnrollFields(req, reqDig),
 		})
 		if err != nil {
 			return err

@@ -20,6 +20,7 @@ import (
 	"github.com/apology-is-policy/yip/ldrcrypto"
 	"github.com/apology-is-policy/yip/ldrrelay"
 	"github.com/apology-is-policy/yip/ldrstore"
+	"github.com/apology-is-policy/yip/ldrvault"
 )
 
 var (
@@ -2146,6 +2147,20 @@ func (c *Client) ComposeAndPersist(p ComposeParams) (string, error) {
 // generates a fresh 32-byte K_epoch, wraps to every entitled reader, signs with
 // the attached operator key, and durably persists to outbox.cbor BEFORE sending.
 func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
+	return c.composeEpochActivate(action, nil)
+}
+
+// ComposeVaultEpochActivate generates and wraps an epoch inside an entitled
+// reader's vault. The client receives only the encrypted wraps.
+func (c *Client) ComposeVaultEpochActivate(action string, reader ldrvault.Credential) (string, error) {
+	if reader == nil {
+		return "", errors.New("ldrclient: an unlocked reader credential is required")
+	}
+	op, _, err := c.composeEpochActivate(action, reader)
+	return op, err
+}
+
+func (c *Client) composeEpochActivate(action string, reader ldrvault.Credential) (string, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -2179,10 +2194,20 @@ func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
 		return "", nil, errors.New("ldrclient: no entitled readers to activate epoch for")
 	}
 	// P9 enforcement: honest epoch key generation MUST run on an active entitled reader.
-	if c.credKeys == nil {
+	var id [32]byte
+	switch {
+	case reader != nil:
+		info := reader.Info()
+		if !bytes.Equal(c.cfg.LineID, info.Ref.Line) {
+			return "", nil, ErrEnrollmentCheck
+		}
+		id = info.Ref.CredID
+	case c.credKeys != nil:
+		id = c.credKeys.CredID
+	default:
 		return "", nil, errors.New("ldrclient: P9 requires epoch activation to run on an enrolled entitled reader credential")
 	}
-	myTok := ldrrelay.CredToken(c.credKeys.CredID)
+	myTok := ldrrelay.CredToken(id)
 	if !slices.Contains(entitled, myTok) {
 		return "", nil, errors.New("ldrclient: P9 requires epoch key generator to be an entitled reader")
 	}
@@ -2200,10 +2225,6 @@ func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
 		return "", nil, ErrSlotBusy
 	}
 
-	epochKey, err := ldrcrypto.GenerateEpochKey()
-	if err != nil {
-		return "", nil, err
-	}
 	curEpoch := uint64(c.state.Line.KeyEpoch)
 	newEpoch := curEpoch + 1
 	authEpoch := uint64(c.state.Line.AuthEpoch)
@@ -2234,6 +2255,7 @@ func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
 	opID := fmt.Sprintf("op-%d", nextOp)
 	manifest := make([]ldrcrypto.WrapManifestEntry, 0, len(credIDs))
 	wraps := make(map[[32]byte][]byte, len(credIDs))
+	contexts := make([]ldrcrypto.EpochWrapContext, 0, len(credIDs))
 	for _, cid := range credIDs {
 		wctx, err := BuildEpochWrapContext(
 			c.cfg.LineID, c.ckGen, c.profDigest,
@@ -2244,10 +2266,33 @@ func (c *Client) ComposeEpochActivate(action string) (string, []byte, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		wb, err := ldrcrypto.WrapEpochKey(epochKey, wctx)
+		contexts = append(contexts, wctx)
+	}
+	var epochKey []byte
+	var sealed [][]byte
+	if reader != nil {
+		sealed, err = reader.WrapFreshEpoch(contexts)
 		if err != nil {
 			return "", nil, err
 		}
+		if len(sealed) != len(contexts) {
+			return "", nil, errors.New("ldrclient: reader returned an incomplete epoch manifest")
+		}
+	} else {
+		epochKey, err = ldrcrypto.GenerateEpochKey()
+		if err != nil {
+			return "", nil, err
+		}
+		for _, context := range contexts {
+			wb, e := ldrcrypto.WrapEpochKey(epochKey, context)
+			if e != nil {
+				return "", nil, e
+			}
+			sealed = append(sealed, wb)
+		}
+	}
+	for i, cid := range credIDs {
+		wb := sealed[i]
 		wc, err := ldrcrypto.CommitWrap(wb)
 		if err != nil {
 			return "", nil, err

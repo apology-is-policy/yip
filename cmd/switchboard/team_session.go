@@ -15,8 +15,8 @@ import (
 )
 
 type nativeTeamPage struct {
-	Title, Detail, Error, Copy string
-	Fields                     []struct {
+	Title, Detail, Error, Copy, Poll string
+	Fields                           []struct {
 		Label, Value string
 		Secret       bool
 	}
@@ -36,6 +36,7 @@ type boardTeamSession struct {
 	dec        *json.Decoder
 	reply      chan nativeTeamResponse
 	lastInput  time.Time
+	nextPoll   time.Time
 	current    nativeTeamPage
 }
 
@@ -128,11 +129,16 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 				t.stop()
 				result.page = nativeTeamPage{Title: "Team administration", Error: "The private Team session closed. Reopen Team to unlock and resume."}
 			}
+			t.nextPoll = now.Add(5 * time.Second)
 			t.current = result.page
 			showTeamPage(t.current)
 		default:
 		}
 		return
+	}
+	auto := action == "" && t.current.Poll != "" && t.current.Error == "" && !now.Before(t.nextPoll)
+	if auto {
+		action = t.current.Poll
 	}
 	if action == "" {
 		return
@@ -161,8 +167,10 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 	if title == "" {
 		title = "Team administration"
 	}
-	showTeamPage(nativeTeamPage{Title: title, Unlocked: t.current.Unlocked})
-	C.board_team_sent(1)
+	if !auto {
+		showTeamPage(nativeTeamPage{Title: title, Unlocked: t.current.Unlocked})
+		C.board_team_sent(1)
+	}
 	enc, dec := t.enc, t.dec
 	reply := make(chan nativeTeamResponse, 1)
 	t.reply = reply
