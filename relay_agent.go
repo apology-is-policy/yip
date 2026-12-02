@@ -1252,7 +1252,7 @@ func relayCLIAgent(args []string, out io.Writer) error {
 		return errors.New("use: yip relay agent --owner yip-admin:<key> --address <host:port> [--workspace <folder>] [--listen <addr>] [--maintenance]")
 	}
 	o.Times = riaDefaultTimes()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	return riaRun(ctx, o, out)
 }
