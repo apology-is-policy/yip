@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -280,6 +281,10 @@ func (b *teamBoard) step(ctx context.Context, r teamBoardRequest) teamBoardPage 
 	p := b.pageView()
 	if err != nil {
 		p.Error = err.Error()
+		var network *net.OpError
+		if errors.As(err, &network) && network.Op == "dial" && strings.HasPrefix(network.Net, "tcp") {
+			p.Error = "The host could not be reached. Check the address and port, confirm the relay or host agent is running, then retry."
+		}
 		for i := range p.Fields {
 			if i < len(old.Fields) && i < len(r.Values) && !p.Fields[i].Secret && old.Fields[i].Label == p.Fields[i].Label {
 				p.Fields[i].Value = r.Values[i]

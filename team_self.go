@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -40,6 +41,10 @@ func (b *teamBoard) selfDeskPage(p *teamBoardPage) {
 	p.button("add-self", "Add this desk")
 }
 
+func onlyTeamMembership(line string) error {
+	return fmt.Errorf("this workstation already belongs to %s. This version supports one team Line per workstation. Open Workstation and cards to use it", line)
+}
+
 func (b *teamBoard) addThisDesk(ctx context.Context, l teamBoardLine, values []string) error {
 	name, actor := strings.TrimSpace(values[0]), strings.TrimSpace(values[1])
 	if !bayName(name) || !bayName(actor) {
@@ -53,6 +58,13 @@ func (b *teamBoard) addThisDesk(ctx context.Context, l teamBoardLine, values []s
 		if err := b.openDeskVault(action, values[2:]); err != nil {
 			return err
 		}
+	}
+	if b.join.Status == "Active" {
+		if !bytes.Equal(b.join.Invitation.Descriptor, l.Descriptor) {
+			b.page = "desk-cards"
+			return onlyTeamMembership(b.join.Invitation.LineName)
+		}
+		return b.connectDesk(ctx, b.join)
 	}
 	if b.join.Status != "" {
 		if !b.join.Local || !bytes.Equal(b.join.Invitation.Descriptor, l.Descriptor) || b.join.Invitation.Namespace != name || b.join.Actor != actor {

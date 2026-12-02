@@ -815,6 +815,18 @@ func (c *Client) Checkpoint() (uint64, uint64, [32]byte) {
 	return c.ckGen, c.ckSeq, c.ckHead
 }
 
+// HasVerifiedCheckpoint reports whether the locally verified log includes
+// this checkpoint from another replica of the same Line.
+func (c *Client) HasVerifiedCheckpoint(gen, seq uint64, head [32]byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if seq == 0 || seq > uint64(len(c.entries)) {
+		return false
+	}
+	frame := c.entries[seq-1].frame
+	return frame.Gen == gen && frame.Head == head
+}
+
 // CredID returns this client's credential ID if present.
 func (c *Client) CredID() ([32]byte, bool) {
 	c.mu.Lock()
@@ -2686,6 +2698,16 @@ func (c *Client) ResolveAll(ctx context.Context, sess *ldrrelay.SessionClient, s
 				continue
 			}
 			c.applySettlementToCandidateLocked(&cand, candSlots, idx, rep)
+		case candEntry.Status == ldrcore.OutReconcile && rep.Class == ldrcore.ClassUnknown &&
+			candEntry.LastClass == ldrcore.ClassAdmission && candEntry.LastCode == "no_line" &&
+			candEntry.Principal.Kind == ldrcrypto.PrincipalRoot && candEntry.SignerToken == sessTok &&
+			candEntry.OpType == "line_init" && candEntry.Gen == 1 && candEntry.SeenSeq == 0 && c.ckSeq == 0:
+			// Earlier clients could query genesis with the other root, receive
+			// no_line, and strand the original intent. The original signer has
+			// now queried those exact bytes. Keep its slot and retry unchanged.
+			candEntry.Status = ldrcore.OutPending
+			candEntry.LastClass, candEntry.LastCode = rep.Class, rep.Code
+			candEntry.NeedsResolve = false
 		case candEntry.Status == ldrcore.OutReconcile && rep.Class == ldrcore.ClassUnknown:
 			// Relay has no outcome for an OutReconcile intent: preserve its
 			// stored reason while marking this entry answered for this pass.

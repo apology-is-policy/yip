@@ -40,29 +40,30 @@ type pbxHealth struct {
 	Capabilities []string `json:"capabilities"`
 }
 type pbxReply struct {
-	WorkstationMember string `json:"workstation_member,omitempty"`
-	WorkstationLine   string `json:"workstation_line,omitempty"`
-	WorkstationActor  string `json:"workstation_actor,omitempty"`
-	Modem             bool   `json:"modem,omitempty"`
-	CallTools         bool   `json:"call_tools,omitempty"`
-	Waiting           bool   `json:"waiting,omitempty"`
-	Bays              bool   `json:"bays,omitempty"`
-	BayQueued         bool   `json:"bay_queued,omitempty"`
-	BayTicket         string `json:"bay_ticket,omitempty"`
-	bayChanged        bool
-	Collaboration     bool                 `json:"collaboration,omitempty"`
-	Trunk             bool                 `json:"trunk,omitempty"`
-	Message           string               `json:"message,omitempty"`
-	Error             string               `json:"error,omitempty"`
-	Health            *pbxHealth           `json:"health,omitempty"`
-	LineID            string               `json:"line_id,omitempty"`
-	Revision          uint64               `json:"revision,omitempty"`
-	Board             *switchboardSnapshot `json:"board,omitempty"`
-	Tag               string               `json:"tag,omitempty"`
-	Provider          string               `json:"provider,omitempty"`
-	Workspace         string               `json:"workspace,omitempty"`
-	SessionFile       string               `json:"session_file,omitempty"`
-	Notices           []pbxNotice          `json:"notices,omitempty"`
+	WorkstationMember           string `json:"workstation_member,omitempty"`
+	WorkstationLine             string `json:"workstation_line,omitempty"`
+	WorkstationDescriptorSHA256 string `json:"workstation_descriptor_sha256,omitempty"`
+	WorkstationActor            string `json:"workstation_actor,omitempty"`
+	Modem                       bool   `json:"modem,omitempty"`
+	CallTools                   bool   `json:"call_tools,omitempty"`
+	Waiting                     bool   `json:"waiting,omitempty"`
+	Bays                        bool   `json:"bays,omitempty"`
+	BayQueued                   bool   `json:"bay_queued,omitempty"`
+	BayTicket                   string `json:"bay_ticket,omitempty"`
+	bayChanged                  bool
+	Collaboration               bool                 `json:"collaboration,omitempty"`
+	Trunk                       bool                 `json:"trunk,omitempty"`
+	Message                     string               `json:"message,omitempty"`
+	Error                       string               `json:"error,omitempty"`
+	Health                      *pbxHealth           `json:"health,omitempty"`
+	LineID                      string               `json:"line_id,omitempty"`
+	Revision                    uint64               `json:"revision,omitempty"`
+	Board                       *switchboardSnapshot `json:"board,omitempty"`
+	Tag                         string               `json:"tag,omitempty"`
+	Provider                    string               `json:"provider,omitempty"`
+	Workspace                   string               `json:"workspace,omitempty"`
+	SessionFile                 string               `json:"session_file,omitempty"`
+	Notices                     []pbxNotice          `json:"notices,omitempty"`
 }
 type pbxService struct {
 	workstation pbxWorkstation
