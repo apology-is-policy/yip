@@ -493,6 +493,30 @@ func TestRIAMaintenanceBringsTheRelayBack(t *testing.T) {
 		riaNewRelay(t, "after abort", ws, host, pid, lines...)
 	})
 
+	// The start fails after the pause, at the first thing the agent writes.
+	t.Run("a listen address that cannot be written down", func(t *testing.T) {
+		ws := riaShortDir(t)
+		host, lines, addr, pid := riaRunningRelay(t, ws, b, 1)
+		before := riaRelaysStarted()
+		save := riaSave
+		riaSave = func(path string, raw []byte) error {
+			if path == riaListenPath(ws) {
+				return errors.New("no space left")
+			}
+			return save(path, raw)
+		}
+		defer func() { riaSave = save }()
+		r, err := tryStartRIA(t, ws, b.owner, riaMaintenance(&riaConsole{answer: true}, func(o *riaOpts) { o.Listen, o.RelayListen = addr, addr }))
+		if err == nil || !strings.Contains(err.Error(), "where the relay listens could not be written down: no space left") {
+			t.Fatalf("an agent that cannot write down where the relay listens: %v", err)
+		}
+		riaSays(t, "the agent", r.out.String(), "The relay has stopped.", again(host, 1))
+		riaNewRelay(t, "after a failed start", ws, host, pid, lines...)
+		if riaExists(riaListenPath(ws)) || riaRelaysStarted() != before+1 {
+			t.Fatalf("listen address on record %v, %d relay(s) started", riaExists(riaListenPath(ws)), riaRelaysStarted()-before)
+		}
+	})
+
 	t.Run("a port that is taken", func(t *testing.T) {
 		ws := riaShortDir(t)
 		host, lines, _, pid := riaRunningRelay(t, ws, b, 1)
@@ -1008,8 +1032,20 @@ func TestRIAReplaceOwner(t *testing.T) {
 	// While an agent runs in the folder nothing else writes there.
 	yes := &riaConsole{answer: true}
 	var out bytes.Buffer
-	if err := riaReplaceOwner(ws, b.owner, yes.confirm, &out); err == nil || !strings.Contains(err.Error(), "another yip program is working in this folder") {
-		t.Fatalf("replacing the owner beside a running agent: %v", err)
+	// Under a bound: a command that waited for the folder instead of refusing
+	// would otherwise hang the test.
+	beside := make(chan error, 1)
+	go func() {
+		var out bytes.Buffer
+		beside <- riaReplaceOwner(ws, b.owner, yes.confirm, &out)
+	}()
+	select {
+	case err := <-beside:
+		if err == nil || !strings.Contains(err.Error(), "another yip program is working in this folder") {
+			t.Fatalf("replacing the owner beside a running agent: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("replacing the owner beside a running agent was not refused: it is still waiting")
 	}
 	r.stop()
 	before, _ := os.ReadFile(idPath)
