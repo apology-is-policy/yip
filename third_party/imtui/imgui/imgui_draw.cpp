@@ -3431,6 +3431,11 @@ void ImFont::RenderText(ImDrawList* draw_list, float size, ImVec2 pos, ImU32 col
                 break;
         }
 
+        // ImTUI draws full_char directly. Honor the password font before
+        // handing any code point to the terminal renderer.
+        if (GImGui && this == &GImGui->InputTextPasswordFont)
+            c = '*';
+
         if (c < 32)
         {
             if (c == '\n')

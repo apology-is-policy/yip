@@ -98,6 +98,8 @@ func frame(screen tcell.Screen, in input, elapsed time.Duration) bool {
 func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	team := boardTeamSession{ctx: ctx, bin: yip, dir: dir}
+	defer team.stop()
 	var selected atomic.Value
 	selected.Store("")
 	var updates <-chan boardSnapshot
@@ -155,6 +157,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		if frame(screen, in, max(time.Millisecond, now.Sub(last))) {
 			return
 		}
+		team.frame(screen, now)
 		if C.board_take_cancel() != 0 && cancelAction != nil {
 			cancelAction()
 		}
@@ -338,6 +341,11 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			}
 			switch e := e.(type) {
 			case *tcell.EventKey:
+				team.touch(time.Now())
+				if e.Key() == tcell.KeyF2 && yip != "" {
+					C.board_team_open()
+					continue
+				}
 				if e.Key() == tcell.KeyF8 && yip != "" {
 					C.board_toggle_view(6) // Add Extension
 					continue
@@ -380,6 +388,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					in.toggleCalls, in.toggleChat = e.Rune() == '1', e.Rune() == '2'
 				}
 			case *tcell.EventMouse:
+				if e.Buttons() != tcell.ButtonNone {
+					team.touch(time.Now())
+				}
 				in.x, in.y = e.Position()
 				buttons := e.Buttons()
 				in.down = buttons&tcell.Button1 != 0

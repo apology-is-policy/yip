@@ -6,6 +6,14 @@
 extern "C" {
 #endif
 
+void board_team_open(void);
+int board_team_visible(void);
+const char *board_team_command(void);
+const char *board_team_value(int index);
+void board_team_sent(int waiting);
+void board_team_reset(const char *title,const char *detail,const char *error,const char *copy,int unlocked);
+void board_team_field(const char *label,const char *value,int secret);
+void board_team_button(const char *id,const char *label);
 void board_init(const char *unicode_sample, uint32_t foreground[256]);
 void board_close(void);
 void board_action(const char *group, const char *label);

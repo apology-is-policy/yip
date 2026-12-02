@@ -1,6 +1,6 @@
 # Building, installing and qualifying a release
 
-The Yip core uses Go's standard library. The Switchboard companion uses tcell and the vendored Korre ImTUI and Dear ImGui sources. Their notices ship with each archive. The module path is
+The Yip core uses Go’s standard library and golang.org/x/crypto. The Switchboard companion uses tcell and the vendored Korre ImTUI and Dear ImGui sources. Their notices ship with each archive. The module path is
 `github.com/apology-is-policy/yip`. Source builds need Go 1.27.4 or newer, Git and a Unix
 host; an older Go, from 1.21 on, downloads that toolchain by itself unless `GOTOOLCHAIN=local` is set. Building the Switchboard also requires native C and C++ compilers. A prebuilt binary needs no Go. On macOS, binaries need macOS 13 or later. The installed Switchboard requires a terminal. macOS provides its C++ runtime. Python 3.11+ is used
 by packaging/integration tests, not by the installed Yip binary.
