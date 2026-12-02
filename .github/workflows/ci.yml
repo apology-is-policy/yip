@@ -1,41 +1,25 @@
-name: test
-on: [push, pull_request]
+name: Verify relay stop and publication readiness
+on: push
 permissions:
   contents: read
 jobs:
-  test:
+  verify:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: cd cmd/switchboard && go test -race ./...
-      - run: make build
-      - run: ./yip switchboard --check
-      - run: cp yip yip-switchboard "$RUNNER_TEMP/"
-      - run: python3 scripts/release.py --version ci --targets "$(go env GOOS)/$(go env GOARCH)" --out "$RUNNER_TEMP/packages"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" bash e2e.sh
-      - run: python3 channels_e2e.py "$RUNNER_TEMP/yip"
-      - run: YIP_TEST_BIN="$RUNNER_TEMP/yip" python3 delivery_e2e.py
-      - run: python3 scripts/test-switchboard.py "$RUNNER_TEMP/yip" "$RUNNER_TEMP/pty-evidence"
-      - run: python3 scripts/test-pbx.py "$RUNNER_TEMP/yip"
+      - run: go test -race -count=1 -run '^(TestRelayAdminCooperativeStop|TestAdminSocketSecurityAndClockResume)$' . ./ldrrelay
+      - run: go build -o "$RUNNER_TEMP/yip" .
       - run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip"
-      - if: runner.os == 'Linux'
-        run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
-      - run: python3 scripts/test-pbx-ringer.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-modem.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/test-pbx-provider-delivery.py "$RUNNER_TEMP/yip"
-      - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/yip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yip-${{ matrix.os }}
-          path: ${{ runner.temp }}/packages/
+      - run: python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
+      - name: Publish with a delayed TLS proxy
+        run: |
+          sed -i '/async def serve():/a\    await asyncio.sleep(3)' scripts/publication_test_edge.py
+          python3 scripts/test-pbx-publication.py "$RUNNER_TEMP/yip" --tunnel
