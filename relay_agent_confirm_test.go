@@ -504,7 +504,8 @@ func TestRIARecordingTheRunFails(t *testing.T) {
 	for what, m := range map[string]int32{"an unreadable record": 3, "a record for another relay identity": 4} {
 		ws = riaShortDir(t)
 		r, c, host = riaAgentWithIdentity(t, ws, b, nil)
-		lines, _ = riaStage(t, c, host, 1)
+		var raws [][]byte
+		lines, raws = riaStage(t, c, host, 1)
 		mode.Store(m)
 		for attempt := 1; attempt <= 2; attempt++ {
 			_, err = c.Finish(ctx, host, lines)
@@ -519,6 +520,10 @@ func TestRIARecordingTheRunFails(t *testing.T) {
 			t.Fatalf("the second finish with %s: %v", what, err)
 		}
 		riaRefused(t, "abort with "+what, c.Abort(ctx), http.StatusConflict, "stage")
+		// Nor is a line taken again: which lines the run holds is not known.
+		if _, _, err := c.Line(ctx, raws[0]); !errors.Is(err, errRIAIncomplete) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "cannot be read") {
+			t.Fatalf("a line sent again with %s: %v", what, err)
+		}
 		r.stop()
 		if riaExists(filepath.Join(riaRelayDir(ws), "lines")) || len(riaNames(t, riaStagedDir(ws))) != 1 {
 			t.Fatalf("a run with %s installed or removed something", what)
@@ -672,7 +677,7 @@ func riaFakeRelay(t *testing.T, ws string) (set func(...ldrrelay.LineStatus)) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		_ = json.NewEncoder(w).Encode(ldrrelay.RelayAdminStatus{Lines: lines})
+		_ = json.NewEncoder(w).Encode(ldrrelay.RelayAdminStatus{PID: os.Getpid(), Launch: "detached", Instance: strings.Repeat("0", 32), Lines: lines})
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
@@ -886,4 +891,201 @@ func TestRIAEveryRefusalOfTheAgentIsKnownToTheBoard(t *testing.T) {
 	if !sent["internal"] || !sent[riaCodeIncomplete] {
 		t.Error("the agent sends no internal or incomplete answer, so this test read the wrong thing")
 	}
+}
+
+// Codex's answer in turn 39 of the review: a confirmed line whose staged
+// descriptor is lost or damaged before it is installed is sent again by the
+// board. The agent takes it only if it is that line's confirmed descriptor,
+// the set of confirmed lines stays as it is, sending it twice changes nothing,
+// and the run then completes without anyone writing in the host's folder.
+func TestRIAConfirmedLineIsSentAgain(t *testing.T) {
+	healed := riaFailLine(t, riaLine2)
+	started := riaNoRelay(t)
+	b := newRIABoard(t)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, host wizardHost, staged2 string, raws [][]byte)
+	}{
+		{"is gone", func(t *testing.T, _ wizardHost, staged2 string, _ [][]byte) {
+			if err := os.Remove(staged2); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"is another descriptor for the same line", func(t *testing.T, host wizardHost, staged2 string, _ [][]byte) {
+			other, _ := riaTestLine(t, host, 2)
+			if err := os.WriteFile(staged2, other, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"is the descriptor of another line", func(t *testing.T, _ wizardHost, staged2 string, raws [][]byte) {
+			if err := os.WriteFile(staged2, raws[0], 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"is not a descriptor", func(t *testing.T, _ wizardHost, staged2 string, _ [][]byte) {
+			if err := os.WriteFile(staged2, []byte("not a descriptor"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"is over the bound of a line", func(t *testing.T, _ wizardHost, staged2 string, _ [][]byte) {
+			if err := os.WriteFile(staged2, make([]byte, riaMaxLineBody+1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run("the staged file "+tc.name, func(t *testing.T) {
+			// Two lines are confirmed, the first is installed, the agent stops,
+			// and something happens to the second line's staged file.
+			healed.Store(false)
+			ws := riaShortDir(t)
+			r, c, host := riaAgentWithIdentity(t, ws, b, nil)
+			lines, raws := riaStage(t, c, host, 1, 2)
+			if h, err := c.Finish(ctx, host, lines); err != nil || h.Done || len(h.Failed) != 1 {
+				t.Fatalf("finish: %+v, %v", h, err)
+			}
+			r.stop()
+			healed.Store(true)
+			staged2 := filepath.Join(riaStagedDir(ws), lines[1].LineID+".cbor")
+			tc.change(t, host, staged2, raws)
+			record, err := os.ReadFile(riaMarkerPath(ws))
+			if err != nil {
+				t.Fatal(err)
+			}
+			damaged, _ := os.ReadFile(staged2)
+			before := started.Load()
+
+			r = startRIA(t, ws, b.owner, nil)
+			c = r.dial(b)
+			if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Confirmed, lines...) || !riaSameLines(st.Installed, lines[0]) || !riaSameLines(st.Staged, lines[0]) {
+				t.Fatalf("the next agent's state: %+v", st)
+			}
+			unchanged := func(what string) {
+				t.Helper()
+				now, _ := os.ReadFile(staged2)
+				if !bytes.Equal(now, damaged) {
+					t.Fatalf("%s changed the second line's staged file", what)
+				}
+				if again, err := os.ReadFile(riaMarkerPath(ws)); err != nil || !bytes.Equal(again, record) {
+					t.Fatalf("%s changed the record of the run: %v", what, err)
+				}
+				if names := riaNames(t, riaStagedDir(ws)); len(names) > 2 {
+					t.Fatalf("%s left %v staged", what, names)
+				}
+				if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Confirmed, lines...) || !riaSameLines(st.Staged, lines[0]) {
+					t.Fatalf("the state after %s: %+v", what, st)
+				}
+			}
+
+			// Only the run's own lines are taken, each with its own descriptor.
+			raw3, _ := riaTestLine(t, host, 3)
+			_, _, err = c.Line(ctx, raw3)
+			riaRefused(t, "a line the run did not confirm", err, http.StatusConflict, "other-lines")
+			unchanged("a line the run did not confirm")
+			other2, _ := riaTestLine(t, host, 2)
+			_, _, err = c.Line(ctx, other2)
+			riaRefused(t, "another descriptor for a confirmed line", err, http.StatusConflict, "other-lines")
+			unchanged("another descriptor for a confirmed line")
+			elsewhere := host
+			elsewhere.Pin = strings.Repeat("cd", 32)
+			foreign, _ := riaTestLine(t, elsewhere, 2)
+			_, _, err = c.Line(ctx, foreign)
+			riaRefused(t, "a line for another relay", err, http.StatusConflict, "other-relay")
+			unchanged("a line for another relay")
+
+			// The confirmed descriptor is taken, and the file is those bytes.
+			for attempt := 1; attempt <= 2; attempt++ {
+				id, digest, err := c.Line(ctx, raws[1])
+				if err != nil || riaLineOf(id, digest) != lines[1] {
+					t.Fatalf("the confirmed descriptor sent again, attempt %d: %v", attempt, err)
+				}
+				now, err := os.ReadFile(staged2)
+				if err != nil || !bytes.Equal(now, raws[1]) {
+					t.Fatalf("the staged file after attempt %d is not the confirmed descriptor (%v)", attempt, err)
+				}
+				if fi, err := os.Stat(staged2); err != nil || fi.Mode().Perm() != 0o600 {
+					t.Fatalf("the staged file's mode after attempt %d: %v, %v", attempt, fi.Mode(), err)
+				}
+				if again, err := os.ReadFile(riaMarkerPath(ws)); err != nil || !bytes.Equal(again, record) {
+					t.Fatalf("sending a confirmed line again changed the record of the run: %v", err)
+				}
+				if names := riaNames(t, riaStagedDir(ws)); len(names) != 2 {
+					t.Fatalf("staged after attempt %d: %v", attempt, names)
+				}
+				if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Confirmed, lines...) || !riaSameLines(st.Staged, lines...) || !riaSameLines(st.Installed, lines[0]) {
+					t.Fatalf("the state after attempt %d: %+v", attempt, st)
+				}
+			}
+			// So is the descriptor of a confirmed line that is installed already.
+			if id, digest, err := c.Line(ctx, raws[0]); err != nil || riaLineOf(id, digest) != lines[0] {
+				t.Fatalf("the descriptor of an installed, confirmed line sent again: %v", err)
+			}
+			if started.Load() != before || riaExists(riaResultPath(ws)) {
+				t.Fatal("sending a line again started a relay or recorded a hand-over")
+			}
+
+			// The same run completes.
+			h, err := c.Finish(ctx, host, lines)
+			if err != nil || !h.Done || !riaSameLines(h.Lines, lines...) || !riaSameLines(h.Confirmed, lines...) {
+				t.Fatalf("finish after the line was sent again: %+v, %v", h, err)
+			}
+			if err := r.wait(30 * time.Second); err == nil || !strings.Contains(err.Error(), "the test starts no relay") {
+				t.Fatalf("the agent after the hand-over: %v", err)
+			}
+			if started.Load() != before+1 {
+				t.Fatalf("the relay command ran %d time(s) for the complete run", started.Load()-before)
+			}
+		})
+	}
+
+	// The write fails. That is not a refusal, the run is where it was with the
+	// second line's file missing, and sending the line once more repairs it.
+	t.Run("the descriptor cannot be written", func(t *testing.T) {
+		healed.Store(false)
+		ws := riaShortDir(t)
+		r, c, host := riaAgentWithIdentity(t, ws, b, nil)
+		lines, raws := riaStage(t, c, host, 1, 2)
+		if h, err := c.Finish(ctx, host, lines); err != nil || h.Done || len(h.Failed) != 1 {
+			t.Fatalf("finish: %+v, %v", h, err)
+		}
+		r.stop()
+		healed.Store(true)
+		staged2 := filepath.Join(riaStagedDir(ws), lines[1].LineID+".cbor")
+		other, _ := riaTestLine(t, host, 2)
+		if err := os.WriteFile(staged2, other, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		save := riaSave
+		var failed atomic.Int32
+		riaSave = func(path string, raw []byte) error {
+			if path == staged2 && failed.Add(1) == 1 {
+				return errors.New("the disk is full")
+			}
+			return save(path, raw)
+		}
+		r = startRIA(t, ws, b.owner, nil)
+		t.Cleanup(func() {
+			r.stop()
+			riaSave = save
+		})
+		c = r.dial(b)
+		var refusal *riaError
+		if _, _, err := c.Line(ctx, raws[1]); !errors.Is(err, errRIAOutcomeUnknown) || errors.As(err, &refusal) || !strings.Contains(err.Error(), "internal") {
+			t.Fatalf("the confirmed descriptor sent again while the write fails: %v", err)
+		}
+		if st := riaMustState(t, c); st.Stage != riaStageCommitting || !riaSameLines(st.Confirmed, lines...) || !riaSameLines(st.Staged, lines[0]) || riaExists(staged2) {
+			t.Fatalf("the state after the failed write: %+v, second line's file there: %v", st, riaExists(staged2))
+		}
+		if id, digest, err := c.Line(ctx, raws[1]); err != nil || riaLineOf(id, digest) != lines[1] {
+			t.Fatalf("the confirmed descriptor sent once more: %v", err)
+		}
+		if now, err := os.ReadFile(staged2); err != nil || !bytes.Equal(now, raws[1]) || failed.Load() != 2 {
+			t.Fatalf("the staged file after the second attempt (%v), written %d time(s)", err, failed.Load())
+		}
+		if h, err := c.Finish(ctx, host, lines); err != nil || !h.Done || !riaSameLines(h.Lines, lines...) {
+			t.Fatalf("finish after the line was sent again: %+v, %v", h, err)
+		}
+		_ = r.wait(30 * time.Second)
+	})
 }
