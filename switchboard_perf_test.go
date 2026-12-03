@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 )
@@ -90,13 +91,10 @@ func TestFastPathsMatchTheirOracle(t *testing.T) {
 }
 
 func TestPaintingNeverTouchesTheDisk(t *testing.T) {
-	t.Setenv("YIP_ROOT", t.TempDir())
-	if err := EnsureRoot(); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("YIP_HOME", t.TempDir())
+	seedBroadcastMembers(t)
 	c, _ := NewCall("a", "b", "question")
 	AppendTurn(c, "a", "first", false)
-	seedBroadcastMembers(t)
 	b, err := CreateBroadcast("op", "briefing", "Report in", []string{"a"})
 	if err != nil {
 		t.Fatal(err)
@@ -118,18 +116,21 @@ func TestPaintingNeverTouchesTheDisk(t *testing.T) {
 		}
 		return out
 	}
-	before := frames()
-	root := os.Getenv("YIP_ROOT")
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatal(err)
-	}
-	after := frames()
-	if strings.Join(before, "\n") != strings.Join(after, "\n") {
-		t.Fatal("a frame changed when the state directory went away: painting read the disk")
-	}
-	if !strings.Contains(strings.Join(before, "\n"), "reported") {
-		t.Fatal("the control: the broadcast's reply should be on screen")
-	}
+	// Keep elapsed-time labels fixed while the fixture disappears.
+	synctest.Test(t, func(t *testing.T) {
+		before := frames()
+		root := os.Getenv("YIP_ROOT")
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatal(err)
+		}
+		after := frames()
+		if strings.Join(before, "\n") != strings.Join(after, "\n") {
+			t.Fatal("a frame changed when the state directory went away: painting read the disk")
+		}
+		if !strings.Contains(strings.Join(before, "\n"), "reported") {
+			t.Fatal("the control: the broadcast's reply should be on screen")
+		}
+	})
 }
 
 // The cache may only ever save reading: after every kind of write it must agree with a fresh read.

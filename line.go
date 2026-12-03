@@ -174,6 +174,8 @@ func (m Members) Names() []string {
 const hookMarker = "# yip-line-hook"
 
 type installResult struct {
+	Plan      string
+	PlanID    string
 	Line      string
 	Agent     string
 	LineDir   string
@@ -186,13 +188,20 @@ type installResult struct {
 	Notes     []string // anything the operator should know about the result
 }
 
-// InstallOptions select a seat instead of path membership (codex only).
+// InstallOptions configures membership, delivery and optional review before installation.
 type InstallOptions struct {
-	Seat    bool   // share this checkout without becoming its path member
-	Profile string // write a Codex profile layer instead of this checkout's .codex/
+	settingsOnly bool   // update project files without running a provider installer
+	Instructions string // local, team or copy. Empty preserves legacy installer behavior.
+	ExcludeLocal bool
+	Preview      bool   // inspect registration and configuration without creating files or locks
+	ExpectedPlan string // require the reviewed installation plan before applying
+	Seat         bool   // share this checkout without becoming its path member
+	Profile      string // write a Codex profile layer instead of this checkout's .codex/
 	// WakeWindow (claude-rewake): how long after starting or ending a turn an
 	// idle session stays wakeable. It becomes the hook's timeout. 0 = default.
 	WakeWindow time.Duration
+	LDRDir     string // optional LDR client directory to validate before install side effects and attach atomically
+	LDRActor   string // optional LDR actor mapping for the installed seat
 }
 
 func Install(cwd, lineOverride, asOverride string, local bool) (*installResult, error) {
@@ -213,6 +222,17 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	if runtime != "claude" && runtime != "claude-channels" && runtime != "claude-rewake" && runtime != "codex" && runtime != "agy" {
 		return nil, fmt.Errorf("runtime must be claude, claude-channels, claude-rewake, codex or agy")
 	}
+	switch opts.Instructions {
+	case "", "local", "team", "copy":
+	default:
+		return nil, fmt.Errorf("choose local, team or copy instructions")
+	}
+	if opts.ExcludeLocal && opts.Instructions == "" {
+		opts.Instructions = "copy"
+	}
+	if opts.Profile != "" && (opts.ExcludeLocal || opts.Instructions != "" && opts.Instructions != "copy") {
+		return nil, fmt.Errorf("a global profile has no project instruction or Git exclude file")
+	}
 	if opts.WakeWindow == 0 {
 		opts.WakeWindow = defaultWakeWindow
 	}
@@ -231,6 +251,9 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	if opts.Profile != "" && asOverride == "" {
 		return nil, fmt.Errorf("--profile needs an explicit --as NAME: a profile seat has no checkout to name it after")
 	}
+	if strings.TrimSpace(opts.LDRActor) != "" && strings.TrimSpace(opts.LDRDir) == "" {
+		return nil, fmt.Errorf("--ldr-actor requires --ldr-dir <client-dir>")
+	}
 	root := checkoutRoot(cwd)
 
 	if lineOverride != "" {
@@ -242,15 +265,30 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 		}
 		activeLine = id
 	}
-	if err := EnsureRoot(); err != nil {
-		return nil, err
+	// Different lines have different membership guards but can target the same
+	// provider configuration. Serialize reviewed installs across those lines.
+	if opts.ExpectedPlan != "" {
+		target := root
+		if opts.Profile != "" {
+			target = codexProfilePath(opts.Profile)
+		}
+		lockName := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+		unlock, err := fileGuard(filepath.Join(yipHome(), "install-locks", lockName))
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-
-	unlock, err := fileGuard(membersPath())
-	if err != nil {
-		return nil, err
+	if !opts.Preview {
+		if err := EnsureRoot(); err != nil {
+			return nil, err
+		}
+		unlock, err := fileGuard(membersPath())
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-	defer unlock()
 	agent := asOverride
 	m := Members{Line: activeLine, Members: map[string]string{}}
 	if err := readState(membersPath(), &m); err != nil {
@@ -266,6 +304,12 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	root = recordedRoot(root, m, seats)
 	owner := m.AgentAt(root)
 	seatMode := opts.Seat || opts.Profile != ""
+	if (opts.Preview || opts.ExpectedPlan != "") && !seatMode {
+		previous, exists := seats.Seats[agent]
+		if exists && previous.Profile == "" && previous.Runtime == runtime && sameDir(previous.Workdir, root) {
+			seatMode = true
+		}
+	}
 	if agent == "" {
 		switch {
 		case owner != "" && !seatMode:
@@ -350,7 +394,75 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	if bound {
 		res.Notes = append(res.Notes, fmt.Sprintf("%s is bound by a live Claude session (pid %d): a session started here is refused that name until the binding ends.", agent, bd.Session.PID))
 	}
+	var workspace workspaceStore
+	var changes workspaceChange
+	manageWorkspace := opts.Instructions != "" && opts.Profile == ""
+	if opts.Preview || opts.ExpectedPlan != "" || manageWorkspace {
+		if opts.LDRDir != "" {
+			return nil, fmt.Errorf("review local installation first, then attach the relay from Connect to a Relay")
+		}
+		if err := describeInstall(res, opts, root, runtime, owner, local, seatMode, movedOwner); err != nil {
+			return nil, err
+		}
+		if manageWorkspace {
+			workspace, err = workspaceLocation(root)
+			if err != nil {
+				return nil, err
+			}
+			if !opts.Preview {
+				unlock, err := fileGuard(workspace.path)
+				if err != nil {
+					return nil, err
+				}
+				defer unlock()
+			}
+			if err = workspace.load(); err != nil {
+				return nil, err
+			}
+			if runtime == "agy" {
+				if err = workspace.verifyPluginFiles(agent); err != nil {
+					return nil, err
+				}
+			}
+			if opts.Preview || opts.ExpectedPlan != "" {
+				if err = workspace.prepareReview(); err != nil {
+					return nil, err
+				}
+			}
+			changes, err = workspace.plan(agent, runtime, opts, local, false)
+			if err != nil {
+				return nil, err
+			}
+			if err = workspace.review(changes, res); err != nil {
+				return nil, err
+			}
+		}
+		if opts.Preview {
+			return res, nil
+		}
+		if opts.ExpectedPlan != "" && opts.ExpectedPlan != res.PlanID {
+			return nil, fmt.Errorf("the installation plan changed; review the current settings before applying")
+		}
+	}
+	var pendingLDR *preparedLDRAttach
+	if strings.TrimSpace(opts.LDRDir) != "" {
+		var err error
+		pendingLDR, err = preflightLDRAttachLocked(opts.LDRDir, agent, opts.LDRActor)
+		if err != nil {
+			return nil, err
+		}
+	}
 
+	if manageWorkspace {
+		if err = workspace.finish(); err != nil {
+			return nil, err
+		}
+		key := workspaceKey(root, Root(), agent)
+		workspace.state.Prepared[key] = changes.owners[key].Created
+		if err = writeState(workspace.path, workspace.state); err != nil {
+			return nil, err
+		}
+	}
 	if runtime == "agy" {
 		warning, err := ensureAgyEndpoint(agent)
 		if err != nil {
@@ -485,6 +597,25 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 	if err := SaveMembers(m); err != nil {
 		return nil, err
 	}
+	if manageWorkspace {
+		if runtime == "agy" {
+			if err := workspace.recordPluginFiles(changes, agent); err != nil {
+				return nil, err
+			}
+		}
+		if err := workspace.commit(changes, agent); err != nil {
+			return nil, fmt.Errorf("extension registered; repeat Review and Apply to finish workspace settings: %w", err)
+		}
+		res.Notes = append(res.Notes, "Workspace instructions: "+opts.Instructions+".")
+		if opts.Instructions == "copy" || len(changes.owners[workspaceKey(root, Root(), agent)].Docs) == 0 {
+			res.Notes = append(res.Notes, workspaceInstructions)
+		}
+	}
+	if pendingLDR != nil {
+		if _, err := commitLDRAttachLocked(pendingLDR); err != nil {
+			return nil, err
+		}
+	}
 	for _, n := range LineNames() {
 		if n != agent {
 			res.Peers = append(res.Peers, n)
@@ -617,6 +748,7 @@ func UninstallFrom(cwd, agent, profile string) (string, error) {
 }
 
 func uninstallLocked(root, agent, profile string, m Members, seats Seats) error {
+	var removed []string
 	if profile != "" {
 		if err := codexProfileFiles(profile, "", "", agent, true); err != nil {
 			return err
@@ -624,14 +756,24 @@ func uninstallLocked(root, agent, profile string, m Members, seats Seats) error 
 		for name, s := range seats.Seats {
 			if s.Profile == profile && (agent == "" || agent == name) {
 				delete(seats.Seats, name)
+				removed = append(removed, name)
 			}
 		}
-		return saveSeats(seats)
+		if err := saveSeats(seats); err != nil {
+			return err
+		}
+		pruneLDRActors(removed...)
+		return nil
 	}
 	owner := m.AgentAt(root)
 	here := seats.At(root)
 	if agent != "" && agent != owner && !contains(here, agent) {
 		return fmt.Errorf("%q is not a member or seat of %s", agent, root)
+	}
+	// Finish the shared-file transaction while this registration can still be
+	// found by name. Uninstall can resume if provider cleanup fails afterwards.
+	if err := removeWorkspaceSettings(root, agent); err != nil {
+		return err
 	}
 	if agent == "" || agent == owner {
 		if err := stripMCP(root); err != nil {
@@ -663,15 +805,23 @@ func uninstallLocked(root, agent, profile string, m Members, seats Seats) error 
 	for _, name := range here {
 		if agent == "" || agent == name {
 			delete(seats.Seats, name)
+			removed = append(removed, name)
 		}
 	}
 	if err := saveSeats(seats); err != nil {
 		return err
 	}
 	if agent == "" || agent == owner {
+		if owner != "" {
+			removed = append(removed, owner)
+		}
 		delete(m.Members, root)
 	}
-	return SaveMembers(m)
+	if err := SaveMembers(m); err != nil {
+		return err
+	}
+	pruneLDRActors(removed...)
+	return nil
 }
 
 func contains(list []string, s string) bool {
@@ -961,13 +1111,8 @@ func stripHooks(root, file string) error {
 	if hooks == nil {
 		return nil
 	}
-	for _, ev := range []string{"PostToolUse", "Stop", "SessionStart"} {
-		rest := dropYipGroups(hooks[ev])
-		if len(rest) == 0 {
-			delete(hooks, ev)
-		} else {
-			hooks[ev] = rest
-		}
+	if !removeClaudeGroups(hooks) {
+		return nil
 	}
 	if len(hooks) == 0 {
 		delete(m, "hooks")
@@ -978,6 +1123,25 @@ func stripHooks(root, file string) error {
 		return os.Remove(path)
 	}
 	return writeJSON(path, m)
+}
+
+// removeClaudeGroups changes only events that contain a Yip registration.
+func removeClaudeGroups(hooks map[string]any) bool {
+	changed := false
+	for _, event := range []string{"PostToolUse", "Stop", "SessionStart"} {
+		groups, _ := hooks[event].([]any)
+		rest := dropYipGroups(groups)
+		if len(rest) == len(groups) {
+			continue
+		}
+		changed = true
+		if len(rest) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = rest
+		}
+	}
+	return changed
 }
 
 // hookInstalled reports whether a checkout's config actually names us --

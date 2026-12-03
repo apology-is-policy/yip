@@ -81,6 +81,13 @@ func deliveryID(agent, source string) string {
 // Source and outbox need no dual-write transaction: a crash before this write
 // leaves the source discoverable; a crash after it finds the same source ID.
 func deliverySnapshot(agent string) map[string]string {
+	if att, ok, err := loadLDRAttachment(); err != nil {
+		out := ldrHostLocalResourceSnapshot(agent)
+		out["ldr-config-error:"+err.Error()] = "LDR CONFIGURATION ERROR: " + err.Error()
+		return out
+	} else if ok {
+		return ldrDeliverySnapshot(att, agent)
+	}
 	out := map[string]string{}
 	for key, value := range watchSnapshot(agent) {
 		switch strings.SplitN(key, ":", 2)[0] {
@@ -108,10 +115,13 @@ func deliverySnapshot(agent string) map[string]string {
 	return out
 }
 func reconcileEndpoint(ep *Endpoint) {
+	addDeliverySnapshot(ep, deliverySnapshot(ep.Agent))
+}
+
+func addDeliverySnapshot(ep *Endpoint, snapshot map[string]string) {
 	if ep.Known == nil {
 		ep.Known = map[string]bool{}
 	}
-	snapshot := deliverySnapshot(ep.Agent)
 	keys := make([]string, 0, len(snapshot))
 	for k := range snapshot {
 		keys = append(keys, k)
@@ -122,7 +132,11 @@ func reconcileEndpoint(ep *Endpoint) {
 			continue
 		}
 		ep.Known[key] = true
-		ep.Events = append(ep.Events, Delivery{ID: deliveryID(ep.Agent, key), Source: key, Text: snapshot[key], Created: now(), Status: "pending"})
+		id := deliveryID(ep.Agent, key)
+		if strings.HasPrefix(key, "pbx:") {
+			id = key
+		}
+		ep.Events = append(ep.Events, Delivery{ID: id, Source: key, Text: snapshot[key], Created: now(), Status: "pending"})
 	}
 }
 func RegisterEndpoint(agent, thread string, replay bool) error {
@@ -190,6 +204,11 @@ func AckDelivery(agent, id string) error {
 				if ep.Runtime == "claude-channels" && (ep.Events[i].ID == ep.ChannelProbe || strings.HasPrefix(ep.Events[i].Source, probePrefix(ep.Thread))) {
 					return fmt.Errorf("use channel_ack through the receiving MCP session for the probe")
 				}
+				if strings.HasPrefix(ep.Events[i].Source, "ldr:") {
+					if err := ldrAckNotice(ep.Events[i].Source); err != nil {
+						return err
+					}
+				}
 				ep.Events[i].Status = "read"
 				return nil
 			}
@@ -231,6 +250,10 @@ func Dispatch(agent string, send deliverySender) (int, error) {
 	return dispatchEndpoint(agent, "codex", "", send)
 }
 func dispatchEndpoint(agent, runtime, session string, send deliverySender) (int, error) {
+	return dispatchWithPBX(agent, runtime, session, send, nil)
+}
+
+func dispatchWithPBX(agent, runtime, session string, send deliverySender, pbx *pbxSession) (int, error) {
 	if !validComponent(agent) {
 		return 0, fmt.Errorf("invalid agent")
 	}
@@ -250,7 +273,17 @@ func dispatchEndpoint(agent, runtime, session string, send deliverySender) (int,
 	if ep.Runtime != runtime || ((runtime == "claude-channels" || ((runtime == "codex" || runtime == "agy") && session != "")) && ep.Thread != session) {
 		return 0, errNotOwner
 	}
-	reconcileEndpoint(&ep)
+	var pending map[string]string
+	if pbx == nil {
+		reconcileEndpoint(&ep)
+	} else {
+		var err error
+		pending, err = pbx.pending()
+		if err != nil {
+			return 0, err
+		}
+		addDeliverySnapshot(&ep, pending)
+	}
 	// A previous sender died with the write-ahead attempt in place. Never resend
 	// it automatically, even if that sender might have failed before queueing.
 	for i := range ep.Events {
@@ -276,15 +309,27 @@ func dispatchEndpoint(agent, runtime, session string, send deliverySender) (int,
 	}
 	var batch []int
 	var lines []string
+	var route LDRAttachment
+	if pbx == nil {
+		route, _, _ = loadLDRAttachment()
+	}
 	for i, d := range ep.Events {
 		if runtime == "claude-channels" && ((strings.HasPrefix(d.Source, "channel-probe:") && d.ID != ep.ChannelProbe) || (!ep.ChannelReady && d.ID != ep.ChannelProbe)) {
 			continue
 		}
-		if d.Status != "pending" {
+		if d.Status != "pending" || (pbx != nil && strings.HasPrefix(d.Source, "pbx:") && pending[d.Source] == "") {
 			continue
 		}
 		batch = append(batch, i)
-		lines = append(lines, d.ID+" "+trunc(strings.ReplaceAll(terminalText(d.Text), "\n", " "), 1500))
+		message := d.Text
+		if route.Version == 2 {
+			kind, _, _ := strings.Cut(d.Source, ":")
+			switch kind {
+			case "call", "turn", "note", "state", "broadcast":
+				message = fmt.Sprintf("ARCHIVED LOCAL NOTICE (read with yip trunk archive --generation %d): %s", route.RoutingGeneration, d.Text)
+			}
+		}
+		lines = append(lines, d.ID+" "+trunc(strings.ReplaceAll(terminalText(message), "\n", " "), 1500))
 		if len(batch) == 12 {
 			break
 		}
@@ -334,6 +379,14 @@ func DeliveryInbox(agent string) (string, error) {
 	if ep.Runtime == "claude-channels" {
 		ep.ChannelConnected = ep.ChannelConnected && channelOwnerAlive(agent)
 		ep.ChannelReady = ep.ChannelReady && ep.ChannelConnected
+	}
+	if ldrSt := inspectLDRDeliveryStatus(agent); ldrSt != nil {
+		type endpointWithLDR struct {
+			Endpoint
+			LDR *LDRDeliveryStatus `json:"ldr,omitempty"`
+		}
+		b, err := json.MarshalIndent(endpointWithLDR{Endpoint: ep, LDR: ldrSt}, "", "  ")
+		return string(b), err
 	}
 	b, err := json.MarshalIndent(ep, "", "  ")
 	return string(b), err

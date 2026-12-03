@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -269,19 +270,24 @@ func (s *server) channelLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		_, err := dispatchEndpoint(s.me, "claude-channels", s.channel, func(_ context.Context, session, text string) error {
+		_, err := dispatchWithPBX(s.me, "claude-channels", s.channel, func(_ context.Context, session, text string) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return s.writeFrame(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": map[string]any{"content": text, "meta": map[string]string{"agent": s.me, "session": session}}})
-		})
+		}, s.pbx)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "yip channel stopped:", err)
-			return
+			if s.pbx == nil || errors.Is(err, errNotOwner) {
+				fmt.Fprintln(os.Stderr, "yip channel stopped:", err)
+				return
+			}
+			// A stopped workstation PBX can come back on the same socket.
+			// Keep the verified transport, without sending from cached state.
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pbxWake:
 		case <-tick.C:
 		}
 	}

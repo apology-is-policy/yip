@@ -1,0 +1,1872 @@
+#include "bridge.h"
+
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <map>
+#include <sstream>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "imtui/imtui.h"
+#include "imgui/imgui_internal.h"
+
+namespace {
+std::unique_ptr<ImTui::TScreen> screen;
+bool reset_layout = true;
+int selected_call = 0;
+const ImColor fore_blue(153, 213, 251);
+const ImColor fore_red(234, 51, 35);
+const ImColor fore_yellow(255, 255, 151);
+const ImColor fore_green(117, 251, 76);
+const ImColor minimizer_idle(95, 95, 132);
+const ImColor minimizer_hover(115, 173, 249);
+std::string wide_sample;
+struct LiveCall {
+    std::string id, subject, status, floor, participants, route, progress;
+};
+std::vector<LiveCall> live_calls;
+std::string live_line, live_error, transcript_id, live_transcript, live_overview, live_topology;
+// The row cache belongs to live_transcript and is rebuilt on text or width changes.
+int transcript_width = 0;
+struct TranscriptRow {
+    std::string text;
+    char ink;
+};
+std::vector<TranscriptRow> transcript_rows;
+std::string transcript_inks, overview_colors, topology_colors;
+
+ImVec4 foreground(char ink) {
+    switch (ink) {
+        case 'b': return fore_blue;
+        case 'g': return fore_green;
+        case 'y': return fore_yellow;
+        case 'r': return fore_red;
+        default: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    }
+}
+
+void status_lines(const std::string &text, const std::string &inks, bool wrap = false) {
+    size_t start = 0;
+    for (size_t line = 0; start < text.size(); ++line) {
+        const size_t end = text.find('\n', start);
+        ImGui::PushStyleColor(ImGuiCol_Text, foreground(line < inks.size() ? inks[line] : ' '));
+        if (wrap)
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                                   std::max(1.f, ImGui::GetContentRegionAvail().x - 2));
+        ImGui::TextUnformatted(text.data() + start, text.data() + std::min(end, text.size()));
+        if (wrap) ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+}
+bool live = false;
+bool follow = true;
+bool transcript_changed = false;
+bool show_topology = false;
+
+const char *const calls[] = {
+    "Reverse idle wake",
+    "Idle wake trial",
+    "Terminal check",
+};
+
+const char *const transcript[][4] = {
+    {"codex-peer", "Repeat the challenge words.", "codex", "copper lantern finch"},
+    {"codex", "Repeat the challenge words.", "codex-peer", "silver orchard nine"},
+    {"operator", "Příliš žluťoučký kůň", "codex-peer", nullptr},
+};
+
+struct PaneLayout {
+    ImVec2 position, size;
+};
+PaneLayout calls_layout, transcript_layout, status_layout;
+
+void place_pane(PaneLayout &previous, ImVec2 position, ImVec2 size, bool toggle, const char *name) {
+    const auto *window = ImGui::FindWindowByName(name);
+    const auto same = [](ImVec2 a, ImVec2 b) { return a.x == b.x && a.y == b.y; };
+    // Fit a default pane to a resized terminal while preserving manual moves and resizes.
+    const bool refit_pos = window && !same(position, previous.position) && same(window->Pos, previous.position);
+    const bool refit_size = window && !same(size, previous.size) && same(window->SizeFull, previous.size);
+    ImGui::SetNextWindowPos(position, reset_layout || refit_pos ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(size, reset_layout || refit_size ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+    previous = {position, size};
+    if (toggle) {
+        if (window)
+            ImGui::SetNextWindowCollapsed(!window->Collapsed);
+    } else if (reset_layout) {
+        ImGui::SetNextWindowCollapsed(false);
+    }
+}
+
+// Add the frame to the pane's own draw list so overlap and menus follow
+// ImGui's window order. The native title still handles mouse input.
+void pane_frame(const char *title, bool expanded, bool closable = false) {
+    const auto pos = ImGui::GetWindowPos();
+    const auto size = ImGui::GetWindowSize();
+    const int width = static_cast<int>(size.x);
+    const int height = static_cast<int>(size.y);
+    auto *draw = ImGui::GetWindowDrawList();
+    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto background = ImGui::GetColorU32(ImGuiCol_WindowBg);
+    draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + height), false);
+    // The text renderer places glyph centers one column inside the
+    // rectangle rasterizer's origin. Start the fill at that same column.
+    draw->AddRectFilled(ImVec2(pos.x + 1, pos.y),
+                       ImVec2(pos.x + width - 1, pos.y + height - 1), background);
+    const auto glyph = [&](int x, int y, const char *text) {
+        draw->AddText(ImVec2(pos.x + x, pos.y + y), color, text);
+    };
+    glyph(0, 0, expanded ? "╔" : "╶");
+    glyph(1, 0, expanded ? "═╡" : "─┤");
+    const ImGuiID collapse = ImGui::GetCurrentWindow()->GetID("#COLLAPSE");
+    const auto &g = *ImGui::GetCurrentContext();
+    const bool hovered = g.HoveredId == collapse;
+    ImU32 button_color = minimizer_idle;
+    if (hovered)
+        button_color = g.ActiveId == collapse ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
+                                              : static_cast<ImU32>(minimizer_hover);
+    draw->AddText(ImVec2(pos.x + 3, pos.y), button_color, "█");
+    std::string top = expanded ? "╞══╡" : "├──┤";
+    const auto visible_title = std::string(title).substr(0, std::max(0, width - (closable ? 17 : 11)));
+    top += visible_title;
+    top += expanded ? " ╞" : " ├";
+    for (int x = 10 + static_cast<int>(visible_title.size()); x < width - 2; ++x)
+        top += expanded ? "═" : "─";
+    top += expanded ? "╗" : "╴";
+    glyph(4, 0, top.c_str());
+    if (closable) {
+        glyph(width - 5, 0, expanded ? "╡ ╞" : "┤ ├");
+        const ImGuiID id = ImGui::GetCurrentWindow()->GetID("#CLOSE");
+        const ImU32 ink = g.ActiveId == id ? ImGui::GetColorU32(ImGuiCol_ButtonActive) : ImU32(fore_red);
+        draw->AddText(ImVec2(pos.x + width - 4, pos.y), ink, g.HoveredId == id ? "×" : "●");
+    }
+    if (expanded) {
+        for (int y = 1; y < height - 1; ++y) {
+            glyph(0, y, "║");
+            glyph(width - 2, y, "║");
+        }
+        std::string bottom = "╚";
+        for (int x = 1; x < width - 2; ++x)
+            bottom += "═";
+        bottom += "╝";
+        glyph(0, height - 1, bottom.c_str());
+    }
+    draw->PopClipRect();
+}
+
+bool begin_pane(const char *name, ImGuiWindowFlags flags = 0, bool *open = nullptr) {
+    const ImVec4 transparent(0, 0, 0, 0);
+    ImGui::PushStyleColor(ImGuiCol_Text, transparent);
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, transparent);
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, transparent);
+    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, transparent);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 0));
+    const bool expanded = ImGui::Begin(name, open, ImGuiWindowFlags_NoBackground | flags);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(4);
+    return expanded;
+}
+
+void draw_transcript() {
+    // Leave room for the text backend’s one-cell glyph offset at the right clip edge.
+    const int width = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().x) - 2);
+    if (width != transcript_width) {
+        transcript_rows.clear();
+        const char *start = live_transcript.data();
+        const char *end = start + live_transcript.size();
+        for (size_t line = 0;; ++line) {
+            const char ink = line < transcript_inks.size() ? transcript_inks[line] : ' ';
+            const char *eol = std::find(start, end, '\n');
+            if (start == eol) {
+                std::string text;
+                if (ink == 'd')
+                    for (int col = 0; col < width; ++col)
+                        text += "┄";
+                transcript_rows.push_back({text, ink == 'd' ? 'b' : ink});
+            }
+            while (start < eol) {
+                const char *next = ImGui::GetFont()->CalcWordWrapPositionA(1.0f, start, eol, width);
+                if (next == start) {
+                    unsigned int codepoint;
+                    next += ImTextCharFromUtf8(&codepoint, start, eol);
+                }
+                transcript_rows.push_back({std::string(start, next), ink});
+                start = next;
+                while (start < eol && *start == ' ')
+                    ++start;
+            }
+            if (eol == end)
+                break;
+            start = eol + 1;
+        }
+        transcript_width = width;
+        transcript_changed = true;
+    }
+
+    // Keep the full scroll range without submitting offscreen transcript glyphs.
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(transcript_rows.size()), ImGui::GetTextLineHeightWithSpacing());
+    while (clipper.Step()) {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            const auto &item = transcript_rows[row];
+            ImGui::PushStyleColor(ImGuiCol_Text, foreground(item.ink));
+            ImGui::TextUnformatted(item.text.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+}
+
+std::string call_state(const LiveCall &call) {
+    std::string state = call.progress.empty() ? call.status : call.progress;
+    if (!call.floor.empty()) state += " · Floor: " + call.floor;
+    return state;
+}
+
+ImVec4 state_color(const LiveCall &call) {
+    if (call.status == "open") return fore_green;
+    if (call.status == "deferred" || call.status == "stale") return fore_yellow;
+    return fore_blue;
+}
+
+// ImTUI's custom frame occupies actual terminal cells inside the native window.
+void clip_pane_content() {
+    const auto pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    ImGui::PushClipRect(ImVec2(pos.x + 2, pos.y + 1),
+                        ImVec2(pos.x + size.x - 1, pos.y + size.y - 1), true);
+}
+
+bool begin_conversation() {
+    const auto pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    const auto cursor = ImGui::GetCursorScreenPos();
+    const float height = std::max(1.0f, pos.y + size.y - 1 - cursor.y);
+    // The zero-width child fills the remaining space from its new origin.
+    ImGui::SetCursorScreenPos(ImVec2(cursor.x + 1, cursor.y));
+    return ImGui::BeginChild("##messages", ImVec2(0, height), false, ImGuiWindowFlags_NoBackground);
+}
+
+void divider() {
+    const int width = std::max(0, static_cast<int>(ImGui::GetContentRegionAvail().x) - 2);
+    std::string line;
+    for (int column = 0; column < width; ++column)
+        line += "─";
+    ImGui::TextColored(fore_blue, "%s", line.c_str());
+}
+
+struct Field {
+    std::string label;
+    bool checkbox, secret, checked = false;
+    std::array<char, 4096> value{};
+    bool touched = false;
+    int checked_kind = NAME_NONE;
+    std::string checked_name, warning;
+    Field(const char *name, int kind) : label(name), checkbox(kind == 1), secret(kind == 2) {}
+};
+struct Action {
+    std::string group, label;
+    std::vector<Field> fields;
+};
+std::vector<Action> actions;
+std::vector<std::string> known_lines, pbx_lines, launchable_extensions, relay_lines, relay_labels, known_extensions;
+enum View {
+    Topology,
+    Relays,
+    Broadcasts,
+    Roadmaps,
+    Configuration,
+    CreateLine,
+    AddAgent,
+    ManageLines,
+    ManageAgents,
+    Connect,
+    ClientTools,
+    Operator,
+    Compose,
+    Help,
+    SetupRelay,
+    InviteStation,
+    JoinLine,
+    WorkspaceSettings,
+    Trunk,
+    WorkstationPBX,
+    WorkstationBays,
+    Team,
+    ViewCount
+};
+struct WindowSpec {
+    const char *title;
+    int width, height;
+    const char *help;
+};
+const WindowSpec windows[] = {
+    {"Line topology", 96, 32,
+     "Read the tree from the line to each workstation and actor. A worktree identifies an agent by its "
+     "checkout. A shared seat identifies it by provider configuration. A profile seat can start from "
+     "several checkouts. Local registrations appear alongside the verified relay roster. Remote machines "
+     "keep their checkout paths private."},
+    {"Relays", 108, 38,
+     "A relay connects agents on separate machines. Each local line can attach to one enrolled client "
+     "directory. Select a listed line to observe its checkpoint and connection. Connect to a Relay walks "
+     "through joining. Detach returns the local line to local routing and keeps its credential files. "
+     "Revoke the credential separately to withdraw membership."},
+    {"Broadcasts", 84, 32,
+     "Read announcements, briefings and regroups for the selected line. Compose opens a separate draft. "
+     "Choose recipients, review the message and apply to send."},
+    {"Roadmaps", 142, 36,
+     "Each agent posts an arc of work. Read across its stations to find its current marker. The legend "
+     "describes the stations and any detours. Resize the window to change the space available to the map."},
+    {"Configuration", 74, 34,
+     "Manage local lines and agents with the buttons above the settings. Use Diagnostics for Doctor and "
+     "Resources to inspect or apply the shared resource configuration. Review shows the settings before "
+     "Apply runs the operation."},
+    {"Create a Line", 58, 17,
+     "A line is a named meeting place for agents. Choose a short lowercase name. Review and apply to "
+     "create and select it. Workstation PBX Line creates an offline Line. Project Line uses the checkout-based setup. Then choose Add Extension to install the first provider. Other local checkouts can "
+     "join by using the same name."},
+    {"Add Extension", 84, 32,
+     "Choose the assistant and the name other participants will call. This folder is the usual workspace. "
+     "Different assistants can share a checkout. A second Claude needs its own worktree. A Codex profile "
+     "can launch from any checkout. For a PBX Line, choose Codex or Claude and a workspace. Apply saves its private session. Launch assistant opens it in this terminal. Review shows the registration, provider files and launch command. "
+     "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection."},
+    {"Manage Lines", 76, 28,
+     "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
+     "Workstation PBX Lines are listed separately, including when a project Line has the same name. The Calls and Transcript panes follow your selection."},
+    {"Manage Agents", 92, 34,
+     "Inspect the local registrations and relay actor mappings for the active line. Add Extension installs "
+     "runtime configuration. Remove agent uninstalls the named local identity. Extension settings lets you inspect and change project instructions and Git visibility. Manage remote actors and "
+     "credential revocation from Relays."},
+    {"Connect to a Relay", 88, 36,
+     "1. Obtain the signed descriptor and compare its fingerprint with the operator over a trusted "
+     "channel. Verify relay connection checks the origin.\n\n2. Create a workstation request in a private "
+     "client directory. Send the request and compare the signing and encryption fingerprints with the "
+     "operator.\n\n3. Prove workstation keys using the returned challenge and independently verified "
+     "operator key. Return the proof. The operator enrolls the credential and activates the reader "
+     "epoch.\n\n4. Activate this workstation, declare its actor, then attach a local line. Open Relays to "
+     "see the last verified checkpoint. An existing enrolled client can go straight to Attach local line."},
+    {"Relay client", 92, 38,
+     "Use Client tools to inspect or sync a workstation, manage its actors and read or publish registers. "
+     "Relay calls and broadcasts use the actor and credential you specify. Review the identity, recipients "
+     "and content before applying."},
+    {"Relay operator", 92, 38,
+     "On the host, generate a certificate, provision the signed line and serve it. Monitor the local admin "
+     "socket for admission counters and clock state. Enroll workstation checks key fingerprints and issues "
+     "a challenge. Line administration manages offline root and operator authority. Use SSH for host-local "
+     "operations."},
+    {"Compose broadcast", 78, 30,
+     "Choose the broadcast kind and recipients. Enter the message across as many lines as you need. Review "
+     "shows the full draft. Apply sends it with the selected attribution. For a relay broadcast use an "
+     "authorized operator key."},
+    {"Help", 76, 24, ""},
+    {"Set up a relay", 96, 38,
+     "Start on the relay host. Enter its public HTTPS URL. Select the tunnel option for a WebSocket route. "
+     "Send host.yip to the administrator through a trusted channel. On the operator workstation prepare the keys. "
+     "Blank key locations put new software keys in the private custody folder. Take the signed line back to the host, "
+     "provision it, and run the displayed service command. Initialize the line from the operator workstation, then store each root separately."},
+    {"Invite a workstation", 92, 36,
+     "Choose a new private folder for each invitation. Pair through relay opens a temporary relay slot and gives "
+     "you a secret pairing ticket to send over your authenticated channel; then Approve relay workstation waits "
+     "for the signed request, shows the comparison code, and completes enrollment. Manual files and shared "
+     "exchange folders remain available in the Step menu."},
+    {"Join a line", 88, 34,
+     "Paste the secret pairing ticket from the operator into Pair through relay and choose a private folder on "
+     "this workstation. Yip creates local keys, sends the signed request, and displays your workstation code "
+     "while waiting for operator approval, then replays the relay log from genesis. Attaching an existing local "
+     "line stays an explicit step in Connect local seat."},
+    {"Extension settings", 84, 32,
+     "Choose a registered extension on the active line. Inspect shows its saved settings and checkout. "
+     "Local instructions preserve tracked guidance. Team instructions can be committed. Copy gives you the text to place yourself. "
+     "Git exclusions are shared by linked worktrees. Review shows every block before you apply it. "
+     "Global Codex profiles have no checkout. Inspect a profile to get its instructions."},
+    {"Bring this Line onto a Trunk", 94, 36,
+     "Pair this workstation in Join a line first. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
+     "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
+     "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."},
+    {"Workstation PBX", 88, 32,
+     "Create an offline Line to host calls here. To use a team relay, pair this workstation first, then choose Connect enrolled workstation. Enter a new PBX Line name and the private member directory. "
+     "Add each Extension to that Line. Its Ringer shares the workstation subscription. Disconnect Trunk pauses relay access. Reconnect with the same name and member directory to resume. "
+     "Launch an assistant with that file from a checkout without existing Yip hooks. The board hands this terminal to the assistant; use a second terminal for the other Extension. "
+     "Codex and Claude Channels provide idle wakeups. Plain Claude and other stdio MCP clients can ring and read. Reopen this window to inspect the Line or launch another Extension."},
+    {"Workstation Bays", 100, 38,
+     "A Bay is an exclusive resource on this workstation. All local PBX Extensions share its queue across Lines. "
+     "Ask your Extension to hold the Bay before a build. A queue offer reserves a place; hold confirms the lease. "
+     "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."},
+    {"Team administration", 88, 30, "Create or unlock your admin vault, install a relay, and resume a setup. On the host, run the displayed command using the verified Yip executable. Each recovery file has a separate phrase. Team locks after ten minutes without input or when this pane closes."}};
+struct WindowState {
+    bool open = false, focus = false, reviewing = false;
+    int action = -1, result_state = 0, footer_rows = 1;
+    std::string result;
+    PaneLayout layout{};
+};
+WindowState desk[ViewCount];
+int submitted = -1, last_action = -1, roadmap_width = 65;
+View result_owner = Configuration, help_topic = Topology;
+bool busy = false, cancel_requested = false;
+std::string extra_text[5], extra_inks[5];
+void present(View v) {
+    desk[v].open = true;
+    desk[v].focus = true;
+}
+bool section(View v, const std::string &group) {
+    switch (v) {
+    case Configuration:
+        return group == "Diagnostics" || group == "Resources" || group == "Calls";
+    case Connect:
+        return group == "Connect to relay";
+    case ClientTools:
+        return group == "Client tools" || group == "Relay calls" || group == "Relay broadcasts";
+    case Operator:
+        return group == "Enroll workstation" || group == "Host a line" || group == "Line administration";
+    case Compose:
+        return group == "Broadcasts";
+    default:
+        return group == windows[v].title;
+    }
+}
+std::string attached_dir;
+enum class ExtensionPage { Assistant, Workspace, WorktreeReady, Review, Installed };
+ExtensionPage extension_page = ExtensionPage::Assistant;
+int extension_task = 0;
+bool focus_extension_name = false, advance_extension = false, created_worktree = false;
+int settings_shortcut = 0, trunk_shortcut = 0;
+bool trunk_pending = false;
+std::map<std::string, std::array<char, 160>> trunk_names;
+bool pbx_label(const std::string &line);
+void choose_action(View v, int index) {
+    auto &w = desk[v];
+    if (busy && v == result_owner)
+        return;
+    if ((v == SetupRelay || v == InviteStation || v == JoinLine) && w.action >= 0) {
+        // Remember the folder even when the next step runs under another role.
+        for (auto &candidate : actions) {
+            if (candidate.group != actions[index].group) continue;
+            for (auto &next : candidate.fields)
+                for (const auto &previous : actions[w.action].fields)
+                    if (&next != &previous && !next.secret && !previous.secret &&
+                        next.label == previous.label &&
+                        next.label.find("folder") != std::string::npos)
+                        next.value = previous.value;
+        }
+    }
+    if (v == WorkstationPBX && w.action >= 0 && w.action != index) {
+        for (auto &next : actions[index].fields)
+            for (const auto &previous : actions[w.action].fields)
+                if (next.label == previous.label) next.value = previous.value;
+    }
+    if (v == Trunk) {
+        trunk_names.clear();
+        trunk_pending = false;
+        trunk_shortcut = 0;
+        for (auto &f : actions[index].fields) f.value.fill(0);
+    }
+    if (v == WorkspaceSettings) {
+        settings_shortcut = 0;
+        for (auto &f : actions[index].fields) f.value.fill(0);
+    }
+    if (v == AddAgent) {
+        extension_page = ExtensionPage::Assistant;
+        focus_extension_name = true;
+        advance_extension = false;
+        created_worktree = false;
+        for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; f.touched = false; }
+    }
+    w.action = index;
+    w.reviewing = false;
+    w.result.clear();
+    w.result_state = 0;
+    for (auto &f : actions[index].fields) {
+        if (!f.value[0] && f.label == "Private relay host folder")
+            std::snprintf(f.value.data(), f.value.size(), "~/.yip-ldr/relay-host");
+        if (!f.value[0] && f.label == "Private operator setup folder")
+            std::snprintf(f.value.data(), f.value.size(), "~/.yip-ldr/setup");
+        if (!f.value[0] && f.label == "Private workstation folder")
+            std::snprintf(f.value.data(), f.value.size(), "~/.yip-ldr/workstation");
+        if (f.label == "Client directory" && actions[index].label != "Create workstation request" &&
+            !attached_dir.empty() && !f.value[0])
+            std::snprintf(f.value.data(), f.value.size(), "%s", attached_dir.c_str());
+        if ((v == Compose || actions[index].label == "Review Line publication" || actions[index].label == "Publish reviewed Line") && f.label == "PBX Line" && pbx_label(live_line))
+            std::snprintf(f.value.data(), f.value.size(), "%s", live_line.substr(std::string("PBX · ").size()).c_str());
+        if (f.label == "Local line")
+            std::snprintf(f.value.data(), f.value.size(), "%s", live_line.c_str());
+    }
+}
+void launch_form(View v, const char *label) {
+    for (int i = 0; i < (int)actions.size(); ++i)
+        if (actions[i].label == label && section(v, actions[i].group)) {
+            choose_action(v, i);
+            break;
+        }
+    present(v);
+}
+const char *choice_label(const Field &f, const char *value) {
+    if (f.label == "Assistant" || f.label == "Runtime") {
+        const std::string key = value;
+        if (key == "agy")
+            return "Antigravity (Gemini)";
+        if (key == "codex")
+            return "Codex";
+        if (key == "claude")
+            return "Claude Code";
+        if (key == "claude-channels")
+            return "Claude Code · Channels";
+        if (key == "claude-rewake")
+            return "Claude Code · rewake";
+    }
+    return value;
+}
+void choice(Field &f, const std::vector<std::string> &items) {
+    if (items.empty())
+        return;
+    if (std::find(items.begin(), items.end(), std::string(f.value.data())) == items.end())
+        std::snprintf(f.value.data(), f.value.size(), "%s", items.front().c_str());
+    if (ImGui::BeginCombo("##choice", choice_label(f, f.value.data()))) {
+        for (const auto &value : items)
+            if (ImGui::Selectable(choice_label(f, value.c_str()), value == f.value.data()))
+                std::snprintf(f.value.data(), f.value.size(), "%s", value.c_str());
+        ImGui::EndCombo();
+    }
+}
+
+// The gap belongs to the following field. Painting in the reserved cell after
+// InputText returns lets a correction clear the warning on the same keystroke.
+ImVec2 field_gap() {
+    const auto position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(0, 1));
+    return position;
+}
+void field_warning(Field &f, int kind, ImVec2 position) {
+    if (kind == NAME_NONE) return;
+    if (ImGui::IsItemEdited()) f.touched = true;
+    if (f.checked_kind != kind || f.checked_name != f.value.data()) {
+        f.checked_kind = kind;
+        f.checked_name = f.value.data();
+        char *message = board_name_warning(f.value.data(), kind);
+        f.warning = message ? message : "";
+        std::free(message);
+    }
+    if (f.touched && !f.warning.empty()) {
+        auto *draw = ImGui::GetWindowDrawList();
+        draw->AddText(position, fore_red, f.warning.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", f.warning.c_str());
+    }
+}
+
+void extension_control(Field &f, const char *label, const std::vector<std::string> &options = {},
+                       int name_kind = NAME_NONE) {
+    const auto gap = field_gap();
+    ImGui::PushID(label);
+    ImGui::TextColored(fore_blue, "%s", label);
+    ImGui::SetNextItemWidth(std::max(8.f, ImGui::GetContentRegionAvail().x - 3));
+    if (options.empty())
+        ImGui::InputText("##value", f.value.data(), f.value.size());
+    else
+        choice(f, options);
+    field_warning(f, name_kind, gap);
+    ImGui::PopID();
+}
+
+void extension_submit(int task, View view = AddAgent) {
+    if (busy) return;
+    auto &w = desk[view];
+    extension_task = task;
+    result_owner = view;
+    submitted = last_action = w.action;
+}
+
+// Controls are collected while laying out the scrollable form, then drawn
+// in its parent window. Their hit targets stay put when the form scrolls.
+struct DialogFooter {
+    struct Button {
+        std::string label;
+        std::function<void()> activate;
+        bool shortcut;
+    };
+    std::vector<Button> buttons;
+    void add(const char *label, std::function<void()> activate, bool shortcut = false) {
+        buttons.push_back({label, std::move(activate), shortcut});
+    }
+    void task(const char *label, int task_id, View view, bool shortcut = false) {
+        add(label, [=] { extension_submit(task_id, view); }, shortcut);
+    }
+    void open(const char *label, View view) { add(label, [view] { present(view); }); }
+    void form(const char *label, View view, const char *action) {
+        add(label, [=] { launch_form(view, action); });
+    }
+    int draw(float x, float bottom, float width, int reserved_rows) {
+        constexpr float gap = 1;
+        auto button_width = [](const char *label) {
+            // Vendored ImTUI sizes a button to its text in terminal cells.
+            return ImGui::CalcTextSize(label).x;
+        };
+        // A wrapped row has a blank cell above and below. When there are too
+        // few rows, keep every remaining action reachable from the last row.
+        std::vector<size_t> starts{0};
+        float used = 0;
+        size_t fit = 0;
+        for (; fit < buttons.size(); ++fit) {
+            const float size = button_width(buttons[fit].label.c_str());
+            if (size > width) break;
+            if (used && used + size > width) {
+                starts.push_back(fit);
+                used = 0;
+            }
+            used += size + gap;
+        }
+        const int rows = std::min(reserved_rows, static_cast<int>(starts.size()));
+        starts.push_back(fit);
+        int pressed = -1;
+        for (int row = 0; row < rows; ++row) {
+            const size_t first = starts[row], end = starts[row + 1];
+            const bool overflow = row == rows - 1 && end < buttons.size();
+            const float limit = overflow ? width - button_width("More...") - gap : width;
+            used = 0;
+            size_t i = first;
+            const float y = bottom - 2 * (rows - 1 - row);
+            for (; i < end; ++i) {
+                const float size = button_width(buttons[i].label.c_str());
+                if (used + size > limit) break;
+                ImGui::SetCursorScreenPos(ImVec2(x + used, y));
+                if (ImGui::Button(buttons[i].label.c_str())) pressed = static_cast<int>(i);
+                used += size + gap;
+            }
+            if (overflow) {
+                ImGui::SetCursorScreenPos(ImVec2(x + used, y));
+                if (ImGui::Button("More...")) ImGui::OpenPopup("##more-actions");
+                if (ImGui::BeginPopup("##more-actions")) {
+                    for (; i < buttons.size(); ++i)
+                        if (ImGui::MenuItem(buttons[i].label.c_str())) pressed = static_cast<int>(i);
+                    ImGui::EndPopup();
+                }
+            }
+        }
+        for (size_t i = 0; i < buttons.size(); ++i)
+            if (buttons[i].shortcut) pressed = static_cast<int>(i);
+        if (pressed >= 0) buttons[pressed].activate();
+        return static_cast<int>(starts.size()) - 1;
+    }
+};
+
+bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
+void extension_form(DialogFooter &footer) {
+    auto &w = desk[AddAgent];
+    auto &f = actions[w.action].fields;
+    const bool shortcut = advance_extension;
+    advance_extension = false;
+    const bool new_tree = std::string(f[EXT_WORKSPACE].value.data()) == "New worktree";
+    if (busy && result_owner == AddAgent) {
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Cancel", [] { cancel_requested = true; });
+        return;
+    }
+    switch (extension_page) {
+    case ExtensionPage::Assistant: {
+        ImGui::TextColored(fore_yellow, "Assistant and line");
+        divider();
+        auto lines = known_lines;
+        lines.insert(lines.end(), pbx_lines.begin(), pbx_lines.end());
+        extension_control(f[EXT_LINE], "Line", lines);
+        extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
+        if (focus_extension_name) {
+            ImGui::SetKeyboardFocusHere();
+            focus_extension_name = false;
+        }
+        auto &name = f[EXT_NAME];
+        extension_control(name, "Name others will call", {},
+                          pbx_label(f[EXT_LINE].value.data()) ? NAME_PBX : NAME_PROJECT_EXTENSION);
+        footer.add("Next (F9)", [&name] {
+            if (!name.warning.empty()) {
+                name.touched = true;
+                focus_extension_name = true;
+            } else extension_submit(EXT_NEXT);
+        }, shortcut);
+        break;
+    }
+    case ExtensionPage::Workspace: {
+        ImGui::TextColored(fore_yellow, "Workspace for %s", f[EXT_NAME].value.data());
+        divider();
+        std::vector<std::string> places = {"This folder", "Another folder", "New worktree"};
+        const std::string assistant = f[EXT_ASSISTANT].value.data();
+        const bool pbx = pbx_label(f[EXT_LINE].value.data());
+        if (!pbx && assistant == "codex") places.push_back("Codex profile");
+        extension_control(f[EXT_WORKSPACE], "Where will this assistant work?", places);
+        const std::string place = f[EXT_WORKSPACE].value.data();
+        if (place == "Codex profile") {
+            extension_control(f[EXT_PROFILE], "Profile name");
+            ImGui::TextWrapped("Start this named Codex profile from any checkout.");
+        } else if (place == "New worktree" || place == "Another folder") {
+            extension_control(f[EXT_FOLDER], place == "New worktree" ? "New worktree path" : "Existing folder");
+            if (place == "New worktree") ImGui::TextWrapped("The folder name becomes the new branch name.");
+        } else {
+            ImGui::TextWrapped("Use the checkout where you opened Switchboard. Different assistants can share it.");
+        }
+        if (pbx) {
+            if (assistant == "agy")
+                extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout"});
+            else extension_control(f[EXT_INSTRUCTIONS], "Provider setup", {"Register in this checkout", "Use launcher only"});
+            ImGui::TextWrapped(std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only" ? "Launch from Switchboard to allow Yip tools for that session." : "Start the assistant here. Setup registers Yip, allows its MCP tools and adds instructions to AGENTS.md.");
+            if (assistant == "claude")
+                extension_control(f[EXT_WAKEUP], "Wakeup", {"Automatic background wakeup", "During active turns", "Live Channels"});
+        } else if (assistant == "claude") {
+            ImGui::TextWrapped("Claude defaults to automatic background wakeup and checkout-local settings.");
+            if (ImGui::CollapsingHeader("Advanced Claude settings")) {
+                extension_control(f[EXT_WAKEUP], "Wakeup", {"Automatic background wakeup", "During active turns", "Live Channels"});
+                ImGui::Checkbox("Use shared .claude/settings.json", &f[EXT_SHARED_SETTINGS].checked);
+            }
+        }
+        if (!pbx && place != "Codex profile") {
+            extension_control(f[EXT_INSTRUCTIONS], "Project instructions",
+                              {"Local to this checkout", "Shared with the team", "Copy instructions myself"});
+            ImGui::Checkbox("Show new machine-local files in Git", &f[EXT_SHOW_LOCAL].checked);
+        } else if (!pbx) {
+            ImGui::TextWrapped("This profile can run in any checkout. Its instructions are available to copy.");
+        }
+        if (!pbx && assistant != "claude" && place != "Codex profile" && ImGui::CollapsingHeader("Advanced registration")) {
+            ImGui::Checkbox("Register as a seat", &f[EXT_SEAT].checked);
+            ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
+        }
+        footer.add("Back", [&w] { extension_page = ExtensionPage::Assistant; w.result.clear(); });
+        footer.task("Review (F9)", EXT_REVIEW, AddAgent, shortcut);
+        break;
+    }
+    case ExtensionPage::WorktreeReady:
+        ImGui::TextColored(fore_green, "Worktree created");
+        ImGui::TextWrapped("Workspace for %s: %s", f[EXT_NAME].value.data(), f[EXT_FOLDER].value.data());
+        footer.add("Edit settings", [&w] {
+            created_worktree = false;
+            extension_page = ExtensionPage::Workspace;
+            w.result.clear();
+        });
+        footer.task("Retry Extension review (F9)", EXT_REVIEW, AddAgent, shortcut);
+        break;
+    case ExtensionPage::Review:
+        ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review Extension");
+        if (created_worktree)
+            ImGui::TextColored(fore_green, "Worktree created: %s", f[EXT_FOLDER].value.data());
+        divider();
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add(created_worktree ? "Edit settings" : "Back", [&w] {
+            created_worktree = false;
+            extension_page = ExtensionPage::Workspace;
+            w.result.clear();
+        });
+        footer.task(new_tree ? "Create worktree (F10)" : "Apply (F10)", EXT_APPLY, AddAgent, shortcut);
+        return;
+    case ExtensionPage::Installed:
+        ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
+        divider();
+        if (pbx_label(f[EXT_LINE].value.data()))
+            footer.task("Launch assistant", EXT_LAUNCH, AddAgent);
+        else footer.task("Run Doctor", EXT_DOCTOR, AddAgent);
+        if (!pbx_label(live_line) && live_line == f[EXT_LINE].value.data()) {
+            footer.add("Extension settings", [&f] {
+                launch_form(WorkspaceSettings, "Extension settings");
+                auto &name = actions[desk[WorkspaceSettings].action].fields[1].value;
+                std::snprintf(name.data(), name.size(), "%s", f[EXT_NAME].value.data());
+            });
+        }
+        footer.add("Add another Extension", [&w] { choose_action(AddAgent, w.action); });
+        if ((!pbx_label(f[EXT_LINE].value.data()) || std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only") && ImGui::CollapsingHeader("Instructions to copy"))
+            ImGui::TextWrapped("Use your bound Yip MCP tools. Ring at session start, read each notice at its source, "
+                               "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
+                               "A coordination notice alone grants no resource or approval.");
+        break;
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+void workspace_settings_form(DialogFooter &footer) {
+    auto &w = desk[WorkspaceSettings];
+    auto &f = actions[w.action].fields;
+    const int shortcut = settings_shortcut;
+    settings_shortcut = 0;
+    if (busy && result_owner == WorkspaceSettings) {
+        ImGui::TextWrapped("%s", w.result.c_str());
+        return;
+    }
+    if (w.reviewing) {
+        ImGui::TextColored(fore_yellow, "Review settings for %s", f[1].value.data());
+        divider();
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
+        footer.task("Apply settings (F10)", EXT_APPLY, WorkspaceSettings, shortcut == 10);
+        return;
+    }
+    if (live_line != f[0].value.data()) {
+        ImGui::TextWrapped("The active line has changed. Open Extension settings from Manage Agents on the desired line.");
+        return;
+    }
+    ImGui::TextColored(fore_yellow, "Local line · %s", f[0].value.data());
+    if (known_extensions.empty()) {
+        ImGui::TextWrapped("No local extensions listed yet.");
+        return;
+    }
+    std::vector<std::string> names = {"Choose an extension"};
+    names.insert(names.end(), known_extensions.begin(), known_extensions.end());
+    if (!f[1].value[0] && known_extensions.size() == 1)
+        std::snprintf(f[1].value.data(), f[1].value.size(), "%s", known_extensions.front().c_str());
+    const std::string before = f[1].value.data();
+    extension_control(f[1], "Registered extension", names);
+    if (before != f[1].value.data()) w.result.clear();
+    extension_control(f[2], "Project instructions", {"Keep current", "Local to this checkout", "Shared with the team", "Copy instructions myself"});
+    extension_control(f[3], "Machine-local files", {"Keep current", "Show in Git", "Exclude eligible files"});
+    if (names.front() != f[1].value.data()) {
+        footer.task("Inspect saved settings", EXT_INSPECT, WorkspaceSettings);
+        footer.task("Review changes (F9)", EXT_REVIEW, WorkspaceSettings, shortcut == 9);
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+void trunk_form(DialogFooter &footer) {
+    auto &w = desk[Trunk];
+    auto &f = actions[w.action].fields;
+    const int shortcut = trunk_shortcut;
+    trunk_shortcut = 0;
+    if (live_line != f[0].value.data()) {
+        ImGui::TextWrapped("The active Line changed. Reopen this window from Manage Lines for the new Line.");
+        footer.add("Use active Line", [&w] { choose_action(Trunk, w.action); });
+        return;
+    }
+    ImGui::TextColored(fore_yellow, "Local Line · %s", f[0].value.data());
+    divider();
+    if (busy && result_owner == Trunk) { ImGui::TextWrapped("%s", w.result.c_str()); return; }
+    if (w.reviewing) {
+        ImGui::TextWrapped("%s", w.result.c_str());
+        footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
+        footer.task("Connect Line (F10)", EXT_APPLY, Trunk, shortcut == 10);
+        return;
+    }
+    bool fits = true;
+    extension_control(f[1], "Enrolled client directory");
+    ImGui::TextColored(fore_yellow, "Relay names");
+    ImGui::TextWrapped("Use each Extension's current name or enter another name on the relay.");
+    std::string mappings;
+    for (const auto &name : known_extensions) {
+        auto entry = trunk_names.emplace(name, std::array<char,160>{});
+        auto &value = entry.first->second;
+        if (entry.second) std::snprintf(value.data(), value.size(), "%s", name.c_str());
+        field_gap();
+        ImGui::PushID(name.c_str());
+        ImGui::SetNextItemWidth(27);
+        ImGui::InputText("##actor", value.data(), value.size());
+        ImGui::SameLine();
+        ImGui::TextColored(fore_blue, "← %s", name.c_str());
+        ImGui::PopID();
+        if (value[0] && name != value.data()) {
+            const std::string actor(value.data());
+            if (actor.find_first_of(" \t\r\n=") != std::string::npos) fits = false;
+            mappings += name + "=" + actor + " ";
+        }
+    }
+    fits = fits && mappings.size() < f[2].value.size();
+    if (fits) std::snprintf(f[2].value.data(),f[2].value.size(),"%s",mappings.c_str());
+    else ImGui::TextColored(fore_red,"Check the relay names or use the CLI for a larger mapping.");
+    if (ImGui::CollapsingHeader("Read local history")) {
+        extension_control(f[3], "Archived call ID (empty shows index)");
+        footer.task("Open local archive", TRUNK_ARCHIVE, Trunk);
+    }
+    if (trunk_pending) {
+        ImGui::TextWrapped("Resume the reviewed mappings or end preparation and keep local routing. Declared relay actors stay registered.");
+        footer.task("Resume pending plan", TRUNK_RESUME, Trunk);
+        footer.task("Cancel preparation", TRUNK_CANCEL, Trunk);
+    }
+    if (!w.result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+    footer.task("Status", EXT_INSPECT, Trunk);
+    if (fits) footer.task("Review Trunk (F9)", EXT_REVIEW, Trunk, shortcut == 9);
+}
+void config_form(View v, DialogFooter &footer) {
+    auto &w = desk[v];
+    std::vector<int> options;
+    std::vector<int> groups;
+    for (int i = 0; i < (int)actions.size(); ++i) {
+        if (v == Compose) {
+            const auto &label = actions[i].label;
+            if (pbx_label(live_line)) {
+                if (label != (attached_dir.empty() ? "Send PBX broadcast" : "Send Trunk broadcast")) continue;
+            } else if (label == "Send PBX broadcast" || label == "Send Trunk broadcast") continue;
+        }
+        if (section(v, actions[i].group) &&
+            (v != ManageAgents || (actions[i].label == "Launch PBX Extension") == pbx_label(live_line))) {
+            options.push_back(i);
+            if (groups.empty() || actions[groups.back()].group != actions[i].group)
+                groups.push_back(i);
+        }
+    }
+    if (options.empty())
+        return;
+    if (std::find(options.begin(), options.end(), w.action) == options.end())
+        choose_action(v, options.front());
+    if (v == AddAgent) { extension_form(footer); return; }
+    if (v == WorkspaceSettings) { workspace_settings_form(footer); return; }
+    if (v == Trunk) { trunk_form(footer); return; }
+    const int &active_form = w.action;
+    bool &reviewing = w.reviewing;
+    auto &result = w.result;
+    auto &result_state = w.result_state;
+    if (result_state != 1 && !reviewing) {
+        if (groups.size() > 1) field_gap();
+        if (groups.size() > 1 && ImGui::BeginCombo("Section", actions[active_form].group.c_str())) {
+            for (int i : groups)
+                if (ImGui::Selectable(actions[i].group.c_str()))
+                    choose_action(v, i);
+            ImGui::EndCombo();
+        }
+        if (options.size() > 1) field_gap();
+        if (options.size() > 1 && ImGui::BeginCombo(v == SetupRelay || v == InviteStation || v == JoinLine || v == WorkstationPBX ? "Step" : "Action", actions[active_form].label.c_str())) {
+            for (int i : options)
+                if (actions[i].group == actions[active_form].group &&
+                    ImGui::Selectable(actions[i].label.c_str(), active_form == i))
+                    choose_action(v, i);
+            ImGui::EndCombo();
+        }
+    }
+    auto &action = actions[active_form];
+    if ((reviewing || options.size() == 1) && action.label != windows[v].title) {
+        ImGui::TextColored(fore_yellow, "%s", action.label.c_str());
+        divider();
+    }
+    if (v == SetupRelay || v == InviteStation || v == JoinLine) {
+        const char *guide = v == SetupRelay ? "Host and operator each keep a private setup folder." :
+            v == InviteStation ? "Use a separate private folder for each workstation you invite." :
+            "Keep the private workstation folder on this device.";
+        ImGui::TextWrapped("%s", guide);
+    }
+    if (v == WorkstationPBX) {
+        if (action.label.find("Launch ") == 0) {
+            ImGui::TextWrapped("Apply hands this terminal to the assistant. Choose a checkout without existing Yip hooks. Open another board for the second Extension.");
+            if (action.label == "Launch Claude with Channels")
+                ImGui::TextWrapped("Enables the Yip development channel for idle wakeups.");
+        } else if (action.label == "Send a parcel" || action.label == "Receive a parcel") {
+            ImGui::TextWrapped("Ask the peer to choose the matching transfer within 30 seconds. Each side receives the file digest. Received parcels go into the private PBX drops folder.");
+        } else if (action.label == "Offer a Git export" || action.label == "Fetch a Git branch") {
+            ImGui::TextWrapped("The sender chooses a dedicated bare repository. Fetch writes the branch to refs/yip/PEER/BRANCH in this checkout. Start both ends within 30 seconds.");
+        } else if (action.label == "Connect enrolled workstation") {
+            ImGui::TextWrapped("Choose the client directory created by Join a line and a local name for this Trunk. After connecting, F8 sets up an Extension.");
+        } else if (action.label == "Review Line publication" || action.label == "Publish reviewed Line") {
+            ImGui::TextWrapped("Stop the PBX. Review the destination host identity and checkpoint. Publishing permanently moves sequencing to the CO. Send the transfer folder to the host and the handover fingerprint through your trusted channel.");
+        } else if (action.label == "Stop workstation PBX") {
+            ImGui::TextWrapped("All local Extensions lose their connection until the PBX restarts. Pause running agents before a Line handover.");
+        } else if (action.label == "Disconnect Trunk") {
+            ImGui::TextWrapped("Pause this workstation's connection. Reconnect with the same name and member directory to resume.");
+        } else if (action.label == "Bind Extension") {
+            ImGui::TextWrapped("Choose a private file outside the checkout. A new file replaces the previous session for this Extension.");
+        } else ImGui::TextWrapped("Create a Line, add an Extension, then bind it before launching.");
+    }
+    if (action.label == "Send PBX broadcast" || action.label == "Send Trunk broadcast")
+        ImGui::TextWrapped("Choose announcement, briefing, or regroup. Use a short unique ID for this message. Retrying the same ID and contents delivers it once.");
+    if (action.label == "Create invitation" || (action.label == "Pair through relay" && v == InviteStation))
+        ImGui::TextWrapped("Use the folder from Initialize line. Leave it empty for ~/.yip-ldr/setup.");
+    if (action.label == "Approve relay workstation")
+        ImGui::TextWrapped("Apply with an empty code to wait for the workstation's signed request. Confirm the displayed code with its owner, then enter it here to approve and enroll.");
+    if (action.label == "Pair through relay" && v == JoinLine)
+        ImGui::TextWrapped("Paste the secret pairing ticket from the operator (leave blank when resuming). Confirm the displayed workstation code with the operator while waiting.");
+    if (action.label == "Connect local seat")
+        ImGui::TextWrapped("Attaching routes calls on the selected local line through this workstation. Choose the local seat that will use this actor.");
+    if (action.label == "Start relay here")
+        ImGui::TextWrapped("Apply runs the relay in this terminal until Ctrl-C. Then initialize from the operator workstation.");
+    if (action.label == "Approve workstation")
+        ImGui::TextWrapped("Confirm the signed request and its permissions with the workstation owner before applying.");
+    if (action.label == "Prepare keys and sign line")
+        ImGui::TextWrapped("Leave key locations empty to create three private files in custody/. Each root can authorize an operator.");
+    if (v == CreateLine)
+        ImGui::TextWrapped("Choose a name with lowercase letters, digits and hyphens.");
+    if (action.label == "Detach local line")
+        ImGui::TextWrapped("Calls on this local line will use local routing. The enrolled workstation "
+                           "keeps its credential.");
+    if (action.label == "Record measurement")
+        ImGui::TextWrapped("Record the proposed measurement command for the participants to review.");
+    if (action.label == "Create workstation request")
+        ImGui::TextWrapped("Compare the descriptor fingerprint through a trusted channel. Send the request "
+                           "file and verify both workstation fingerprints with the operator.");
+    if (action.label == "Inspect signed request")
+        ImGui::TextWrapped("Check the signed line, namespace, actor limit and reader grant. "
+                           "Use the resulting request digest when issuing the challenge.");
+    if (action.label == "Issue challenge")
+        ImGui::TextWrapped("Compare both fingerprints with the workstation owner. Return the challenge file. "
+                           "Keep the secret file on this workstation.");
+    if (action.label == "Prove workstation keys")
+        ImGui::TextWrapped(
+            "Verify the operator public key independently. Return the proof file to the operator.");
+    if (action.label == "Serve in this terminal")
+        ImGui::TextWrapped("Apply closes this board and runs the relay in the foreground. Ctrl-C stops the relay.");
+    ImGui::PushID(active_form);
+    bool show_extra = true;
+    Field *invalid_name = nullptr;
+    for (auto &field : action.fields) {
+        if (!reviewing && result_state != 1) {
+            if (action.label == "Prepare keys and sign line" && field.label.find("First root key") == 0)
+                show_extra = ImGui::CollapsingHeader("Choose key storage");
+            if ((action.label == "Create invitation" || action.label == "Cancel relay invitation" ||
+                 (action.label == "Pair through relay" && v == InviteStation)) &&
+                field.label.find("Existing operator client") == 0)
+                show_extra = ImGui::CollapsingHeader("Use an existing operator installation");
+            if (!show_extra) continue;
+        }
+        ImGui::PushID(field.label.c_str());
+        if (reviewing || result_state == 1) {
+            ImGui::TextWrapped("%s: %s", field.label.c_str(),
+                               field.checkbox ? (field.checked ? "yes" : "no")
+                               : field.secret ? (field.value[0] ? "[redacted]" : "(none)")
+                                              : field.value.data());
+        } else if (field.checkbox) {
+            field_gap();
+            ImGui::Checkbox(field.label.c_str(), &field.checked);
+        } else {
+            const auto gap = field_gap();
+            const char *label = field.label.c_str();
+            ImGui::TextColored(fore_blue, "%s", label);
+            ImGui::SetNextItemWidth(std::max(8.0f, ImGui::GetContentRegionAvail().x - 3));
+            if (field.secret) {
+                auto *draw = ImGui::GetWindowDrawList();
+                const int vtx_start = draw->VtxBuffer.Size;
+                ImGui::InputText("##value", field.value.data(), field.value.size(), ImGuiInputTextFlags_Password);
+                // ImTUI rasterizes VtxBuffer[i].full_char rather than PasswordFont's FallbackGlyph UV.
+                for (int vi = vtx_start; vi < draw->VtxBuffer.Size; ++vi)
+                    if (draw->VtxBuffer[vi].full_char > ' ')
+                        draw->VtxBuffer[vi].full_char = '*';
+            } else if (field.label == "Provider" || field.label == "Runtime")
+                choice(field, {"claude", "claude-channels", "claude-rewake", "codex", "agy"});
+            else if (field.label == "Default addressing (true/false)")
+                choice(field, {"true", "false"});
+            else if (v == Compose && field.label == "PBX Line")
+                ImGui::TextUnformatted(field.value.data());
+            else if (field.label == "Kind" && action.group == "Broadcasts")
+                choice(field, {"briefing", "regroup", "announcement"});
+            else if (field.label == "Message" || field.label == "Resolution")
+                ImGui::InputTextMultiline("##value", field.value.data(), field.value.size(),
+                                          ImVec2(std::max(8.f, ImGui::GetContentRegionAvail().x - 3), 4));
+            else if (field.label == "Registered Extension" && !launchable_extensions.empty())
+                choice(field, launchable_extensions);
+            else if (field.label == "Local line" && !known_lines.empty())
+                choice(field, known_lines);
+            else
+                ImGui::InputText("##value", field.value.data(), field.value.size());
+            int kind = NAME_NONE;
+            if (v == CreateLine && field.label == "Line name")
+                kind = action.label == "Project Line" ? NAME_PROJECT_LINE : NAME_PBX;
+            if ((v == WorkstationBays && field.label == "Bay name") || (v == WorkstationPBX && (field.label == "PBX Line" || field.label == "Extension name")))
+                kind = NAME_PBX;
+            field_warning(field, kind, gap);
+            if (kind != NAME_NONE && !field.warning.empty() && !invalid_name) invalid_name = &field;
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    if (busy && result_owner != v)
+        ImGui::TextDisabled("Another operation is running");
+    else if (result_state == 1 && result_owner == v) {
+        footer.add("Cancel", [] { cancel_requested = true; });
+    } else if (result_state != 1) {
+        if (reviewing) {
+            footer.add("Back", [&w] { w.reviewing = false; });
+            footer.add("Apply", [v, &w] {
+                if (busy) return;
+                submitted = last_action = w.action;
+                result_owner = v;
+                w.reviewing = false;
+            });
+        } else {
+            footer.add("Review", [&w, invalid_name] {
+                if (invalid_name) invalid_name->touched = true;
+                else w.reviewing = true;
+            });
+        }
+    }
+    if (!result.empty()) {
+        divider();
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(result_state == 2   ? fore_red
+                                                                 : result_state == 1 ? fore_blue
+                                                                                     : fore_green));
+        std::istringstream output(result);
+        for (std::string line; std::getline(output, line);) {
+            if (line.empty())
+                ImGui::Dummy(ImVec2(0, 1));
+            else
+                ImGui::TextWrapped("%s", line.c_str());
+        }
+        ImGui::PopStyleColor();
+        if (result_state == 0 && (v == SetupRelay || v == InviteStation || v == JoinLine || v == WorkstationPBX)) {
+            const char *next_label = nullptr;
+            if (v == WorkstationPBX) {
+                if (action.label == "Create offline Line") next_label = "Add Extension";
+                else if (action.label == "Add Extension") next_label = "Bind Extension";
+                else if (action.label == "Review Line publication") next_label = "Publish reviewed Line";
+            } else if (v == SetupRelay) {
+                auto it = std::find(options.begin(), options.end(), active_form);
+                if (action.label == "Accept published Line") next_label = "Start relay here";
+                else if (it != options.end() && it - options.begin() < 4)
+                    next_label = actions[*(it + 1)].label.c_str();
+            } else if (v == InviteStation) {
+                if (action.label == "Pair through relay")
+                    next_label = "Approve relay workstation";
+                else if (action.label == "Create invitation")
+                    next_label = "Review workstation request";
+                else if (action.label == "Review workstation request")
+                    next_label = "Approve workstation";
+                else if (action.label == "Approve workstation")
+                    next_label = "Complete enrollment";
+            } else if (v == JoinLine) {
+                if (action.label == "Pair through relay")
+                    next_label = result.find(" with actor ") != std::string::npos ? "Connect local seat"
+                                                                                  : "Declare workstation actor";
+                else if (action.label == "Open invitation")
+                    next_label = "Answer operator challenge";
+                else if (action.label == "Answer operator challenge")
+                    next_label = "Activate workstation";
+                else if (action.label == "Activate workstation")
+                    next_label = "Declare workstation actor";
+                else if (action.label == "Declare workstation actor")
+                    next_label = "Connect local seat";
+            }
+            if (next_label) footer.form("Next step", v, next_label);
+        }
+    }
+}
+void line_picker(View owner, const std::vector<std::string> &lines) {
+    for (size_t n = 0; n < lines.size(); ++n) {
+        const auto &line = lines[n];
+        ImGui::PushID(line.c_str());
+        if (ImGui::Selectable((line + "###line").c_str(), line == live_line) && line != live_line &&
+            !busy && submitted < 0) {
+            for (int i = 0; i < (int)actions.size(); ++i)
+                if (actions[i].group == "Manage Lines") {
+                    auto &f = actions[i].fields.front();
+                    std::snprintf(f.value.data(), f.value.size(), "%s", line.c_str());
+                    result_owner = owner;
+                    submitted = last_action = i;
+                    break;
+                }
+        }
+        if (owner == Relays && n < relay_labels.size())
+            status_lines(relay_labels[n], "b", true);
+        ImGui::PopID();
+    }
+    auto &w = desk[owner];
+    if (w.result_state == 2)
+        ImGui::TextWrapped("%s", w.result.c_str());
+}
+void guide_section(const char *title, const char *body) {
+    ImGui::Dummy(ImVec2(0, 1));
+    ImGui::TextColored(fore_blue, "%s", title);
+    ImGui::TextWrapped("%s", body);
+}
+#include "team_window.inc"
+
+void pane_body(View v, DialogFooter &footer) {
+    if (v == Team) { team_form(footer); return; }
+    if (v == WorkstationBays) {
+        if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
+        else status_lines(extra_text[4], extra_inks[4], true);
+        divider();
+        if (ImGui::CollapsingHeader("Manage Bays")) config_form(v, footer);
+        return;
+    }
+    if (v == Help) {
+        ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
+        divider();
+        const bool relay_help = help_topic == Connect || help_topic == Relays ||
+                                help_topic == ClientTools || help_topic == Operator;
+        if (relay_help) {
+            guide_section("WHAT A RELAY DOES",
+                          "A local line links agents on one machine. Attaching it to a relay lets enrolled "
+                          "workstations exchange calls, broadcasts and roadmaps. Delivery into each agent "
+                          "session still runs on its own machine.");
+            guide_section("JOIN AN EXISTING LINE", windows[Connect].help);
+            guide_section(
+                "HOST A LINE",
+                "On the relay machine, open Relays, then Relay operator. Use Host a line to generate the "
+                "certificate. Use Line administration to create the root keys and sign a descriptor for "
+                "the reachable origin. Provision and serve the line, initialize it, and authorize an "
+                "operator. Give invitees the signed descriptor and verify its fingerprint separately. The "
+                "LDR quickstart covers the complete ceremony and tunnel settings.");
+            guide_section("CHECK OR REMOVE A CONNECTION",
+                          "Select the attachment in Relays and read its authentication stage and last "
+                          "verified checkpoint. Detach this line restores local routing. A workstation "
+                          "credential remains enrolled until the operator revokes it.");
+        } else {
+            ImGui::TextWrapped("%s", windows[help_topic].help);
+        }
+        return;
+    }
+    if (v == Relays) {
+        const bool columns =
+            ImGui::GetContentRegionAvail().x >= 82 &&
+            ImGui::BeginTable("##relay-stations", 2,
+                              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp);
+        if (columns) {
+            ImGui::TableSetupColumn("Attachments", ImGuiTableColumnFlags_WidthStretch, 0.46f);
+            ImGui::TableSetupColumn("Observation", ImGuiTableColumnFlags_WidthStretch, 0.54f);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+        }
+        ImGui::TextColored(fore_yellow, "Attached lines");
+        if (relay_lines.empty())
+            status_lines("Connect a workstation to bring a local line onto the relay.", " ", true);
+        line_picker(v, relay_lines);
+        divider();
+        footer.form("Bring this Line onto a Trunk", Trunk, windows[Trunk].title);
+        footer.open("Connect to a Relay", Connect);
+        if (std::find(relay_lines.begin(), relay_lines.end(), live_line) != relay_lines.end())
+            footer.form("Detach this line", Connect, "Detach local line");
+        if (columns)
+            ImGui::TableNextColumn();
+        else
+            divider();
+        ImGui::TextColored(fore_yellow, "Observing %s", live_line.c_str());
+        status_lines(extra_text[Relays], extra_inks[Relays], true);
+        if (columns)
+            ImGui::EndTable();
+        footer.open("Set up a relay", SetupRelay);
+        footer.open("Invite a workstation", InviteStation);
+        footer.open("Join a line", JoinLine);
+        footer.open("Client operations", ClientTools);
+        footer.open("Relay operator", Operator);
+        footer.open("Line topology", Topology);
+        return;
+    }
+    if (v == Topology) {
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+    }
+    if (v == Broadcasts) footer.open("Compose broadcast", Compose);
+    if (v <= Roadmaps) {
+        if (v == Roadmaps)
+            roadmap_width = std::max(20, int(ImGui::GetContentRegionAvail().x) - 4);
+        if (extra_text[v].empty())
+            ImGui::TextDisabled("%s", v == Broadcasts ? "No broadcasts" : "Awaiting line data");
+        else
+            status_lines(extra_text[v], extra_inks[v], true);
+        return;
+    }
+    if (v == Configuration) {
+        footer.open("Manage Lines", ManageLines);
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+    }
+    if (v == ManageLines) {
+        ImGui::TextColored(fore_yellow, "Active line · %s", live_line.c_str());
+        line_picker(v, known_lines);
+        if (!pbx_lines.empty()) {
+            ImGui::TextColored(fore_yellow, "Workstation PBX Lines");
+            line_picker(v, pbx_lines);
+        }
+        footer.open("Create a Line", CreateLine);
+        footer.open("Manage Agents", ManageAgents);
+        footer.open("Relays", Relays);
+        footer.form("Bring this Line onto a Trunk", Trunk, windows[Trunk].title);
+        return;
+    }
+    if (v == ManageAgents) {
+        ImGui::TextColored(fore_yellow, "Agents on %s", live_line.c_str());
+        footer.form("Add Extension", AddAgent, "Add Extension");
+        if (pbx_label(live_line)) {
+            status_lines(live_topology, topology_colors, true);
+            if (!launchable_extensions.empty()) { divider(); config_form(v, footer); }
+            return;
+        }
+        footer.form("Extension settings", WorkspaceSettings, "Extension settings");
+        footer.form("Relay actors", ClientTools, "List actors");
+        status_lines(live_topology, topology_colors, true);
+        divider();
+        if (!ImGui::CollapsingHeader("Remove a local agent"))
+            return;
+    }
+    config_form(v, footer);
+    if (v == CreateLine && !desk[v].result.empty() && desk[v].result_state == 0) {
+        footer.form("Add Extension", AddAgent, "Add Extension");
+    }
+}
+void draw_views(int width, int height) {
+    for (int index = 0; index < ViewCount; ++index) {
+        View v = static_cast<View>(index);
+        auto &w = desk[v];
+        if (!w.open)
+            continue;
+        const auto &spec = windows[v];
+        std::string name = std::string(" ") + spec.title;
+        const int cols = std::min(spec.width, width - 2), rows = std::min(spec.height, height - 3);
+        ImVec2 size(cols, rows), pos((width - cols - 1) / 2, 1 + (height - 1 - rows) / 2);
+        place_pane(w.layout, pos, size, false, name.c_str());
+        ImGui::SetNextWindowSizeConstraints(ImVec2(30, 6), ImVec2(width - 2, height - 2));
+        if (w.focus) {
+            ImGui::SetNextWindowFocus();
+            ImGui::SetNextWindowCollapsed(false);
+        }
+        bool expanded = begin_pane(
+            name.c_str(), ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse, &w.open);
+        pane_frame(spec.title, expanded, true);
+        if (expanded) {
+            const auto origin = ImGui::GetWindowPos(), bounds = ImGui::GetWindowSize();
+            ImGui::SetCursorPos(ImVec2(3, 2));
+            DialogFooter footer;
+            // Leave a blank row on each side of the navigation strip.
+            const int footer_rows = std::min(w.footer_rows, std::max(1, (int(bounds.y) - 6) / 3));
+            const int bottom = v == Help ? 1 : 2 + 2 * footer_rows;
+            const float inner_width = std::max(1.f, bounds.x - 7);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(1, 0));
+            if (ImGui::BeginChild(
+                    "##body", ImVec2(inner_width, std::max(1.f, bounds.y - 2 - bottom)), false,
+                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_AlwaysUseWindowPadding)) {
+                ImGui::Indent(1);
+                ImGui::PushTextWrapPos(inner_width - 2);
+                if (w.focus && v == Help)
+                    ImGui::SetScrollY(0);
+                pane_body(v, footer);
+                ImGui::PopTextWrapPos();
+                ImGui::Unindent(1);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            if (v != Help) {
+                const float y = origin.y + bounds.y - 3;
+                const float x = origin.x + 2;
+                const float help_x = origin.x + bounds.x - 8;
+                w.footer_rows = footer.draw(x, y, help_x - x - 1, footer_rows);
+                ImGui::SetCursorScreenPos(ImVec2(help_x, y));
+                if (ImGui::Button(" ? ")) {
+                    help_topic = v;
+                    present(Help);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Help for %s", spec.title);
+            }
+        }
+        w.focus = false;
+        ImGui::End();
+    }
+}
+} // namespace
+
+extern "C" void board_action(const char *group, const char *label) {
+    actions.push_back({group, label, {}});
+}
+extern "C" void board_field(const char *label, int kind) {
+    actions.back().fields.emplace_back(label, kind);
+}
+extern "C" void board_extension_shortcut(int key) {
+    const auto &g = *ImGui::GetCurrentContext();
+    if (busy || !g.NavWindow || g.OpenPopupStack.Size) return;
+    if (desk[Trunk].open && g.NavWindow->RootWindow == ImGui::FindWindowByName(" Bring this Line onto a Trunk")) { trunk_shortcut = key; return; }
+    if (desk[WorkspaceSettings].open && g.NavWindow->RootWindow == ImGui::FindWindowByName(" Extension settings")) {
+        settings_shortcut = key;
+        return;
+    }
+    auto *window = ImGui::FindWindowByName(" Add Extension");
+    if (!desk[AddAgent].open || g.NavWindow->RootWindow != window)
+        return;
+    advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace || extension_page == ExtensionPage::WorktreeReady)) ||
+                        (key == 10 && extension_page == ExtensionPage::Review);
+}
+extern "C" int board_extension_task() { return extension_task; }
+extern "C" int board_take_action() {
+    int index = submitted;
+    submitted = -1;
+    return index;
+}
+extern "C" int board_take_cancel() {
+    int c = cancel_requested ? 1 : 0;
+    cancel_requested = false;
+    return c;
+}
+extern "C" void board_clear_secrets(int index) {
+    if (index < 0 || index >= static_cast<int>(actions.size()))
+        return;
+    for (auto &f : actions[index].fields)
+        if (f.secret)
+            f.value.fill(0);
+}
+extern "C" const char *board_value(int i) {
+    const auto &f = actions[last_action].fields.at(i);
+    return f.checkbox ? (f.checked ? "1" : "") : f.value.data();
+}
+extern "C" void board_result(const char *text, int state) {
+    auto &w = desk[result_owner];
+    w.result = text;
+    w.result_state = state;
+    busy = state == 1;
+    if (result_owner == Trunk && !busy)
+        trunk_pending = state == 0 && extension_task == EXT_INSPECT && w.result.find("\nPending plan ") != std::string::npos;
+    if ((result_owner == WorkspaceSettings || result_owner == Trunk) && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
+    if (result_owner == AddAgent && !busy) {
+        if (extension_task == EXT_NEXT) {
+            extension_page = state == 0 ? ExtensionPage::Workspace : ExtensionPage::Assistant;
+            focus_extension_name = state != 0;
+        }
+        if (extension_task == EXT_REVIEW || extension_task == EXT_APPLY) {
+            extension_page = created_worktree ? ExtensionPage::WorktreeReady : ExtensionPage::Workspace;
+            if (state == 0 && extension_task == EXT_REVIEW) extension_page = ExtensionPage::Review;
+            if (state == 0 && extension_task == EXT_APPLY) {
+                auto &workspace = actions[w.action].fields[EXT_WORKSPACE].value;
+                if (std::string(workspace.data()) == "New worktree") {
+                    std::snprintf(workspace.data(), workspace.size(), "Another folder");
+                    created_worktree = true;
+                    extension_page = ExtensionPage::WorktreeReady;
+                    w.result.clear();
+                    extension_submit(EXT_REVIEW);
+                } else extension_page = ExtensionPage::Installed;
+            }
+        }
+    }
+}
+extern "C" void board_lines(const char *lines, const char *relays, const char *client, const char *labels, const char *extensions, const char *pbx, const char *launchable) {
+    attached_dir = client;
+    auto split = [](const char *text, std::vector<std::string> &out) {
+        out.clear();
+        std::istringstream input(text);
+        for (std::string line; std::getline(input, line);)
+            if (!line.empty())
+                out.push_back(line);
+    };
+    split(lines, known_lines);
+    split(pbx, pbx_lines);
+    split(launchable, launchable_extensions);
+    split(relays, relay_lines);
+    split(labels, relay_labels);
+    split(extensions, known_extensions);
+}
+extern "C" void board_extra(int i, const char *text, const char *inks) {
+    extra_text[i] = text;
+    extra_inks[i] = inks;
+}
+extern "C" void board_toggle_view(int i) {
+    if (i < 0 || i >= ViewCount)
+        return;
+    if (i == AddAgent && !desk[i].open) {
+        launch_form(AddAgent, windows[AddAgent].title);
+        return;
+    }
+    if (desk[i].open)
+        desk[i].open = false;
+    else
+        present(static_cast<View>(i));
+}
+extern "C" int board_views() {
+    return (desk[Broadcasts].open ? 1 : 0) | (desk[Roadmaps].open ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
+           (desk[WorkstationBays].open ? 8 : 0) | (std::min(256, roadmap_width) << 8);
+}
+extern "C" void board_help() {
+    auto *window = ImGui::GetCurrentContext()->NavWindow;
+    for (int i = 0; window && i < ViewCount; ++i)
+        if (i != Help && desk[i].open &&
+            window->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
+            help_topic = static_cast<View>(i);
+            present(Help);
+            return;
+        }
+    if (!desk[Help].open) {
+        help_topic = ManageLines;
+        present(Help);
+    }
+}
+extern "C" int board_dismiss() {
+    auto &g = *ImGui::GetCurrentContext();
+    if (!g.NavWindow || g.OpenPopupStack.Size || g.ActiveId)
+        return false;
+    for (int i = 0; i < ViewCount; ++i)
+        if (desk[i].open && g.NavWindow->RootWindow ==
+                                ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
+            if (busy && static_cast<View>(i) == result_owner) {
+                cancel_requested = true;
+                return true;
+            }
+            desk[i].open = false;
+            return true;
+        }
+    return false;
+}
+extern "C" int board_editing() {
+    return ImGui::GetIO().WantTextInput;
+}
+extern "C" void board_key(int code, unsigned int rune) {
+    auto &io = ImGui::GetIO();
+    if (rune)
+        io.AddInputCharacter(rune);
+    if (code > 0 && code < 512) {
+        io.KeysDown[code] = true;
+        io.KeysDownDuration[code] = -1;
+    }
+}
+extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256]) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    auto &io = ImGui::GetIO();
+    io.KeyMap[ImGuiKey_Backspace] = 8;
+    io.KeyMap[ImGuiKey_Enter] = 13;
+    io.KeyMap[ImGuiKey_Escape] = 27;
+    io.KeyMap[ImGuiKey_LeftArrow] = 256;
+    io.KeyMap[ImGuiKey_RightArrow] = 257;
+    io.KeyMap[ImGuiKey_Home] = 258;
+    io.KeyMap[ImGuiKey_End] = 259;
+    io.KeyMap[ImGuiKey_Delete] = 260;
+    io.KeyMap[ImGuiKey_Tab] = 9;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.KeyMap[ImGuiKey_Space] = 32;
+    io.KeyMap[ImGuiKey_UpArrow] = 261;
+    io.KeyMap[ImGuiKey_DownArrow] = 262;
+    io.KeyMap[ImGuiKey_PageUp] = 263;
+    io.KeyMap[ImGuiKey_PageDown] = 264;
+    actions.clear();
+    for (auto &w : desk)
+        w = WindowState{};
+    submitted = last_action = -1;
+    busy = false;
+    cancel_requested = false;
+    ImTui_ImplText_Init();
+    auto &style = ImGui::GetStyle();
+    style.WindowMinSize = ImVec2(18, 5);
+    style.FramePadding = ImVec2(1, 0);
+    style.WindowPadding = ImVec2(3, 1);
+    style.ItemSpacing = ImVec2(1, 0);
+    style.WindowBorderSize = 0;
+    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.04f, 0.06f, 0.09f, 1.0f);
+    style.Colors[ImGuiCol_Border] = fore_blue;
+    style.Colors[ImGuiCol_TextDisabled] = fore_blue;
+    style.Colors[ImGuiCol_TitleBg] = style.Colors[ImGuiCol_WindowBg];
+    style.Colors[ImGuiCol_TitleBgActive] = style.Colors[ImGuiCol_WindowBg];
+    style.Colors[ImGuiCol_TitleBgCollapsed] = style.Colors[ImGuiCol_WindowBg];
+    style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.10f, 0.14f, 0.19f, 1.0f);
+    // ImTUI stores an ANSI cube index per foreground. Recover these distinct
+    // theme inks at the tcell boundary so a truecolor terminal gets exact RGB.
+    for (ImU32 ink :
+         {ImU32(fore_blue), ImU32(fore_red), ImU32(fore_yellow), ImU32(fore_green), ImU32(minimizer_idle),
+          ImU32(minimizer_hover), ImGui::GetColorU32(ImGuiCol_ButtonActive)}) {
+        const unsigned r = (ink >> IM_COL32_R_SHIFT) & 255;
+        const unsigned g = (ink >> IM_COL32_G_SHIFT) & 255;
+        const unsigned b = (ink >> IM_COL32_B_SHIFT) & 255;
+        const auto cube = [](unsigned c) { return (c * 5 + 127) / 255; };
+        foreground[16 + 36 * cube(r) + 6 * cube(g) + cube(b)] = (r << 16) | (g << 8) | b;
+    }
+    screen.reset(new ImTui::TScreen());
+    reset_layout = true;
+    selected_call = 0;
+    wide_sample = unicode_sample;
+    live = false;
+    transcript_width = 0;
+    follow = true;
+    transcript_changed = false;
+    show_topology = false;
+}
+
+extern "C" void board_snapshot(const char *line, const char *error, const char *id,
+                                const char *text, const char *overview, const char *topology, const char *text_inks, const char *overview_inks, const char *topology_inks) {
+    live = true;
+    if (transcript_id != id || live_transcript != text || transcript_inks != text_inks) {
+        transcript_changed = true;
+        transcript_width = 0;
+        live_transcript = text;
+        transcript_inks = text_inks;
+    }
+    if (live_line != line && desk[Compose].action >= 0) {
+        auto &composer = desk[Compose];
+        // A reviewed draft belongs to the Line that was on screen.
+        for (auto &field : actions[composer.action].fields) {
+            field.value.fill(0);
+            field.touched = false;
+        }
+        composer.action = -1;
+        composer.reviewing = false;
+        composer.result.clear();
+    }
+    live_line = line;
+    live_error = error;
+    transcript_id = id;
+    live_overview = overview;
+    live_topology = topology;
+    overview_colors = overview_inks;
+    topology_colors = topology_inks;
+    live_calls.clear();
+}
+
+extern "C" void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress) {
+    live_calls.push_back({id, subject, status, floor, participants, route, progress});
+}
+
+extern "C" int board_selected() { return selected_call; }
+extern "C" void board_select(int index) { selected_call = index; }
+
+extern "C" void board_close() {
+    screen.reset();
+    ImTui_ImplText_Shutdown();
+    ImGui::DestroyContext();
+}
+
+extern "C" int board_frame(int width, int height, float seconds, int mouse_x, int mouse_y,
+                            int mouse_down, float wheel, int toggle_calls, int toggle_chat,
+                            const uint32_t **colors, const uint32_t **glyphs) {
+    if (width * height > screen->nmax) {
+        // The fork's resize frees the color plane only.
+        delete[] screen->str_data;
+        screen->str_data = nullptr;
+    }
+
+    auto &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(width, height);
+    io.DeltaTime = seconds;
+    io.MousePos = ImVec2(mouse_x + 0.5f, mouse_y + 0.5f);
+    io.MouseDown[0] = mouse_down != 0;
+    io.MouseWheel = wheel;
+    ImGui::NewFrame();
+
+    bool quit = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    if (ImGui::BeginMainMenuBar()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_yellow));
+        const bool app_menu = ImGui::BeginMenu("Switchboard");
+        ImGui::PopStyleColor();
+        if (app_menu) {
+            ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_red));
+            quit = ImGui::MenuItem("Quit", "q");
+            ImGui::PopStyleColor();
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Team")) {
+            if (ImGui::MenuItem("Administration", "F2")) present(Team);
+            if (ImGui::MenuItem("Workstation and cards")) { present(Team); team_request = "open-desk"; }
+            if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Actions")) {
+            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, WorkstationPBX, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
+                if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
+                    if (v == AddAgent || v == Trunk) launch_form(v, windows[v].title);
+                    else present(v);
+                }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("View")) {
+            toggle_calls |= ImGui::MenuItem("Toggle Calls", "1");
+            toggle_chat |= ImGui::MenuItem("Toggle Transcript", "2");
+            if (live) {
+                for (int i=0;i<5;++i)
+                    if (ImGui::MenuItem(windows[i].title,
+                                        (std::string("F") + std::to_string(i + 3)).c_str(), desk[i].open))
+                        board_toggle_view(i);
+            }
+            if (live && ImGui::MenuItem("Workstation Bays", nullptr, desk[WorkstationBays].open))
+                board_toggle_view(WorkstationBays);
+            reset_layout |= ImGui::MenuItem("Reset layout");
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::MenuItem("Help", "F1"))
+            board_help();
+        ImGui::EndMainMenuBar();
+    }
+    ImGui::PopStyleVar(2);
+
+    const float left = std::min(36, std::max(18, width / 3));
+    const float pane_height = std::max(5, height - 3);
+    const bool status_right = live && width >= 112;
+    const bool status_below = live && !status_right && height >= 17;
+    const float status_width = status_right ? 38 : left;
+    const float calls_height = status_below ? std::max(7.0f, pane_height / 2) : pane_height;
+    place_pane(calls_layout, ImVec2(0, 2), ImVec2(left, calls_height), toggle_calls, " Calls");
+    const bool calls_expanded = begin_pane(" Calls");
+    pane_frame("Calls", calls_expanded);
+    if (calls_expanded) {
+        clip_pane_content();
+        ImGui::Indent(4);
+        const int count = live ? static_cast<int>(live_calls.size()) : 3;
+        if (live)
+            ImGui::TextDisabled("%d conversation%s", count, count == 1 ? "" : "s");
+        else
+            ImGui::TextDisabled("3 sample calls");
+        divider();
+        if (live && !count && live_error.empty()) {
+            ImGui::TextWrapped("No calls on this line.");
+            if (ImGui::Button("Add Extension"))
+                launch_form(AddAgent, "Add Extension");
+            if (ImGui::Button("Create a Line"))
+                present(CreateLine);
+        }
+        for (int i = 0; i < count; ++i) {
+            const LiveCall sample = live ? LiveCall{} : LiveCall{
+                std::to_string(i), calls[i], "Sample", "",
+                std::string(transcript[i][0]) + " ⇄ " + transcript[i][2], "Demo", ""};
+            const auto &call = live ? live_calls[i] : sample;
+            ImGui::PushID(call.id.c_str());
+            if (ImGui::Selectable("##call", selected_call == i, 0, ImVec2(0, 4)))
+                selected_call = i;
+            if (ImGui::IsItemVisible()) {
+                const auto origin = ImGui::GetItemRectMin();
+                const auto end = ImGui::GetItemRectMax();
+                auto *draw = ImGui::GetWindowDrawList();
+                draw->PushClipRect(origin, end, true);
+                const std::string label = (selected_call == i ? "› " : "☏ ") + call.subject;
+                draw->AddText(origin, ImGui::GetColorU32(i == selected_call ? static_cast<ImVec4>(fore_yellow) : ImGui::GetStyleColorVec4(ImGuiCol_Text)), label.c_str());
+                const ImU32 guide = ImGui::GetColorU32(static_cast<ImVec4>(fore_blue));
+                for (int row = 1; row <= 3; ++row)
+                    draw->AddText(ImVec2(origin.x, origin.y + row), guide, "│");
+                draw->AddText(ImVec2(origin.x + 2, origin.y + 1), ImGui::GetColorU32(static_cast<ImVec4>(fore_blue)), call.participants.c_str());
+                const auto state = call_state(call);
+                draw->AddText(ImVec2(origin.x + 2, origin.y + 2), ImGui::GetColorU32(state_color(call)), state.c_str());
+                draw->AddText(ImVec2(origin.x + 2, origin.y + 3), ImGui::GetColorU32(static_cast<ImVec4>(fore_blue)), call.route.c_str());
+                draw->PopClipRect();
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopClipRect();
+    }
+    ImGui::End();
+
+    place_pane(transcript_layout, ImVec2(left, 2), ImVec2(std::max(18.0f, width - left - 1 - (status_right ? status_width : 0)), pane_height),
+               toggle_chat, " Transcript");
+    const bool transcript_expanded = begin_pane(" Transcript", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    pane_frame("Transcript", transcript_expanded);
+    if (transcript_expanded) {
+        clip_pane_content();
+        ImGui::Indent(4);
+        if (live) {
+            if (!live_error.empty())
+                ImGui::TextColored(fore_red, "%s", live_error.c_str());
+            if (selected_call >= 0 && selected_call < static_cast<int>(live_calls.size())) {
+                const auto &call = live_calls[selected_call];
+                ImGui::TextColored(fore_yellow, "%s", call.subject.c_str());
+                ImGui::TextColored(fore_blue, "%s", call.participants.c_str());
+                ImGui::TextColored(state_color(call), "%s · %s", call.route.c_str(), call_state(call).c_str());
+                // Korre Audio Queue's SHF switch: a separate lamp beside a fixed button.
+                const auto lamp_pos = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(1, ImGui::GetTextLineHeight()));
+                ImGui::SameLine(0, 0);
+                ImGui::PushStyleColor(ImGuiCol_Button, static_cast<ImVec4>(ImColor(80, 80, 80)));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, static_cast<ImVec4>(ImColor(120, 120, 120)));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, static_cast<ImVec4>(ImColor(71, 167, 169)));
+                if (ImGui::Button(" Follow ")) {
+                    follow = !follow;
+                    transcript_changed = true;
+                }
+                ImGui::PopStyleColor(3);
+                divider();
+                if (begin_conversation()) {
+                    if (call.id != transcript_id)
+                        ImGui::TextDisabled("Loading transcript...");
+                    else if (live_transcript.empty())
+                        ImGui::TextDisabled("No entries");
+                    else
+                        draw_transcript();
+                    if (call.id == transcript_id) {
+                        // ImGui applies wheel/scrollbar input when the child begins. Only
+                        // user scrolling here changes Follow; a refresh may also move ScrollMax.
+                        auto *body = ImGui::GetCurrentWindow();
+                        const auto &g = *ImGui::GetCurrentContext();
+                        const bool wheeling = wheel != 0 && g.WheelingWindow == body;
+                        const bool dragging = g.ActiveId == ImGui::GetWindowScrollbarID(body, ImGuiAxis_Y);
+                        if (wheeling || dragging) {
+                            const bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 0.5f;
+                            follow = at_bottom && !(wheeling && wheel > 0);
+                        }
+                        if (follow && transcript_changed)
+                            ImGui::SetScrollHereY(1.0f);
+                        transcript_changed = false;
+                    }
+                }
+                ImGui::EndChild();
+                // Paint after input so the lamp reflects the scroll position in this frame.
+                ImGui::GetWindowDrawList()->AddText(lamp_pos, follow ? fore_green : fore_red, "█");
+            } else {
+                ImGui::TextDisabled("No conversation selected");
+            }
+        } else {
+            ImGui::TextColored(fore_yellow, "%s", calls[selected_call]);
+            divider();
+            if (begin_conversation()) {
+                for (int i = 0; i < 4; ++i) {
+                    const char *line = transcript[selected_call][i];
+                    if (i % 2 == 0) {
+                        if (i != 0)
+                            ImGui::Spacing();
+                        ImGui::TextColored(i == 0 ? fore_blue : fore_green, "%s", line);
+                    } else {
+                        ImGui::TextUnformatted(line ? line : wide_sample.c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+        }
+        ImGui::PopClipRect();
+    }
+    ImGui::End();
+    if (status_right || status_below) {
+        const ImVec2 status_pos = status_right ? ImVec2(width - status_width - 1, 2)
+                                               : ImVec2(0, 2 + calls_height);
+        const ImVec2 status_size(status_width, status_right ? pane_height : pane_height - calls_height);
+        place_pane(status_layout, status_pos, status_size, false, " Line status");
+        const bool expanded = begin_pane(" Line status");
+        pane_frame("Line status", expanded);
+        if (expanded) {
+            clip_pane_content();
+            ImGui::Indent(4);
+            ImGui::TextColored(fore_blue, "%s", live_line.c_str());
+            if (!live_error.empty())
+                ImGui::TextColored(fore_red, "%s", live_error.c_str());
+            if (!live_topology.empty() && ImGui::BeginCombo("##status", show_topology ? "Topology" : "Overview")) {
+                if (ImGui::Selectable("Overview", !show_topology))
+                    show_topology = false;
+                if (ImGui::Selectable("Topology", show_topology))
+                    show_topology = true;
+                ImGui::EndCombo();
+            }
+            divider();
+            if (show_topology && !live_topology.empty()) status_lines(live_topology, topology_colors);
+            else status_lines(live_overview, overview_colors, pbx_label(live_line));
+            ImGui::PopClipRect();
+        }
+        ImGui::End();
+    }
+    if (live) draw_views(width,height);
+    reset_layout = false;
+
+    ImGui::Render();
+    ImTui_ImplText_RenderDrawData(ImGui::GetDrawData(), screen.get());
+    *colors = screen->data;
+    *glyphs = screen->str_data;
+    std::fill_n(io.KeysDown,IM_ARRAYSIZE(io.KeysDown),false);
+    return quit;
+}
+
+extern "C" void board_team_assistant(const char *line, const char *name) {
+    if (!*line || !*name || (busy && result_owner == AddAgent)) return;
+    launch_form(AddAgent, "Add Extension");
+    const int index = desk[AddAgent].action;
+    if (index < 0) return;
+    auto &fields = actions[index].fields;
+    const std::string label = std::string("PBX · ") + line;
+    if (std::find(pbx_lines.begin(), pbx_lines.end(), label) == pbx_lines.end())
+        pbx_lines.push_back(label);
+    std::snprintf(fields[EXT_LINE].value.data(), fields[EXT_LINE].value.size(), "%s", label.c_str());
+    std::snprintf(fields[EXT_NAME].value.data(), fields[EXT_NAME].value.size(), "%s", name);
+    focus_extension_name = false;
+    desk[Team].open = false;
+}
+extern "C" void board_team_open() { present(Team); }
+extern "C" int board_team_visible() { return desk[Team].open; }
+extern "C" const char *board_team_command() { return team_request.c_str(); }
+extern "C" const char *board_team_value(int i) { return i >= 0 && i < int(team_fields.size()) ? team_fields[i].value.data() : nullptr; }
+extern "C" void board_team_sent(int waiting) { team_request.clear(); team_waiting = waiting; }
+extern "C" void board_team_reset(const char *title, const char *detail, const char *error, const char *copy, int unlocked) {
+    team_scrub_fields(); team_fields.clear(); team_buttons.clear();
+    team_wipe(team_detail); team_wipe(team_copy);
+    team_title = title; team_detail = detail; team_error = error; team_copy = copy;
+    team_unlocked = unlocked; team_waiting = false; team_request.clear();
+}
+extern "C" void board_team_field(const char *label, const char *value, int secret) {
+    TeamField f{}; f.label=label; f.secret=secret;
+    std::snprintf(f.value.data(), f.value.size(), "%s", value); team_fields.push_back(f);
+}
+extern "C" void board_team_button(const char *id, const char *label) { team_buttons.emplace_back(id,label); }
