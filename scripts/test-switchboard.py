@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -12,14 +13,21 @@ import tempfile
 import termios
 import time
 
+from terminal_screen import terminal_rows
+
+
 binary = str(Path(sys.argv[1]).resolve())
 evidence = Path(sys.argv[2]).resolve()
 evidence.mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
+with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStack() as cleanup:
     root = Path(tmp)
-    env = dict(os.environ, YIP_ROOT=str(root/'line'), YIP_HOME=str(root/'home'),
-               YIP_LINE='isolated-ui-fixture', TERM='xterm-256color')
+    env = dict(os.environ, HOME=str(root), YIP_ROOT=str(root/'line'), YIP_HOME=str(root/'home'),
+               YIP_V2_HOME=str(root/'v2'), YIP_LINE='isolated-ui-fixture', TERM='xterm-256color')
     env.pop('NO_COLOR', None)
+    env.pop('YIP_SWITCHBOARD_PBX', None)
+    programs = root/'test-programs'
+    programs.mkdir()
+    env['PATH'] = str(programs) + os.pathsep + env['PATH']
     def cli(*args, body=None):
         return subprocess.run([binary, *args], input=body, text=True, env=env,
                               cwd=root, check=True, capture_output=True).stdout
@@ -28,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
     cli('call', '--as', 'fixture-a', 'fixture-c', 'Second call', body='A second selectable conversation.')
     before_turns = list((root/'line/calls').glob('*/turns/*.md'))
     results = []
-    for mode in ['quit', 'signal']:
+    for mode in ['quit', 'signal', 'native', 'native-signal']:
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 44, 160, 0, 0))
         saved = termios.tcgetattr(slave)
@@ -37,15 +45,20 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         report=root/(mode+'-terminal.json')
         pidfile=root/(mode+'-pid')
-        launcher = """import json,subprocess,sys,termios
+        launcher = """import fcntl,json,subprocess,sys,termios
 +from pathlib import Path
 +before=termios.tcgetattr(0)
-+p=subprocess.Popen([sys.argv[1],'switchboard','--by','test-operator'])
++p=subprocess.Popen([sys.argv[1],'switchboard','--reference','--by','test-operator'])
 +Path(sys.argv[3]).write_text(str(p.pid))
 +rc=p.wait()
++# Darwin resolves its transient PENDIN flag on the next input-queue query.
++# This observes the queue without consuming any of the caller's keystrokes.
++if sys.platform == 'darwin': fcntl.ioctl(0,termios.FIONREAD,bytes(4))
 +Path(sys.argv[2]).write_text(json.dumps(dict(rc=rc,restored=before==termios.tcgetattr(0))))
 +sys.exit(rc)
 +""".replace('\n+','\n')
+        if mode.startswith('native'):
+            launcher = launcher.replace(",'--reference'", "")
         child = subprocess.Popen([sys.executable,'-c',launcher,binary,str(report),str(pidfile)],
                                  stdin=slave, stdout=slave, stderr=slave, env=env,
                                  cwd=root, preexec_fn=setup)
@@ -62,23 +75,30 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                     if not chunk:
                         break
                     output.extend(chunk)
+        def wait_for(condition, description, timeout=10):
+            deadline = time.monotonic() + timeout
+            while not condition():
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    (evidence/(mode+'-failure.txt')).write_text('\n'.join(terminal_rows(output,160,44)))
+                    raise AssertionError(f"{mode}: waiting for {description}; last output {output[-1500:]!r}")
+                drain(.05)
         try:
-            drain(1)
-            assert b'SWITCHBOARD' in output, output[-2000:]
-            assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output
+            wait_for(lambda: b'SWITCHBOARD' in output.upper(), 'Switchboard to open')
+            if not mode.startswith('native'):
+                assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output
             def screen():
                 rows = {}
                 for row, line in re.findall(rb'\x1b\[(\d+);1H(.*?)\x1b\[K', bytes(output), re.S):
                     rows[int(row)] = re.sub(rb'\x1b\[[0-9;]*m', b'', line).decode()
                 return rows
             if mode == 'quit':
-                assert 'floor: fixture-c' in ''.join(screen().values())
+                wait_for(lambda: 'floor: fixture-c' in ''.join(screen().values()), 'both conversations to load')
                 expected = screen()[12][:27].strip()
                 # SGR click on the second conversation, delivered in fragments.
-                for fragment in [b'\x1b', b'[<0;', b'4;11', b'M']:
+                for fragment in [b'\x1b[', b'<0;', b'4;11', b'M']:
                     os.write(master, fragment)
                     drain(.015)
-                assert screen()[3].strip() == expected, (expected, screen()[3])
+                wait_for(lambda: screen().get(4, '').strip() == expected, f'selected title {expected!r}')
                 os.write(master, b'r')
                 for byte in 'UI fixture café界'.encode():
                     os.write(master, bytes([byte]))
@@ -88,12 +108,11 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                 os.write(master, b'\x1b[<0;4;8M\x1b[<65;150;10M')
                 drain(.1)
                 os.write(master, b'\r')
-                drain(.2)
+                wait_for(lambda: any((root/'line/calls').glob('*/notes/*.md')), 'ratification note')
                 notes = list((root/'line/calls').glob('*/notes/*.md'))
                 assert len(notes)==1 and 'UI fixture café界' in notes[0].read_text()
                 os.write(master, b'rdiscard this\x1b')
-                drain(.2)
-                assert 'ratify as' not in screen()[43]
+                wait_for(lambda: 'ratify as' not in screen()[43], 'ratification prompt to close')
                 for fragment in [b'\x1b', b'[', b'A']:
                     os.write(master, fragment)
                     drain(.03)
@@ -102,32 +121,374 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                 cli('broadcast','regroup','--to','fixture-a,fixture-b','--by','test-operator',body='Regroup for the next milestone.')
                 broadcast = json.loads(next((root/'line/broadcasts').glob('*.json')).read_text())
                 cli('api','broadcast_reply',json.dumps(dict(id=broadcast['id'],body='The checkpoint is complete.')),'--as','fixture-b')
-                drain(2.3)
+                wait_for(lambda: any('BROADCAST / regroup' in line[:27] for line in screen().values()),
+                         'new broadcast in the call list')
                 rows=screen()
                 row=next(row for row,text in rows.items() if 'BROADCAST / regroup' in text[:27])
                 os.write(master, ('\x1b[<0;4;%dM'%row).encode())
                 drain(.2)
                 os.write(master,b'g')
-                drain(.2)
+                wait_for(lambda: 'The checkpoint is complete.' in '\n'.join(screen().values()), 'broadcast reply')
                 current='\n'.join(screen().values())
                 assert 'RECIPIENTS' in current and 'REPLY' in current and 'The checkpoint is complete.' in current, current
                 assert b'\x1b[38;5;183m' in output and b'\x1b[38;5;117m' in output
                 (evidence/'broadcast-frame.txt').write_text(current)
                 # Grouped view and narrow conversation list retain broadcasts.
                 os.write(master,b'4')
-                drain(.2)
-                assert 'BROADCASTS / b' in '\n'.join(screen().values())
+                wait_for(lambda: 'BROADCASTS / b' in '\n'.join(screen().values()), 'grouped broadcast view')
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
                 os.kill(int(pidfile.read_text()),signal.SIGWINCH)
                 drain(.3)
                 os.write(master,b'2jj1q')
+            elif mode == 'native':
+                for key,label in [(b'\x1bOR',b'Line topology'),(b'\x1bOS',b'Relays'),(b'\x1b[15~',b'Broadcasts'),(b'\x1b[17~',b'Roadmaps'),(b'\x1b[18~',b'Configuration')]:
+                    os.write(master,key)
+                    def window_open():
+                        return any(label.decode() in row for row in terminal_rows(output, 160, 44))
+                    wait_for(window_open, f'{label.decode()} to open')
+                    os.write(master,key)
+                    drain(.15)
+                def click_label(label, row_offset=0):
+                    rows = terminal_rows(output, 160, 44)
+                    y, row = next((y, row) for y, row in enumerate(rows) if label in row)
+                    x = row.index(label) + len(label) // 2 + 1
+                    for suffix in ('M', 'm'):
+                        os.write(master, f'\x1b[<0;{x};{y+1+row_offset}{suffix}'.encode())
+                        drain(.12)
+
+                # Install from the real terminal using only the keyboard. F9
+                # must stop at Review even if another F9 arrives there.
+                def extension_text(label):
+                    return any(label in row for row in terminal_rows(output, 160, 44))
+
+                os.write(master,b'\x1bOQ')  # F2 opens Team administration.
+                wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')
+                click_label('Create an admin vault')
+                wait_for(lambda: extension_text('Repeat master password'), 'masked admin creation form')
+                click_label('Master password', 1)
+                os.write(master,b'board-test-password')
+                drain(.2)
+                click_label('Repeat master password', 1)
+                os.write(master,b'board-test-password')
+                drain(.2)
+                assert not extension_text('board-test-password')
+                click_label('Create vault')
+                wait_for(lambda: extension_text('Install a relay'), 'unlocked Team page')
+                click_label('Lock admin')
+                wait_for(lambda: extension_text('Unlock this desk'), 'locked Team page')
+                os.write(master,b'\x1b')
+                drain(.3)
+
+                os.write(master, b'\x1b[19~')  # F8 opens Add Extension
+                wait_for(lambda: extension_text('Name others will call'), 'extension name field')
+                drain(.2)  # focus is applied on the next ImGui frame
+                os.write(master, b'pty-extension')
+                wait_for(lambda: extension_text('pty-extension'), 'typed extension name')
+                os.write(master, b'\x1b[20~')
+                wait_for(lambda: extension_text('Where will this assistant work?'), 'extension workspace')
+                os.write(master, b'\x1b[20~')
+                wait_for(lambda: extension_text('Apply (F10)'), 'reviewed extension install')
+                os.write(master, b'\x1b[20~')
+                drain(.2)
+                assert extension_text('Apply (F10)') and not (root/'.mcp.json').exists()
+                os.write(master, b'\x1b[21~')
+                wait_for(lambda: extension_text('Installed: pty-extension'), 'installed extension')
+                assert (root/'.claude'/'settings.local.json').is_file()
+                assert json.loads((root/'.mcp.json').read_text())['mcpServers']['yip']['args'] == [
+                    'serve', '--as', 'pty-extension', '--line', 'isolated-ui-fixture']
+                os.write(master, b'\x1b[19~')
+                wait_for(lambda: not extension_text('Add another Extension'), 'extension wizard to close')
+
+                assert (root/'AGENTS.md').is_file() and (root/'CLAUDE.local.md').is_file()
+                registration = (root/'.mcp.json').read_bytes()
+                click_label('Actions')
+                wait_for(lambda: extension_text('Manage Agents'), 'agent management menu entry')
+                click_label('Manage Agents')
+                wait_for(lambda: extension_text('Extension settings'), 'agent settings launcher')
+                click_label('Extension settings')
+                wait_for(lambda: extension_text('Registered extension'), 'registered extension selector')
+                if not extension_text('Inspect saved settings'):
+                    click_label('Choose an extension')
+                    drain(.2)
+                    click_label('pty-extension')
+                wait_for(lambda: extension_text('Inspect saved settings'), 'registered extension controls')
+                click_label('Inspect saved settings')
+                wait_for(lambda: extension_text('Project instructions: local'), 'saved local mode')
+                click_label('Project instructions', row_offset=1)
+                wait_for(lambda: extension_text('Copy instructions myself'), 'instruction choices')
+                click_label('Copy instructions myself')
+                os.write(master,b'\x1b[20~')  # F9 reviews the focused settings window
+                wait_for(lambda: extension_text('Apply settings'), 'settings preview')
+                assert (root/'AGENTS.md').is_file()
+                os.write(master,b'\x1b[20~')
+                drain(.2)
+                assert extension_text('Apply settings') and (root/'AGENTS.md').exists()
+                os.write(master,b'\x1b[21~')  # F10 applies the reviewed settings
+                wait_for(lambda: extension_text('Saved workspace settings.'), 'saved settings')
+                assert not (root/'AGENTS.md').exists() and not (root/'CLAUDE.local.md').exists()
+                assert (root/'.mcp.json').read_bytes() == registration
+                (evidence/'extension-settings.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                os.write(master,b'\x1b')
+                drain(.3)
+
+                for title, field in [('Set up a relay', 'Public HTTPS URL'),
+                                     ('Invite a workstation', 'Workstation name'),
+                                     ('Join a line', 'Pairing ticket from operator'),
+                                     ('Bring this Line onto a Trunk', 'Enrolled client directory'),
+                                     ('Workstation PBX', 'PBX Line')]:
+                    click_label('Actions')
+                    wait_for(lambda: any(title in row for row in terminal_rows(output,160,44)),
+                             f'{title} menu entry')
+                    click_label(title)
+                    wait_for(lambda: any(field in row for row in terminal_rows(output,160,44)),
+                             f'{title} first step')
+                    (evidence/(title.replace(' ', '-')+'.txt')).write_text(
+                        '\n'.join(terminal_rows(output,160,44)))
+                    if title == 'Workstation PBX':
+                        cleanup.callback(cli, 'pbx', 'stop')
+                        click_label(field, row_offset=1)
+                        os.write(master, b'fixture-pbx')
+                        wait_for(lambda: extension_text('fixture-pbx'), 'offline Line name')
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'offline Line review')
+                        assert not (root/'v2'/'lines'/'fixture-pbx').exists()
+                        click_label('Apply')
+                        wait_for(lambda: extension_text('Next step'), 'created offline Line', timeout=90)
+                        click_label('Next step')
+                        wait_for(lambda: extension_text('Extension name'), 'add PBX Extension')
+                        assert extension_text('fixture-pbx')
+                        assert 'fixture-pbx' in cli('pbx', 'line', 'list')
+                        # Use the ordinary F8 wizard on the selected PBX Line.
+                        os.write(master, b'\x1b[19~')
+                        wait_for(lambda: extension_text('Name others will call'), 'PBX wizard name')
+                        drain(.2)
+                        os.write(master, b'deskA')
+                        warn = 'Use lowercase. Try "deska".'
+                        wait_for(lambda: extension_text(warn), 'live PBX name warning before F9')
+                        rows = terminal_rows(output, 160, 44)
+                        name_row = next(i for i, row in enumerate(rows) if 'Name others will call' in row)
+                        assert warn in rows[name_row - 1] and 'deskA' in rows[name_row + 1]
+                        (evidence/'pbx-name-warning.txt').write_text('\n'.join(rows))
+                        os.write(master, b'\x1b[20~')
+                        drain(.2)
+                        assert extension_text('Assistant and line') and not extension_text('Where will this assistant work?')
+                        assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
+                        os.write(master, b'\x1bOF')  # End clears the selection before Backspace.
+                        drain(.15)
+                        os.write(master, b'\x7f')
+                        wait_for(lambda: not extension_text(warn) and not extension_text('deskA'), 'live correction')
+                        assert 'Name others will call' in terminal_rows(output, 160, 44)[name_row]
+                        os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Where will this assistant work?'), 'PBX workspace')
+                        # Set up a linked checkout from the main checkout and keep the selected runtime.
+                        subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+                        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                                        'commit', '--allow-empty', '-qm', 'base'], cwd=root, env=env, check=True)
+                        click_label('Where will this assistant work?', row_offset=1)
+                        click_label('New worktree')
+                        wait_for(lambda: extension_text('New worktree path'), 'new worktree field')
+                        click_label('New worktree path', row_offset=1)
+                        os.write(master, b'desk-wt')
+                        click_label('Wakeup', row_offset=1)
+                        click_label('Live Channels')
+                        os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Create worktree (F10)'), 'review worktree creation')
+                        worktree = root/'desk-wt'
+                        assert not worktree.exists()
+                        admin = root/'v2'/'admin.key'
+                        offline = root/'offline-admin'
+                        # The extra Trunk rehearsal also covers a transient post-creation review failure.
+                        if len(sys.argv) > 3:
+                            admin.rename(offline)
+                        try:
+                            os.write(master, b'\x1b[21~')
+                            if offline.exists():
+                                wait_for(lambda: extension_text('Retry Extension review') and extension_text('admin.key'),
+                                         'resume after review failure')
+                                assert (worktree/'.git').is_file()
+                                assert not extension_text('Where will this assistant work?')
+                        finally:
+                            if offline.exists():
+                                offline.rename(admin)
+                        if len(sys.argv) > 3:
+                            os.write(master, b'\x1b[20~')
+                        wait_for(lambda: extension_text('Apply (F10)') and extension_text('Worktree created:'), 'Extension review in new checkout')
+                        assert extension_text('claude-channels') and extension_text('desk-wt')
+                        assert not extension_text('Where will this assistant work?')
+                        (evidence/'worktree-extension-review.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        assert 'desk' not in cli('pbx', 'line', 'info', 'fixture-pbx')
+                        os.write(master, b'\x1b[21~')
+                        wait_for(lambda: extension_text('Installed: desk on') and extension_text('Launch assistant'), 'managed Extension ready')
+                        assert (root/'.mcp.json').read_bytes() == registration
+                        assert '--channels' in json.loads((worktree/'.mcp.json').read_text())['mcpServers']['yip']['args']
+                        assert 'delivery_ack' in (worktree/'AGENTS.md').read_text()
+                        cli('pbx', 'ext', 'add', 'fixture-pbx', 'caller')
+                        cli('pbx', 'ext', 'bind', 'fixture-pbx', 'caller', '--out', str(root/'caller'))
+                        cli('pbx', 'call', 'desk', 'Morning check', '--session', str(root/'caller'),
+                            body='The copper bell rang twice.')
+                        for _ in range(12):
+                            os.write(master, b'\x1b')
+                            drain(.14)
+                        wait_for(lambda: extension_text('The copper bell rang twice.'), 'PBX main transcript')
+                        assert extension_text('Morning check') and extension_text('caller')
+                        right = '\n'.join(row[122:] for row in terminal_rows(output,160,44))
+                        for detail in ('ON THE LINE', 'caller  bound', 'desk  bound', 'Live Channels', 'desk-wt'):
+                            assert detail in right, (detail, right)
+                        (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        click_label('View')
+                        wait_for(lambda: extension_text('Workstation Bays'), 'Bays on View menu')
+                        click_label('Workstation Bays')
+                        wait_for(lambda: extension_text('shared build capacity') and extension_text('FREE'), 'live workstation Bay')
+                        lease=cli('pbx','hold','workstation','Check the receiver','--session',str(root/'caller'))
+                        ticket=lease.strip().split('ticket ')[1]
+                        wait_for(lambda: extension_text('HELD by fixture-pbx/caller'), 'Bay holder updates in native pane')
+                        (evidence/'pbx-bays.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        cli('pbx','release','workstation',ticket,'--session',str(root/'caller'))
+                        wait_for(lambda: extension_text('FREE') and not extension_text('HELD by fixture-pbx/caller'), 'Bay release updates')
+                        click_label('Manage Bays')
+                        wait_for(lambda: extension_text('Bay name') and extension_text('Description'), 'Bay setup form')
+                        click_label('Bay name',1)
+                        os.write(master,b'camera')
+                        wait_for(lambda: extension_text('camera'), 'entered Bay name')
+                        click_label('Description',1)
+                        os.write(master,b'Camera fixture')
+                        wait_for(lambda: extension_text('Camera fixture'), 'entered Bay description')
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'review Bay creation')
+                        assert 'camera' not in cli('pbx','bay','list')
+                        click_label('Apply')
+                        wait_for(lambda: extension_text('Bay ready: camera'), 'Bay creation result')
+                        assert 'Camera fixture' in cli('pbx','bay','list','camera')
+                        os.write(master,b'\x1b')
+                        drain(.25)
+                        cli('pbx','roadmap','post','--session',str(root/'caller'),
+                            body=json.dumps({'arc':'Copper relay trial','stations':[{'name':'First call'}],'active':'First call'}))
+                        os.write(master, b'\x1b[17~')  # F6, Roadmaps
+                        wait_for(lambda: extension_text('Copper relay trial'), 'PBX roadmap on screen')
+                        cli('pbx','roadmap','at','First call','--note','Copper signal clear','--session',str(root/'caller'))
+                        wait_for(lambda: extension_text('Copper signal clear'), 'open roadmap updates without a turn')
+                        os.write(master, b'\x1b[17~')
+                        cli('pbx','line','broadcast','fixture-pbx','--kind','briefing','--id','bell','--to','desk',
+                            body='Please check the copper receiver.')
+                        os.write(master, b'\x1b[15~')  # F5, Broadcasts
+                        wait_for(lambda: extension_text('Please check the copper receiver.'), 'PBX broadcast on screen')
+                        click_label('Compose broadcast')
+                        wait_for(lambda: extension_text('Broadcast ID') and extension_text('fixture-pbx'), 'PBX operator compose')
+                        (evidence/'pbx-compose.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        for _ in range(3):
+                            os.write(master, b'\x1b')
+                            drain(.15)
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Manage Lines'), 'Manage Lines menu')
+                        click_label('Manage Lines')
+                        wait_for(lambda: extension_text('Workstation PBX Lines'), 'line picker')
+                        click_label('isolated-ui-fixture')
+                        wait_for(lambda: extension_text('Active line · isolated-ui-fixture'), 'return to local Line')
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Create a Line'), 'create menu')
+                        click_label('Create a Line')
+                        wait_for(lambda: extension_text('Workstation PBX Line') and extension_text('Line name'), 'default new Line route')
+                        click_label('Line name', row_offset=1)
+                        os.write(master,b'isolated-ui-fixture')
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'review namesake')
+                        click_label('Apply')
+                        wait_for(lambda: extension_text('Local Line isolated-ui-fixture'), 'created PBX namesake', timeout=90)
+                        assert 'isolated-ui-fixture' in cli('pbx','line','list').splitlines()
+                        for _ in range(8):
+                            os.write(master, b'\x1b')
+                            drain(.14)
+                        wait_for(lambda: extension_text('PBX · isolated-ui-fixture') and extension_text('No calls on this line'), 'namesake isolation')
+                        click_label('Actions')
+                        wait_for(lambda: extension_text('Manage Lines'), 'line menu')
+                        click_label('Manage Lines')
+                        wait_for(lambda: extension_text('PBX · fixture-pbx'), 'return to PBX selection')
+                        click_label('PBX · fixture-pbx')
+                        wait_for(lambda: extension_text('Active line · PBX · fixture-pbx'), 'original PBX Line')
+                        click_label('Bring this Line onto a Trunk')
+                        wait_for(lambda: extension_text('Enrolled client directory'), 'native PBX Trunk form')
+                        click_label('Status')
+                        wait_for(lambda: extension_text('Local routing · fixture-pbx'), 'native PBX Trunk status')
+                        (evidence/'pbx-trunk-status.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        os.write(master,b'\x1b')
+                        drain(.3)
+
+                        click_label('Manage Agents')
+                        wait_for(lambda: extension_text('Registered Extension'), 'saved PBX launch')
+                        assert extension_text('desk')
+                        # This provider records just the handoff path and exits.
+                        # The PTY wrapper below also checks terminal restoration.
+                        provider = programs/'claude'
+                        provider.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+cfg=json.loads(sys.argv[2])['mcpServers']['yip']
+session=Path(cfg['args'][cfg['args'].index('--session')+1])
+assert sys.argv[1]=='--mcp-config' and json.loads(session.read_text())['extension']=='desk'
+assert sys.argv[3]=='--allowedTools'
+settings=json.loads(Path('.claude/settings.local.json').read_text())
+assert settings['enabledMcpjsonServers']==['yip']
+assert set(sys.argv[4].split(','))==set(settings['permissions']['allow'])
+assert sys.argv[5:]==['--dangerously-load-development-channels','server:yip']
+Path(os.environ['HOME'],'launched').write_text(os.getcwd())
+""")
+                        provider.chmod(0o700)
+                        click_label('Review')
+                        wait_for(lambda: extension_text('Apply'), 'saved launch review')
+                        click_label('Apply')
+                        wait_for(lambda: (root/'launched').exists(), 'provider handoff')
+                        assert os.path.samefile((root/'launched').read_text(),worktree)
+                    if title == 'Bring this Line onto a Trunk':
+                        click_label('Status')
+                        wait_for(lambda: extension_text('Local routing'), 'Trunk status before cutover')
+                        if len(sys.argv) > 3:
+                            # The Go fixture owns this enrolled, disposable loopback client.
+                            click_label(field, row_offset=1)
+                            os.write(master, os.fsencode(sys.argv[3]))
+                            drain(.3)
+                            os.write(master, b'\x1b[20~')
+                            wait_for(lambda: extension_text('Connect Line (F10)'), 'verified Trunk plan')
+                            assert not (root/'line/ldr.json').exists()
+                            (evidence/'trunk-review.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                            os.write(master, b'\x1b[21~')
+                            wait_for(lambda: (root/'line/ldr.json').is_file(), 'complete routing manifest')
+                            wait_for(lambda: extension_text('Routing generation 1'), 'Trunk commit result')
+                            manifest = json.loads((root/'line/ldr.json').read_text())
+                            assert manifest['actors']['pty-extension'] == 'pty-extension'
+                            archived_id = next((root/'line/calls').glob('*/notes/*.md')).parents[1].name
+                            assert 'UI fixture café界' in cli('trunk','archive','--call',archived_id)
+                            cli('ldr','detach')
+                    if title == 'Join a line':
+                        click_label(field, row_offset=1)
+                        os.write(master, b'yip-pair://secret-check')
+                        drain(.2)
+                        rendered = '\n'.join(terminal_rows(output,160,44))
+                        assert 'secret-check' not in rendered, rendered
+                        click_label('Review')
+                        wait_for(lambda: any('[redacted]' in row for row in terminal_rows(output,160,44)),
+                                 'redacted pairing ticket review')
+                        assert 'secret-check' not in '\n'.join(terminal_rows(output,160,44))
+                        click_label('Back')
+                    if title == 'Set up a relay':
+                        click_label(field, row_offset=1)
+                        os.write(master, b'https://localhost:8443')
+                        wait_for(lambda: any('localhost:8443' in row for row in terminal_rows(output,160,44)),
+                                 'host URL to appear')
+                        click_label('Review')
+                        wait_for(lambda: any('Apply' in row for row in terminal_rows(output,160,44)),
+                                 'host identity review')
+                        click_label('Apply')
+                        bundle = root/'.yip-ldr/relay-host/share/host.yip'
+                        wait_for(bundle.exists, 'host identity bundle')
+                        assert json.loads(bundle.read_text())['url'] == 'https://localhost:8443'
             else:
                 os.kill(int(pidfile.read_text()),signal.SIGTERM)
             drain(.5)
             rc=child.wait(timeout=5)
             assert rc==0, rc
             assert json.loads(report.read_text())['restored'], 'terminal mode not restored'
-            assert b'\x1b[?1006l' in output and b'\x1b[?1000l' in output
+            if not mode.startswith('native'):
+                assert b'\x1b[?1006l' in output and b'\x1b[?1000l' in output
             assert b'\x1b[?1049l' in output and b'\x1b[?25h' in output
             assert len(list((root/'line/calls').glob('*/turns/*.md')))==len(before_turns)
             (evidence/f'pty-{mode}.ansi').write_bytes(output)
@@ -137,6 +498,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-') as tmp:
                 if pidfile.exists():
                     try: os.kill(int(pidfile.read_text()),signal.SIGTERM)
                     except ProcessLookupError: pass
+                drain(.6)
                 child.wait(timeout=5)
             os.close(master)
             os.close(slave)

@@ -129,8 +129,42 @@ func agyFiles(root, bin, line, agent string, remove bool) error {
 				return fmt.Errorf("%s serves %q, not %q", pluginDir, owner, agent)
 			}
 		}
-		if err := os.RemoveAll(pluginDir); err != nil && !os.IsNotExist(err) {
-			return err
+		// Remove the four plugin files Yip supplies. A checkout may contain
+		// user notes or other assets in the same directory.
+		files := []string{"rules/AGENTS.md", "hooks.json", "mcp_config.json", "plugin.json"}
+		for _, name := range files {
+			if _, err := readWorkspaceFile(filepath.Join(pluginDir, name)); err != nil {
+				return err
+			}
+		}
+		for _, name := range files {
+			if err := os.Remove(filepath.Join(pluginDir, name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		for _, dir := range []string{filepath.Join(pluginDir, "rules", ".tmp"), filepath.Join(pluginDir, "rules"), filepath.Join(pluginDir, ".tmp"), pluginDir} {
+			st, err := os.Lstat(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !st.IsDir() {
+				continue
+			}
+			entries, err := os.ReadDir(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if len(entries) == 0 {
+				if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
 		}
 		return nil
 	}
@@ -295,8 +329,8 @@ func AgyDoctor(root string) error {
 	if !hasAgyFlag || agent == "" {
 		return fmt.Errorf("Antigravity MCP args incomplete (expected `serve --agy ... --as NAME`); re-run yip install --runtime agy")
 	}
-	if pluginLine != "" && os.Getenv("YIP_ROOT") == "" {
-		activeLine = slugify(pluginLine)
+	if err := resolveDoctorLine(pluginLine, filepath.Join(pluginDir, "mcp_config.json")); err != nil {
+		return err
 	}
 
 	hookMap, err := readJSON(filepath.Join(pluginDir, "hooks.json"))
@@ -342,8 +376,15 @@ func AgyDoctor(root string) error {
 	if err != nil {
 		return fmt.Errorf("agentapi unavailable: %w", err)
 	}
+	ldrSummary, err := checkLDRDoctor(agent)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("Antigravity plugin valid for %s in %s; agentapi found at %s.\n", agent, pluginDir, agentapiBin)
 	fmt.Printf("delivery: %s\n", EndpointStatus(agent))
+	if ldrSummary != "" {
+		fmt.Printf("ldr: %s\n", ldrSummary)
+	}
 	if b, ok, _ := liveBinding(agent); ok {
 		fmt.Printf("bound: %s is currently answered by session pid %d (launched as %s)\n", agent, b.Session.PID, b.Launch)
 	}
