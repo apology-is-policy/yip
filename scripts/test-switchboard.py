@@ -149,6 +149,9 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                     os.write(master,key)
                     drain(.15)
                 def click_label(label, row_offset=0):
+                    # A menu or a list is drawn a frame or two after the click
+                    # that opens it, later still on a busy machine.
+                    wait_for(lambda: any(label in row for row in terminal_rows(output, 160, 44)), f'{label!r} on screen')
                     rows = terminal_rows(output, 160, 44)
                     y, row = next((y, row) for y, row in enumerate(rows) if label in row)
                     x = row.index(label) + len(label) // 2 + 1
