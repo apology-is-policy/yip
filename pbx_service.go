@@ -81,6 +81,7 @@ type pbxService struct {
 	watchSlots  chan struct{}
 	lineMu      sync.Mutex
 	lines       map[string]*pbxLineLock
+	contacts    sync.Map // Line and Extension → time of the last request that was not waiting
 }
 
 func pbxSecret(size int) (string, error) {
@@ -375,6 +376,9 @@ func (p *pbxService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !pbxBound(line, req, token) {
 			fail(403, errors.New("session is stale or outside its Extension binding"))
 			return
+		}
+		if !watch {
+			p.touch(line.Name, req.Ext, req.Op)
 		}
 		if watch {
 			t := p.trunk(line.Name)
