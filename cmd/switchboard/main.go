@@ -28,20 +28,23 @@ type input struct {
 	toggleCalls, toggleChat bool
 }
 
-var foreground [256]tcell.Color
+var foreground, background [256]tcell.Color
 
 func initBoard() {
 	// ImTUI positions each code point in one cell. Reserve the trailing
 	// cell before passing wide text through its glyph renderer.
 	sample := C.CString(terminalCells("界  東京  🐦"))
 	defer C.free(unsafe.Pointer(sample))
-	var inks [256]C.uint32_t
-	C.board_init(sample, &inks[0])
+	var inks, grounds [256]C.uint32_t
+	C.board_init(sample, &inks[0], &grounds[0])
 	registerActions()
-	for i, rgb := range inks {
-		foreground[i] = tcell.PaletteColor(i)
-		if rgb != 0 {
+	for i := range inks {
+		foreground[i], background[i] = tcell.PaletteColor(i), tcell.PaletteColor(i)
+		if rgb := inks[i]; rgb != 0 {
 			foreground[i] = tcell.NewHexColor(int32(rgb))
+		}
+		if rgb := grounds[i]; rgb != 0 {
+			background[i] = tcell.NewHexColor(int32(rgb))
 		}
 	}
 }
@@ -82,7 +85,7 @@ func frame(screen tcell.Screen, in input, elapsed time.Duration) bool {
 			if !unicode.IsPrint(r) {
 				r = ' '
 			}
-			style := tcell.StyleDefault.Background(tcell.PaletteColor(int(ink >> 24)))
+			style := tcell.StyleDefault.Background(background[ink>>24])
 			if r != ' ' {
 				style = style.Foreground(foreground[ink>>16&0xff])
 			}
@@ -158,6 +161,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			return
 		}
 		team.frame(screen, now)
+		if text := C.GoString(C.board_take_clipboard()); text != "" {
+			screen.SetClipboard([]byte(text))
+		}
 		if C.board_take_cancel() != 0 && cancelAction != nil {
 			cancelAction()
 		}
@@ -342,20 +348,35 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			switch e := e.(type) {
 			case *tcell.EventKey:
 				team.touch(time.Now())
-				if e.Key() == tcell.KeyF2 && yip != "" {
-					C.board_team_open()
+				// F2 to F6 are the rooms, in the order of their tabs. A room
+				// that is not built yet opens the window that stands in for it.
+				switch e.Key() {
+				case tcell.KeyF2:
+					C.board_room(0)
 					continue
-				}
-				if e.Key() == tcell.KeyF8 && yip != "" {
-					C.board_toggle_view(6) // Add Extension
+				case tcell.KeyF3:
+					C.board_toggle_view(0) // Line topology
 					continue
-				}
-				if e.Key() == tcell.KeyF9 || e.Key() == tcell.KeyF10 {
+				case tcell.KeyF4:
+					C.board_room(2)
+					continue
+				case tcell.KeyF5:
+					if yip != "" {
+						C.board_team_open()
+					}
+					continue
+				case tcell.KeyF6:
+					continue
+				case tcell.KeyF7:
+					C.board_toggle_view(4) // Configuration
+					continue
+				case tcell.KeyF8:
+					if yip != "" {
+						C.board_toggle_view(6) // Add Extension
+					}
+					continue
+				case tcell.KeyF9, tcell.KeyF10:
 					C.board_extension_shortcut(C.int(9 + e.Key() - tcell.KeyF9))
-					continue
-				}
-				if e.Key() >= tcell.KeyF3 && e.Key() <= tcell.KeyF7 {
-					C.board_toggle_view(C.int(e.Key() - tcell.KeyF3))
 					continue
 				}
 				if e.Key() == tcell.KeyCtrlC || (e.Rune() == 'q' && C.board_editing() == 0) {
@@ -372,6 +393,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				code := map[tcell.Key]int{tcell.KeyBackspace: 8, tcell.KeyBackspace2: 8, tcell.KeyEnter: 13, tcell.KeyEscape: 27, tcell.KeyLeft: 256, tcell.KeyRight: 257, tcell.KeyHome: 258, tcell.KeyEnd: 259, tcell.KeyDelete: 260, tcell.KeyTab: 9, tcell.KeyUp: 261, tcell.KeyDown: 262, tcell.KeyPgUp: 263, tcell.KeyPgDn: 264}[e.Key()]
 				if e.Rune() == ' ' {
 					code = 32
+				}
+				if !editing && C.board_room_key(C.int(code), C.uint(e.Rune())) != 0 {
+					continue
 				}
 				if editing || code != 0 {
 					C.board_key(C.int(code), C.uint(e.Rune()))

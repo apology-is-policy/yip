@@ -277,7 +277,7 @@ On an enrolled workstation, open Switchboard for the attached local line:
 yip --line <local-line-name> switchboard
 ```
 
-Use **Actions → Connect to a Relay** for workstation enrollment and attachment. **Line topology** (F3) shows enrolled workstations and actors. **Relays** (F4) shows authentication and verified synchronization, the last verified checkpoint, and local delivery. Viewing calls preserves delivery receipts and read cursors.
+Use **Team → Connect to a Relay** for workstation enrollment and attachment. **Line topology** (F3) shows enrolled workstations and actors. **Relays**, in the **Team** menu, shows authentication and verified synchronization, the last verified checkpoint, and local delivery. Viewing calls preserves delivery receipts and read cursors.
 
 On the relay host, select **Relays → Operator → Host a line → Monitor local admin socket** to show active tunnels, in-flight authentication, pending challenges, sessions and overload rejections. The serve flags `--max-tunnels` (default 512), `--max-auth` (64) and `--max-per-line` (256 challenges and 256 sessions per line) accept 1 through 4096. Global tables cap pending challenges and active sessions at 4096 each. A closed connection releases its bound slots. Choose lower limits for a small host after measuring ordinary reconnect bursts. Edge rate limiting for a Cloudflare deployment belongs on the exact public hostname and WebSocket upgrade path. Size the rule for shared egress addresses. The origin enforces budgets inside established tunnels.
 

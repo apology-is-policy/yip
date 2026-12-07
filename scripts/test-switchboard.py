@@ -83,7 +83,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                     raise AssertionError(f"{mode}: waiting for {description}; last output {output[-1500:]!r}")
                 drain(.05)
         try:
-            wait_for(lambda: b'SWITCHBOARD' in output.upper(), 'Switchboard to open')
+            # The reference board is titled SWITCHBOARD; the native one opens on its Board tab.
+            wait_for(lambda: b'BOARD' in output.upper(), 'Switchboard to open')
             if not mode.startswith('native'):
                 assert b'\x1b[?1000h' in output and b'\x1b[?1006h' in output
             def screen():
@@ -141,13 +142,15 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 drain(.3)
                 os.write(master,b'2jj1q')
             elif mode == 'native':
-                for key,label in [(b'\x1bOR',b'Line topology'),(b'\x1bOS',b'Relays'),(b'\x1b[15~',b'Broadcasts'),(b'\x1b[17~',b'Roadmaps'),(b'\x1b[18~',b'Configuration')]:
+                # F3 and F7 open a window and close it again. F4 is the
+                # Roadmaps room, and F2 leads back to the Board.
+                for key,label,back in [(b'\x1bOR','Line topology',b'\x1bOR'),(b'\x1bOS','╡Station ╞',b'\x1bOQ'),(b'\x1b[18~','Configuration',b'\x1b[18~')]:
                     os.write(master,key)
                     def window_open():
-                        return any(label.decode() in row for row in terminal_rows(output, 160, 44))
-                    wait_for(window_open, f'{label.decode()} to open')
-                    os.write(master,key)
-                    drain(.15)
+                        return any(label in row for row in terminal_rows(output, 160, 44))
+                    wait_for(window_open, f'{label} to open')
+                    os.write(master,back)
+                    wait_for(lambda: not window_open(), f'{label} to close')
                 def click_label(label, row_offset=0):
                     # A menu or a list is drawn a frame or two after the click
                     # that opens it, later still on a busy machine.
@@ -164,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 def extension_text(label):
                     return any(label in row for row in terminal_rows(output, 160, 44))
 
-                os.write(master,b'\x1bOQ')  # F2 opens Team administration.
+                os.write(master,b'\x1b[15~')  # F5 opens Team administration.
                 wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')
                 click_label('Create an admin vault')
                 wait_for(lambda: extension_text('Repeat master password'), 'masked admin creation form')
@@ -204,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
 
                 assert (root/'AGENTS.md').is_file() and (root/'CLAUDE.local.md').is_file()
                 registration = (root/'.mcp.json').read_bytes()
-                click_label('Actions')
+                click_label('Extension')
                 wait_for(lambda: extension_text('Manage Agents'), 'agent management menu entry')
                 click_label('Manage Agents')
                 wait_for(lambda: extension_text('Extension settings'), 'agent settings launcher')
@@ -234,12 +237,13 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 os.write(master,b'\x1b')
                 drain(.3)
 
-                for title, field in [('Set up a relay', 'Public HTTPS URL'),
-                                     ('Invite a workstation', 'Workstation name'),
-                                     ('Join a line', 'Pairing ticket from operator'),
-                                     ('Bring this Line onto a Trunk', 'Enrolled client directory'),
-                                     ('Workstation PBX', 'PBX Line')]:
-                    click_label('Actions')
+                # Each form is under the menu named after what it acts on.
+                for menu, title, field in [('Team', 'Set up a relay', 'Public HTTPS URL'),
+                                           ('Team', 'Invite a workstation', 'Workstation name'),
+                                           ('Team', 'Join a line', 'Pairing ticket from operator'),
+                                           ('Line', 'Bring this Line onto a Trunk', 'Enrolled client directory'),
+                                           ('Line', 'Workstation PBX', 'PBX Line')]:
+                    click_label(menu)
                     wait_for(lambda: any(title in row for row in terminal_rows(output,160,44)),
                              f'{title} menu entry')
                     click_label(title)
@@ -348,8 +352,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         cli('pbx','release','workstation',lease.strip().split('ticket ')[1],'--session',str(root/'caller'))
                         wait_for(lambda: 'workstation  FREE' in overview() and 'HELD' not in overview(), 'Bay release in the overview')
                         (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
-                        click_label('View')
-                        wait_for(lambda: extension_text('Workstation Bays'), 'Bays on View menu')
+                        click_label('Line')
+                        wait_for(lambda: extension_text('Workstation Bays'), 'Bays on the Line menu')
                         click_label('Workstation Bays')
                         wait_for(lambda: extension_text('shared build capacity') and extension_text('FREE'), 'live workstation Bay')
                         lease=cli('pbx','hold','workstation','Check the receiver','--session',str(root/'caller'))
@@ -376,14 +380,20 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         drain(.25)
                         cli('pbx','roadmap','post','--session',str(root/'caller'),
                             body=json.dumps({'arc':'Copper relay trial','stations':[{'name':'First call'}],'active':'First call'}))
-                        os.write(master, b'\x1b[17~')  # F6, Roadmaps
-                        wait_for(lambda: extension_text('Copper relay trial'), 'PBX roadmap on screen')
+                        # The dock under the Transcript shows the arc, and F4 opens it as lanes.
+                        wait_for(lambda: extension_text('Where everyone is') and extension_text('1/1'), 'PBX roadmap in the dock')
+                        os.write(master, b'\x1bOS')  # F4, Roadmaps
+                        wait_for(lambda: extension_text('Copper relay trial') and extension_text('station 1 of 1 · caller is here'), 'PBX roadmap on screen')
                         cli('pbx','roadmap','at','First call','--note','Copper signal clear','--session',str(root/'caller'))
                         wait_for(lambda: extension_text('Copper signal clear'), 'open roadmap updates without a turn')
-                        os.write(master, b'\x1b[17~')
+                        (evidence/'pbx-roadmaps.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        os.write(master, b'\x1bOQ')  # F2, back to the Board
+                        wait_for(lambda: extension_text('Line status'), 'the Board after Roadmaps')
                         cli('pbx','line','broadcast','fixture-pbx','--kind','briefing','--id','bell','--to','desk',
                             body='Please check the copper receiver.')
-                        os.write(master, b'\x1b[15~')  # F5, Broadcasts
+                        click_label('Call')
+                        wait_for(lambda: extension_text('Broadcasts'), 'Broadcasts on the Call menu')
+                        click_label('Broadcasts')
                         wait_for(lambda: extension_text('Please check the copper receiver.'), 'PBX broadcast on screen')
                         click_label('Compose broadcast')
                         wait_for(lambda: extension_text('Broadcast ID') and extension_text('fixture-pbx'), 'PBX operator compose')
@@ -391,13 +401,13 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         for _ in range(3):
                             os.write(master, b'\x1b')
                             drain(.15)
-                        click_label('Actions')
+                        click_label('Line')
                         wait_for(lambda: extension_text('Manage Lines'), 'Manage Lines menu')
                         click_label('Manage Lines')
                         wait_for(lambda: extension_text('Workstation PBX Lines'), 'line picker')
                         click_label('isolated-ui-fixture')
                         wait_for(lambda: extension_text('Active line · isolated-ui-fixture'), 'return to local Line')
-                        click_label('Actions')
+                        click_label('Line')
                         wait_for(lambda: extension_text('Create a Line'), 'create menu')
                         click_label('Create a Line')
                         wait_for(lambda: extension_text('Workstation PBX Line') and extension_text('Line name'), 'default new Line route')
@@ -412,7 +422,7 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                             os.write(master, b'\x1b')
                             drain(.14)
                         wait_for(lambda: extension_text('PBX · isolated-ui-fixture') and extension_text('No calls on this line'), 'namesake isolation')
-                        click_label('Actions')
+                        click_label('Line')
                         wait_for(lambda: extension_text('Manage Lines'), 'line menu')
                         click_label('Manage Lines')
                         wait_for(lambda: extension_text('PBX · fixture-pbx'), 'return to PBX selection')

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -37,14 +38,15 @@ func check() error {
 	}
 	idle := input{x: -1, y: -1}
 	initial := draw(idle)
-	for _, label := range []string{"Switchboard", "View", "Calls", "Transcript", "copper lantern finch", "╔", "║", "╚", "╝"} {
+	for _, label := range []string{"Yip", "View", "Board", "Roadmaps", "F1 Help", "q Quit", "Calls", "Transcript", "copper lantern finch", "╔", "║", "╚", "╝"} {
 		if !strings.Contains(initial, label) {
 			return fmt.Errorf("missing %q in prototype frame\n%s", label, initial)
 		}
 	}
 	rows := strings.Split(initial, "\n")
 	const leftEdge, leftEnd, rightEdge, rightEnd = 1, 29, 31, 88
-	for y := 3; y < 23; y++ {
+	// The room has the rows between the tabs and the two rows at the bottom.
+	for y := 3; y < 22; y++ {
 		row := []rune(rows[y])
 		if row[0] != ' ' || row[89] != ' ' || row[30] != ' ' {
 			return fmt.Errorf("expected a one-cell gutter on row %d", y)
@@ -57,7 +59,7 @@ func check() error {
 	}
 	for _, bounds := range [][2]int{{leftEdge, leftEnd}, {rightEdge, rightEnd}} {
 		start, end := bounds[0], bounds[1]
-		top, bottom := []rune(rows[2]), []rune(rows[23])
+		top, bottom := []rune(rows[2]), []rune(rows[22])
 		if !strings.HasPrefix(string(top[start:end+1]), "╔═╡█╞══╡") || top[end] != '╗' ||
 			string(bottom[start:end+1]) != "╚"+strings.Repeat("═", end-start-1)+"╝" {
 			return fmt.Errorf("incorrect frame caps\n%s", initial)
@@ -90,7 +92,7 @@ func check() error {
 		_, bg, _ := style.Decompose()
 		return bg
 	}
-	for _, y := range []int{3, 11, 22} {
+	for _, y := range []int{3, 11, 21} {
 		for _, x := range []int{leftEdge, rightEdge} {
 			if background(x-1, y) == background(x, y) || background(x, y) != background(x+1, y) {
 				return fmt.Errorf("pane background is offset at column %d, row %d", x, y)
@@ -121,9 +123,20 @@ func check() error {
 		draw(input{x: toX, y: toY, down: true})
 		return draw(input{x: toX, y: toY})
 	}
-	menuX := strings.Index(rows[0], "Switchboard")
-	if menuX < 0 || strings.TrimSpace(rows[1]) != "" || background(60, 0) == background(60, 1) || background(60, 1) != background(0, 24) {
-		return fmt.Errorf("expected a one-row menu\n%s", initial)
+	cell := func(row, label string) int {
+		at := strings.Index(row, label)
+		if at < 0 {
+			return -1
+		}
+		return len([]rune(row[:at]))
+	}
+	menuX := cell(rows[0], "Yip")
+	if menuX < 0 || cell(rows[1], "Board") < 0 || cell(rows[1], "Roadmaps") < 0 || background(60, 0) == background(60, 1) || background(60, 1) != background(0, 3) {
+		return fmt.Errorf("expected a one-row menu above the room tabs\n%s", initial)
+	}
+	// The hint line has no ground of its own; the key bar under it has.
+	if !strings.Contains(rows[23], "Board — ") || cell(rows[24], "F1 Help") < 0 || background(60, 23) != background(0, 3) || background(60, 24) == background(0, 3) {
+		return fmt.Errorf("expected a hint line above the key bar\n%s", initial)
 	}
 	if err := checkInk(menuX, 0, 0xffff97); err != nil {
 		return err
@@ -169,12 +182,12 @@ func check() error {
 	if strings.Index(strings.Split(moved, "\n")[3], "Calls") < 0 {
 		return fmt.Errorf("drag did not move the Calls pane\n%s", moved)
 	}
-	resized := drag(32, 24, 39, 24)
+	resized := drag(32, 23, 39, 23)
 	if strings.IndexRune(strings.Split(resized, "\n")[3], '╗') <= strings.IndexRune(strings.Split(moved, "\n")[3], '╗') {
 		return fmt.Errorf("resize did not widen the Calls frame\n%s", resized)
 	}
 	screen.SetSize(110, 32)
-	if enlarged := draw(idle); !strings.Contains(enlarged, "Transcript") || []rune(strings.Split(enlarged, "\n")[30])[108] != '╝' {
+	if enlarged := draw(idle); !strings.Contains(enlarged, "Transcript") || []rune(strings.Split(enlarged, "\n")[29])[108] != '╝' {
 		return fmt.Errorf("terminal resize lost the transcript or its outer gutters\n%s", enlarged)
 	}
 	C.board_close()
@@ -258,8 +271,11 @@ func check() error {
 			return fmt.Errorf("transcript header moved at row %d", y)
 		}
 	}
-	if !strings.Contains(beforeRows[30], "╚"+strings.Repeat("═", 150-36-38-4)+"╝") || beforeRows[30] != afterRows[30] {
-		return fmt.Errorf("damaged transcript bottom edge: %s", afterRows[30])
+	// The dock takes four rows under the Transcript: its frame, a blank row
+	// and one lane.
+	if !strings.Contains(beforeRows[25], "╚"+strings.Repeat("═", 150-36-38-4)+"╝") || beforeRows[25] != afterRows[25] ||
+		!strings.Contains(beforeRows[26], "╡Where everyone is ╞") {
+		return fmt.Errorf("damaged transcript bottom edge: %s", afterRows[25])
 	}
 	if strings.Contains(afterWheel, "Last entry 東京") {
 		return fmt.Errorf("wheel did not scroll the conversation")
@@ -353,24 +369,24 @@ func check() error {
 	// Exercise real title controls and the usable body width after a terminal resize.
 	for _, size := range [][2]int{{160, 44}, {80, 24}, {40, 10}} {
 		screen.SetSize(size[0], size[1])
-		C.board_toggle_view(3)
+		C.board_toggle_view(2)
 		draw(idle)
 		rendered := strings.Split(draw(idle), "\n")
 		located := false
 		for y, row := range rendered {
-			pos := strings.Index(row, "Roadmaps")
+			pos := strings.Index(row, "╡Broadcasts ╞")
 			if pos < 0 {
 				continue
 			}
 			left := strings.LastIndex(row[:pos], "╔")
 			right := strings.Index(row[pos:], "╗")
 			if left < 0 || right < 0 {
-				return fmt.Errorf("missing roadmap corner at %v: %s", size, row)
+				return fmt.Errorf("missing dialog corner at %v: %s", size, row)
 			}
 			x := len([]rune(row[:left]))
 			end := len([]rune(row[:pos+right]))
-			if diff := x - (size[0] - 1 - end); diff < -2 || diff > 2 || end-x < min(130, size[0]-7) {
-				return fmt.Errorf("unbalanced roadmap at %v: %s", size, row)
+			if diff := x - (size[0] - 1 - end); diff < -2 || diff > 2 || end-x < min(80, size[0]-7) {
+				return fmt.Errorf("unbalanced dialog at %v: %s", size, row)
 			}
 			dot := strings.Index(row[pos:pos+right], "●")
 			if dot < 0 {
@@ -381,15 +397,18 @@ func check() error {
 				return err
 			}
 			click(closeX, y)
-			if C.board_views()&2 != 0 {
-				return fmt.Errorf("red lamp left roadmap open at %v", size)
+			if C.board_views()&1 != 0 {
+				return fmt.Errorf("red lamp left the dialog open at %v", size)
 			}
 			located = true
 			break
 		}
 		if !located {
-			return fmt.Errorf("missing Roadmaps window at %v", size)
+			return fmt.Errorf("missing Broadcasts window at %v", size)
 		}
+	}
+	if err := checkRoadmaps(screen, live, draw, click); err != nil {
+		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
 	for _, size := range [][2]int{{124, 36}, {80, 24}, {40, 10}} {
@@ -721,5 +740,133 @@ func check() error {
 		return fmt.Errorf("footer overflow did not open Join a line\n%s", grid)
 	}
 	fmt.Println("Switchboard views, ImTUI palette, minimizer states, one-row menu, frame spacing, drag, resize, selection and Unicode verified")
+	return nil
+}
+
+// The dock on the Board and the Roadmaps room draw arcs from data. A lane
+// leads to the room, a station can be selected, and c leads back to the call.
+func checkRoadmaps(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	idle := input{x: -1, y: -1}
+	find := func(grid string, parts ...string) (int, int) {
+	rows:
+		for y, row := range strings.Split(grid, "\n") {
+			for _, part := range parts {
+				if !strings.Contains(row, part) {
+					continue rows
+				}
+			}
+			return utf8.RuneCountInString(row[:strings.Index(row, parts[0])]), y
+		}
+		return -1, -1
+	}
+	screen.SetSize(160, 44)
+	live.Extensions = []string{"idle-peer", "test-peer"}
+	live.Recent = []string{"test-peer"}
+	live.RoadmapData = []boardRoadmap{{Agent: "test-peer", Arc: "Ship the bell", Description: "Cast, tune and hang it.",
+		Note: "Tuning the third partial", At: time.Now().Add(-90 * time.Second).UTC().Format(time.RFC3339),
+		Stations: []boardStation{
+			{ID: "cast", Name: "Cast the bell", Status: "passed"},
+			{ID: "cool", Name: "Let it cool", Status: "skipped", Detour: true},
+			{ID: "tune", Name: "Tune the bell", Description: "Bring every partial into line.", Status: "active"},
+			{ID: "hang", Name: "Hang the bell", Status: "ahead"}}}}
+	selected := applySnapshot(live, "second")
+	draw(idle)
+	board := draw(idle)
+	// A lane with an arc comes before one without.
+	x, y := find(board, "test-peer", "2/3", "Tune the bell", "Tuning the third partial")
+	_, quiet := find(board, "idle-peer", "no arc posted")
+	if x < 0 || quiet != y+1 || !strings.Contains(board, "╡Where everyone is ╞") {
+		return fmt.Errorf("the dock does not show each Extension's arc\n%s", board)
+	}
+	if row := strings.Split(board, "\n")[y]; !strings.Contains(row, "●") || !strings.ContainsAny(row, "◉◎") || !strings.Contains(row, "○") {
+		return fmt.Errorf("the dock's rail lacks its marks: %s", row)
+	}
+	if C.board_views()&2 == 0 {
+		return fmt.Errorf("an open dock does not ask for roadmaps")
+	}
+	click(x+1, y)
+	if C.board_room_current() != 2 {
+		return fmt.Errorf("a lane in the dock did not open the Roadmaps room")
+	}
+	room := draw(idle)
+	for _, want := range []string{"╡Roadmaps ╞", "╡Station ╞", "EXTENSION", "Ship the bell", "2 of 3", "Cast, tune and hang it.",
+		"Cast the bell", "┣━━⊘ Let it cool", "detour · skipped", "◀ NOW · said 1 min ago", "Hang the bell",
+		"4 stations · 1 done · 1 detour", "station 2 of 3 · test-peer is here", "Bring every partial into line.",
+		"Tuning the third partial", "before  Cast the bell", "after   Hang the bell", "call with another-peer", "Open call"} {
+		if !strings.Contains(room, want) {
+			return fmt.Errorf("the Roadmaps room lacks %q\n%s", want, room)
+		}
+	}
+	if strings.Contains(room, "Line status") || strings.Contains(room, "╡Calls ╞") {
+		return fmt.Errorf("the Board's panes are drawn in the Roadmaps room\n%s", room)
+	}
+	// Down moves from the lane to its first station.
+	if C.board_room_key(262, 0) == 0 {
+		return fmt.Errorf("the Roadmaps room did not take the Down key")
+	}
+	draw(idle)
+	if grid := draw(idle); !strings.Contains(grid, "station 1 of 3 · done") {
+		return fmt.Errorf("Down did not select the first station\n%s", grid)
+	}
+	// A click selects a station as well.
+	sx, sy := find(room, "Hang the bell")
+	click(sx+1, sy)
+	if grid := draw(idle); !strings.Contains(grid, "station 3 of 3") {
+		return fmt.Errorf("a click did not select a station\n%s", grid)
+	}
+	// Left folds the lane, Right unfolds it.
+	C.board_room_key(256, 0)
+	draw(idle)
+	if grid := draw(idle); strings.Contains(grid, "┣━━⊘ Let it cool") || !strings.Contains(grid, "Ship the bell") {
+		return fmt.Errorf("Left did not fold the lane\n%s", grid)
+	}
+	C.board_room_key(257, 0)
+	draw(idle)
+	if grid := draw(idle); !strings.Contains(grid, "┣━━⊘ Let it cool") {
+		return fmt.Errorf("Right did not unfold the lane\n%s", grid)
+	}
+	// c opens the call this Extension is in, on the Board.
+	C.board_room_key(0, 'c')
+	draw(idle)
+	if C.board_room_current() != 0 || live.Calls[int(C.board_selected())].ID != "first" {
+		return fmt.Errorf("c did not lead to the Extension's call")
+	}
+	if grid := draw(idle); !strings.Contains(grid, "Roadmap of test-peer") {
+		return fmt.Errorf("the conversation has no way to its roadmap\n%s", grid)
+	}
+	// Esc leads back from the room, and the room's keys are not taken on the Board.
+	C.board_room(2)
+	draw(idle)
+	if C.board_dismiss() == 0 || C.board_room_current() != 0 || C.board_room_key(262, 0) != 0 {
+		return fmt.Errorf("Esc did not lead back to the Board")
+	}
+	// Both panes keep their frames on a small terminal, and a very low one
+	// keeps the lanes.
+	C.board_room(2)
+	for _, size := range [][2]int{{100, 30}, {80, 24}, {40, 10}} {
+		screen.SetSize(size[0], size[1])
+		draw(idle)
+		grid := draw(idle)
+		if !strings.Contains(grid, "╡Roadmaps ╞") || (size[1] >= 16) != strings.Contains(grid, "╡Station ╞") || !strings.Contains(grid, "test-peer") {
+			return fmt.Errorf("the Roadmaps room broke at %v\n%s", size, grid)
+		}
+	}
+	// An older PBX sends drawn rows only. They are shown, with the reason.
+	screen.SetSize(160, 44)
+	live.RoadmapData = nil
+	live.Roadmaps = []string{"test-peer  Ship the bell", "  ● Cast the bell"}
+	applySnapshot(live, selected)
+	draw(idle)
+	if grid := draw(idle); !strings.Contains(grid, "older build") || !strings.Contains(grid, "● Cast the bell") {
+		return fmt.Errorf("drawn rows from an older PBX are not shown\n%s", grid)
+	}
+	C.board_room(0)
+	draw(idle)
+	if grid := draw(idle); !strings.Contains(grid, "Restart the workstation PBX") {
+		return fmt.Errorf("the dock does not say why it has no lanes\n%s", grid)
+	}
+	live.Roadmaps = []string{"Station one"}
+	applySnapshot(live, selected)
+	draw(idle)
 	return nil
 }

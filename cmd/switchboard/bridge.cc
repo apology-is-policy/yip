@@ -12,10 +12,9 @@
 #include <string>
 #include <vector>
 
-#include "imtui/imtui.h"
-#include "imgui/imgui_internal.h"
+#include "ui.h"
 
-namespace {
+namespace sb {
 std::unique_ptr<ImTui::TScreen> screen;
 bool reset_layout = true;
 int selected_call = 0;
@@ -23,12 +22,15 @@ const ImColor fore_blue(153, 213, 251);
 const ImColor fore_red(234, 51, 35);
 const ImColor fore_yellow(255, 255, 151);
 const ImColor fore_green(117, 251, 76);
+const ImColor fore_muted(125, 140, 163);
+const ImColor fore_violet(201, 168, 255);
+const ImColor fore_bright(215, 255, 215);
+const ImColor back_bar(26, 36, 48);
+const ImColor back_select(0, 51, 102);
+const ImColor back_hover(51, 102, 204);
 const ImColor minimizer_idle(95, 95, 132);
 const ImColor minimizer_hover(115, 173, 249);
 std::string wide_sample;
-struct LiveCall {
-    std::string id, subject, status, floor, participants, route, progress;
-};
 std::vector<LiveCall> live_calls;
 std::string live_line, live_error, transcript_id, live_transcript, live_overview, live_topology;
 // The row cache belongs to live_transcript and is rebuilt on text or width changes.
@@ -47,6 +49,8 @@ ImVec4 foreground(char ink) {
         case 'y': return fore_yellow;
         case 'r': return fore_red;
         case 'R': return fore_green;
+        case 'm': return fore_muted;
+        case 'v': return fore_violet;
         default: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
     }
 }
@@ -92,7 +96,7 @@ void recent_contact_line(const char *begin, const char *end) {
     }
 }
 
-void status_lines(const std::string &text, const std::string &inks, bool wrap = false) {
+void status_lines(const std::string &text, const std::string &inks, bool wrap) {
     size_t start = 0;
     for (size_t line = 0; start < text.size(); ++line) {
         const size_t end = text.find('\n', start);
@@ -130,9 +134,6 @@ const char *const transcript[][4] = {
     {"operator", "Příliš žluťoučký kůň", "codex-peer", nullptr},
 };
 
-struct PaneLayout {
-    ImVec2 position, size;
-};
 PaneLayout calls_layout, transcript_layout, status_layout;
 
 void place_pane(PaneLayout &previous, ImVec2 position, ImVec2 size, bool toggle, const char *name) {
@@ -154,7 +155,7 @@ void place_pane(PaneLayout &previous, ImVec2 position, ImVec2 size, bool toggle,
 
 // Add the frame to the pane's own draw list so overlap and menus follow
 // ImGui's window order. The native title still handles mouse input.
-void pane_frame(const char *title, bool expanded, bool closable = false) {
+void pane_frame(const char *title, bool expanded, bool closable) {
     const auto pos = ImGui::GetWindowPos();
     const auto size = ImGui::GetWindowSize();
     const int width = static_cast<int>(size.x);
@@ -208,7 +209,7 @@ void pane_frame(const char *title, bool expanded, bool closable = false) {
     draw->PopClipRect();
 }
 
-bool begin_pane(const char *name, ImGuiWindowFlags flags = 0, bool *open = nullptr) {
+bool begin_pane(const char *name, ImGuiWindowFlags flags, bool *open) {
     const ImVec4 transparent(0, 0, 0, 0);
     ImGui::PushStyleColor(ImGuiCol_Text, transparent);
     ImGui::PushStyleColor(ImGuiCol_TitleBg, transparent);
@@ -366,8 +367,10 @@ const WindowSpec windows[] = {
      "Read announcements, briefings and regroups for the selected line. Compose opens a separate draft. "
      "Choose recipients, review the message and apply to send."},
     {"Roadmaps", 142, 36,
-     "Each agent posts an arc of work. Read across its stations to find its current marker. The legend "
-     "describes the stations and any detours. Resize the window to change the space available to the map."},
+     "Each Extension posts an arc: the road it planned for its work, as a line of stations. The marker shows "
+     "where it says it is now. Select a lane to unfold its stations, and a station to read it in full at the "
+     "right. Press c to open the call that Extension is in. The same lanes are on the Board under the "
+     "Transcript; click one there to come here."},
     {"Configuration", 74, 34,
      "Manage local lines and agents with the buttons above the settings. Use Diagnostics for Doctor and "
      "Resources to inspect or apply the shared resource configuration. Review shows the settings before "
@@ -451,7 +454,7 @@ struct WindowState {
     PaneLayout layout{};
 };
 WindowState desk[ViewCount];
-int submitted = -1, last_action = -1, roadmap_width = 65;
+int submitted = -1, last_action = -1;
 View result_owner = Configuration, help_topic = Topology;
 bool busy = false, cancel_requested = false;
 std::string extra_text[5], extra_inks[5];
@@ -1186,21 +1189,24 @@ void config_form(View v, DialogFooter &footer) {
         }
     }
 }
+// The Line is changed by the same action wherever the operator picks it.
+void submit_line(View owner, const std::string &line) {
+    if (busy || submitted >= 0 || line == live_line) return;
+    for (int i = 0; i < (int)actions.size(); ++i)
+        if (actions[i].group == "Manage Lines") {
+            auto &f = actions[i].fields.front();
+            std::snprintf(f.value.data(), f.value.size(), "%s", line.c_str());
+            result_owner = owner;
+            submitted = last_action = i;
+            break;
+        }
+}
+void switch_line(const std::string &line) { submit_line(ManageLines, line); }
 void line_picker(View owner, const std::vector<std::string> &lines) {
     for (size_t n = 0; n < lines.size(); ++n) {
         const auto &line = lines[n];
         ImGui::PushID(line.c_str());
-        if (ImGui::Selectable((line + "###line").c_str(), line == live_line) && line != live_line &&
-            !busy && submitted < 0) {
-            for (int i = 0; i < (int)actions.size(); ++i)
-                if (actions[i].group == "Manage Lines") {
-                    auto &f = actions[i].fields.front();
-                    std::snprintf(f.value.data(), f.value.size(), "%s", line.c_str());
-                    result_owner = owner;
-                    submitted = last_action = i;
-                    break;
-                }
-        }
+        if (ImGui::Selectable((line + "###line").c_str(), line == live_line)) submit_line(owner, line);
         if (owner == Relays && n < relay_labels.size())
             status_lines(relay_labels[n], "b", true);
         ImGui::PopID();
@@ -1294,8 +1300,6 @@ void pane_body(View v, DialogFooter &footer) {
     }
     if (v == Broadcasts) footer.open("Compose broadcast", Compose);
     if (v <= Roadmaps) {
-        if (v == Roadmaps)
-            roadmap_width = std::max(20, int(ImGui::GetContentRegionAvail().x) - 4);
         if (extra_text[v].empty())
             ImGui::TextDisabled("%s", v == Broadcasts ? "No broadcasts" : "Awaiting line data");
         else
@@ -1344,14 +1348,16 @@ void draw_views(int width, int height) {
     for (int index = 0; index < ViewCount; ++index) {
         View v = static_cast<View>(index);
         auto &w = desk[v];
-        if (!w.open)
+        if (!w.open || v == Roadmaps)
             continue;
         const auto &spec = windows[v];
         std::string name = std::string(" ") + spec.title;
-        const int cols = std::min(spec.width, width - 2), rows = std::min(spec.height, height - 3);
-        ImVec2 size(cols, rows), pos((width - cols - 1) / 2, 1 + (height - 1 - rows) / 2);
+        // A dialog opens inside the room, clear of the rows under it.
+        const int room_rows = std::max(5, height - 2 - rows_below(height));
+        const int cols = std::min(spec.width, width - 2), rows = std::min(spec.height, room_rows);
+        ImVec2 size(cols, rows), pos((width - cols - 1) / 2, 2 + (room_rows - rows) / 2);
         place_pane(w.layout, pos, size, false, name.c_str());
-        ImGui::SetNextWindowSizeConstraints(ImVec2(30, 6), ImVec2(width - 2, height - 2));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(30, 6), ImVec2(width - 2, room_rows));
         if (w.focus) {
             ImGui::SetNextWindowFocus();
             ImGui::SetNextWindowCollapsed(false);
@@ -1399,7 +1405,9 @@ void draw_views(int width, int height) {
         ImGui::End();
     }
 }
-} // namespace
+} // namespace sb
+
+using namespace sb;
 
 extern "C" void board_action(const char *group, const char *label) {
     actions.push_back({group, label, {}});
@@ -1495,6 +1503,10 @@ extern "C" void board_extra(int i, const char *text, const char *inks) {
 extern "C" void board_toggle_view(int i) {
     if (i < 0 || i >= ViewCount)
         return;
+    if (i == Roadmaps) {
+        enter_room(room == RoomRoadmaps ? RoomBoard : RoomRoadmaps);
+        return;
+    }
     if (i == AddAgent && !desk[i].open) {
         launch_form(AddAgent, windows[AddAgent].title);
         return;
@@ -1505,8 +1517,9 @@ extern "C" void board_toggle_view(int i) {
         present(static_cast<View>(i));
 }
 extern "C" int board_views() {
-    return (desk[Broadcasts].open ? 1 : 0) | (desk[Roadmaps].open ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
-           (desk[WorkstationBays].open ? 8 : 0) | (std::min(256, roadmap_width) << 8);
+    // The width is for the drawn rows an older PBX sends in place of data.
+    return (desk[Broadcasts].open ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
+           (desk[WorkstationBays].open ? 8 : 0) | (100 << 8);
 }
 extern "C" void board_help() {
     auto *window = ImGui::GetCurrentContext()->NavWindow;
@@ -1518,15 +1531,15 @@ extern "C" void board_help() {
             return;
         }
     if (!desk[Help].open) {
-        help_topic = ManageLines;
+        help_topic = room == RoomRoadmaps ? Roadmaps : ManageLines;
         present(Help);
     }
 }
 extern "C" int board_dismiss() {
     auto &g = *ImGui::GetCurrentContext();
-    if (!g.NavWindow || g.OpenPopupStack.Size || g.ActiveId)
+    if (g.OpenPopupStack.Size || g.ActiveId)
         return false;
-    for (int i = 0; i < ViewCount; ++i)
+    for (int i = 0; g.NavWindow && i < ViewCount; ++i)
         if (desk[i].open && g.NavWindow->RootWindow ==
                                 ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
             if (busy && static_cast<View>(i) == result_owner) {
@@ -1536,6 +1549,11 @@ extern "C" int board_dismiss() {
             desk[i].open = false;
             return true;
         }
+    // With no dialog to close, Esc leads back to the Board.
+    if (room != RoomBoard) {
+        enter_room(RoomBoard);
+        return true;
+    }
     return false;
 }
 extern "C" int board_editing() {
@@ -1550,7 +1568,7 @@ extern "C" void board_key(int code, unsigned int rune) {
         io.KeysDownDuration[code] = -1;
     }
 }
-extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256]) {
+extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256], uint32_t background[256]) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -1589,18 +1607,32 @@ extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256])
     style.Colors[ImGuiCol_TitleBg] = style.Colors[ImGuiCol_WindowBg];
     style.Colors[ImGuiCol_TitleBgActive] = style.Colors[ImGuiCol_WindowBg];
     style.Colors[ImGuiCol_TitleBgCollapsed] = style.Colors[ImGuiCol_WindowBg];
-    style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.10f, 0.14f, 0.19f, 1.0f);
+    style.Colors[ImGuiCol_MenuBarBg] = back_bar;
+    style.Colors[ImGuiCol_Header] = back_select;
+    style.Colors[ImGuiCol_HeaderHovered] = back_hover;
+    style.Colors[ImGuiCol_HeaderActive] = back_hover;
     // ImTUI stores an ANSI cube index per foreground. Recover these distinct
     // theme inks at the tcell boundary so a truecolor terminal gets exact RGB.
-    for (ImU32 ink :
-         {ImU32(fore_blue), ImU32(fore_red), ImU32(fore_yellow), ImU32(fore_green), ImU32(minimizer_idle),
-          ImU32(minimizer_hover), ImGui::GetColorU32(ImGuiCol_ButtonActive)}) {
+    const auto cell = [](ImU32 ink) {
         const unsigned r = (ink >> IM_COL32_R_SHIFT) & 255;
         const unsigned g = (ink >> IM_COL32_G_SHIFT) & 255;
         const unsigned b = (ink >> IM_COL32_B_SHIFT) & 255;
         const auto cube = [](unsigned c) { return (c * 5 + 127) / 255; };
-        foreground[16 + 36 * cube(r) + 6 * cube(g) + cube(b)] = (r << 16) | (g << 8) | b;
+        return 16 + 36 * cube(r) + 6 * cube(g) + cube(b);
+    };
+    for (ImU32 ink :
+         {ImU32(fore_blue), ImU32(fore_red), ImU32(fore_yellow), ImU32(fore_green), ImU32(fore_muted), ImU32(fore_violet),
+          ImU32(fore_bright), ImU32(minimizer_idle), ImU32(minimizer_hover), ImGui::GetColorU32(ImGuiCol_ButtonActive)}) {
+        const unsigned r = (ink >> IM_COL32_R_SHIFT) & 255;
+        const unsigned g = (ink >> IM_COL32_G_SHIFT) & 255;
+        const unsigned b = (ink >> IM_COL32_B_SHIFT) & 255;
+        foreground[cell(ink)] = (r << 16) | (g << 8) | b;
     }
+    // A background is a cube cell as well, and the cube has no dark blues.
+    // Each key below stands for the colour beside it.
+    background[cell(back_bar)] = 0x1a2430;
+    background[cell(back_select)] = 0x20344d;
+    background[cell(back_hover)] = 0x2b4a6e;
     screen.reset(new ImTui::TScreen());
     reset_layout = true;
     selected_call = 0;
@@ -1655,74 +1687,12 @@ extern "C" void board_close() {
     ImGui::DestroyContext();
 }
 
-extern "C" int board_frame(int width, int height, float seconds, int mouse_x, int mouse_y,
-                            int mouse_down, float wheel, int toggle_calls, int toggle_chat,
-                            const uint32_t **colors, const uint32_t **glyphs) {
-    if (width * height > screen->nmax) {
-        // The fork's resize frees the color plane only.
-        delete[] screen->str_data;
-        screen->str_data = nullptr;
-    }
-
-    auto &io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(width, height);
-    io.DeltaTime = seconds;
-    io.MousePos = ImVec2(mouse_x + 0.5f, mouse_y + 0.5f);
-    io.MouseDown[0] = mouse_down != 0;
-    io.MouseWheel = wheel;
-    ImGui::NewFrame();
-
-    bool quit = false;
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    if (ImGui::BeginMainMenuBar()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_yellow));
-        const bool app_menu = ImGui::BeginMenu("Switchboard");
-        ImGui::PopStyleColor();
-        if (app_menu) {
-            ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_red));
-            quit = ImGui::MenuItem("Quit", "q");
-            ImGui::PopStyleColor();
-            ImGui::EndMenu();
-        }
-        if (live && ImGui::BeginMenu("Team")) {
-            if (ImGui::MenuItem("Administration", "F2")) present(Team);
-            if (ImGui::MenuItem("Workstation and cards")) { present(Team); team_request = "open-desk"; }
-            if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
-            ImGui::EndMenu();
-        }
-        if (live && ImGui::BeginMenu("Actions")) {
-            for (View v : {CreateLine, AddAgent, ManageLines, ManageAgents, WorkstationPBX, SetupRelay, InviteStation, JoinLine, Trunk, Connect, Compose})
-                if (ImGui::MenuItem(windows[v].title, v == AddAgent ? "F8" : nullptr)) {
-                    if (v == AddAgent || v == Trunk) launch_form(v, windows[v].title);
-                    else present(v);
-                }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("View")) {
-            toggle_calls |= ImGui::MenuItem("Toggle Calls", "1");
-            toggle_chat |= ImGui::MenuItem("Toggle Transcript", "2");
-            if (live) {
-                for (int i=0;i<5;++i)
-                    if (ImGui::MenuItem(windows[i].title,
-                                        (std::string("F") + std::to_string(i + 3)).c_str(), desk[i].open))
-                        board_toggle_view(i);
-            }
-            if (live && ImGui::MenuItem("Workstation Bays", nullptr, desk[WorkstationBays].open))
-                board_toggle_view(WorkstationBays);
-            reset_layout |= ImGui::MenuItem("Reset layout");
-            ImGui::EndMenu();
-        }
-        if (live && ImGui::MenuItem("Help", "F1"))
-            board_help();
-        ImGui::EndMainMenuBar();
-    }
-    ImGui::PopStyleVar(2);
-
+// The Board: the calls on the Line, the selected conversation with the dock
+// under it, and the Line's status.
+static void draw_board_room(int width, float pane_height, bool toggle_calls, bool toggle_chat, float wheel) {
     const float left = std::min(36, std::max(18, width / 3));
-    const float pane_height = std::max(5, height - 3);
     const bool status_right = live && width >= 112;
-    const bool status_below = live && !status_right && height >= 17;
+    const bool status_below = live && !status_right && pane_height >= 14;
     const float status_width = status_right ? 38 : left;
     const float calls_height = status_below ? std::max(7.0f, pane_height / 2) : pane_height;
     place_pane(calls_layout, ImVec2(0, 2), ImVec2(left, calls_height), toggle_calls, " Calls");
@@ -1774,7 +1744,11 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     }
     ImGui::End();
 
-    place_pane(transcript_layout, ImVec2(left, 2), ImVec2(std::max(18.0f, width - left - 1 - (status_right ? status_width : 0)), pane_height),
+    // The dock sits under the Transcript. Folded, it is its title row.
+    const float transcript_width = std::max(18.0f, width - left - 1 - (status_right ? status_width : 0));
+    const float dock_rows = live ? dock_height(static_cast<int>(pane_height)) : 0;
+    const float dock_taken = dock_rows ? (dock_open ? dock_rows : 1) : 0;
+    place_pane(transcript_layout, ImVec2(left, 2), ImVec2(transcript_width, pane_height - dock_taken),
                toggle_chat, " Transcript");
     const bool transcript_expanded = begin_pane(" Transcript", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     pane_frame("Transcript", transcript_expanded);
@@ -1799,6 +1773,23 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
                 if (ImGui::Button(" Follow ")) {
                     follow = !follow;
                     transcript_changed = true;
+                }
+                if (ImGui::IsItemHovered())
+                    hint("Follow — keeps the newest entry in view. Scrolling up pauses it; the lamp turns red.");
+                // The way from a conversation to the road of the one who
+                // owes the next turn, or of either side.
+                const std::string between = " ⇄ ";
+                const size_t split = call.participants.find(between);
+                std::string traveller;
+                for (const std::string &name :
+                     {call.floor, call.participants.substr(0, split),
+                      split == std::string::npos ? std::string() : call.participants.substr(split + between.size())})
+                    if (traveller.empty() && !name.empty() && has_roadmap(name)) traveller = name;
+                if (!traveller.empty()) {
+                    ImGui::SameLine(0, 2);
+                    if (ImGui::Button((" Roadmap of " + traveller + " ").c_str())) open_roadmap(traveller);
+                    if (ImGui::IsItemHovered())
+                        hint("Roadmap — the arc this Extension posted. Esc or F2 brings you back to this conversation.");
                 }
                 ImGui::PopStyleColor(3);
                 divider();
@@ -1878,7 +1869,100 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
         }
         ImGui::End();
     }
+    if (dock_rows)
+        draw_dock(ImVec2(left, 2 + pane_height - dock_taken), ImVec2(transcript_width, dock_rows));
+}
+
+extern "C" int board_frame(int width, int height, float seconds, int mouse_x, int mouse_y,
+                            int mouse_down, float wheel, int toggle_calls, int toggle_chat,
+                            const uint32_t **colors, const uint32_t **glyphs) {
+    if (width * height > screen->nmax) {
+        // The fork's resize frees the color plane only.
+        delete[] screen->str_data;
+        screen->str_data = nullptr;
+    }
+
+    auto &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(width, height);
+    io.DeltaTime = seconds;
+    io.MousePos = ImVec2(mouse_x + 0.5f, mouse_y + 0.5f);
+    io.MouseDown[0] = mouse_down != 0;
+    io.MouseWheel = wheel;
+    ImGui::NewFrame();
+
+    bool quit = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    if (ImGui::BeginMainMenuBar()) {
+        // Menus are named after the thing you act on. An entry that ends in
+        // an ellipsis opens a form.
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_yellow));
+        const bool app_menu = ImGui::BeginMenu("☏ Yip");
+        ImGui::PopStyleColor();
+        if (app_menu) {
+            ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_red));
+            quit = ImGui::MenuItem("Quit", "q");
+            ImGui::PopStyleColor();
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Line")) {
+            if (ImGui::MenuItem("Create a Line…")) present(CreateLine);
+            if (ImGui::MenuItem("Manage Lines…")) present(ManageLines);
+            if (ImGui::MenuItem("Bring this Line onto a Trunk…")) launch_form(Trunk, windows[Trunk].title);
+            if (ImGui::MenuItem("Workstation PBX…")) present(WorkstationPBX);
+            if (ImGui::MenuItem("Workstation Bays")) board_toggle_view(WorkstationBays);
+            if (ImGui::MenuItem("Line topology", "F3")) board_toggle_view(Topology);
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Extension")) {
+            if (ImGui::MenuItem("Add Extension…", "F8")) launch_form(AddAgent, windows[AddAgent].title);
+            if (ImGui::MenuItem("Manage Agents…")) present(ManageAgents);
+            if (ImGui::MenuItem("Extension settings…")) launch_form(WorkspaceSettings, "Extension settings");
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Call")) {
+            if (ImGui::MenuItem("Compose broadcast…")) present(Compose);
+            if (ImGui::MenuItem("Broadcasts")) board_toggle_view(Broadcasts);
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::BeginMenu("Team")) {
+            if (ImGui::MenuItem("Administration", "F5")) present(Team);
+            if (ImGui::MenuItem("Workstation and cards")) { present(Team); team_request = "open-desk"; }
+            if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
+            for (View v : {SetupRelay, InviteStation, JoinLine, Connect})
+                if (ImGui::MenuItem((std::string(windows[v].title) + "…").c_str())) present(v);
+            if (ImGui::MenuItem("Relays")) board_toggle_view(Relays);
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("View")) {
+            // What is on screen now carries a mark.
+            const auto mark = [](bool on, const char *label) { return std::string(on ? "✓ " : "  ") + label; };
+            if (ImGui::MenuItem(mark(room == RoomBoard, "Board").c_str(), "F2")) enter_room(RoomBoard);
+            if (ImGui::MenuItem(mark(room == RoomRoadmaps, "Roadmaps").c_str(), "F4")) enter_room(RoomRoadmaps);
+            toggle_calls |= ImGui::MenuItem("  Fold Calls", "1");
+            toggle_chat |= ImGui::MenuItem("  Fold Transcript", "2");
+            if (live && ImGui::MenuItem(mark(dock_open, "Where everyone is").c_str())) toggle_dock();
+            if (live && ImGui::MenuItem("  Configuration", "F7")) board_toggle_view(Configuration);
+            reset_layout |= ImGui::MenuItem("  Reset layout");
+            ImGui::EndMenu();
+        }
+        if (live && ImGui::MenuItem("Help", "F1"))
+            board_help();
+        header_status(width);
+        ImGui::EndMainMenuBar();
+    }
+    ImGui::PopStyleVar(2);
+    room_tabs(width);
+
+    // Rows from the top: menu bar, room tabs, the room. Under the room: a
+    // line that explains what the pointer is on, when there is height for
+    // it, and the key bar.
+    const float pane_height = std::max(5, height - 2 - rows_below(height));
+    if (room == RoomRoadmaps) draw_roadmaps_room(width, 2, static_cast<int>(pane_height));
+    if (room == RoomBoard) draw_board_room(width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
     if (live) draw_views(width,height);
+    bottom_rows(width, height);
+    if (board_take_quit()) quit = true;
     reset_layout = false;
 
     ImGui::Render();

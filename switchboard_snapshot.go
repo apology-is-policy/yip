@@ -31,6 +31,55 @@ type switchboardSnapshot struct {
 	Health, Broadcasts, Roadmaps                                               []string
 	HealthInks, BroadcastInks, RoadmapInks                                     string
 	TranscriptInks, OverviewInks, TopologyInks                                 string
+	// The same arcs as Roadmaps, as data. The board draws its own lanes from
+	// these so that a station can be selected. Roadmaps stays for a board
+	// that predates the field, and is all an older PBX sends.
+	RoadmapData []boardRoadmap `json:",omitempty"`
+	// Extensions in recent contact, for the board's own roster drawing.
+	Recent []string `json:",omitempty"`
+	// The header's lamps: "on", "off", "warn", or empty for no lamp.
+	PBXLamp, TrunkLamp, TrunkText string `json:",omitempty"`
+}
+
+type boardStation struct {
+	ID, Name, Description, Status string
+	Detour                        bool `json:",omitempty"`
+}
+
+type boardRoadmap struct {
+	Agent, Arc, Description, Note, At string
+	Done                              bool `json:",omitempty"`
+	Stations                          []boardStation
+}
+
+// boardRoadmaps lists every station of each arc with where it stands. A
+// detour follows the main-line station it leaves from, whatever order the
+// arc was posted in.
+func boardRoadmaps(roadmaps []Roadmap) []boardRoadmap {
+	out := make([]boardRoadmap, 0, len(roadmaps))
+	for _, r := range roadmaps {
+		states := stationStates(r)
+		b := boardRoadmap{Agent: terminalText(r.Agent), Arc: terminalText(r.Arc), Description: terminalText(r.Description),
+			Note: terminalText(r.Note), At: r.At, Done: r.Done}
+		add := func(i int) {
+			s := r.Stations[i]
+			b.Stations = append(b.Stations, boardStation{ID: s.ID, Name: terminalText(s.Name),
+				Description: terminalText(s.Description), Status: states[i], Detour: s.Detour != ""})
+		}
+		for i, s := range r.Stations {
+			if s.Detour != "" {
+				continue
+			}
+			add(i)
+			for j, d := range r.Stations {
+				if d.Detour == s.ID {
+					add(j)
+				}
+			}
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 type switchboardCall struct {
@@ -85,7 +134,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			continue
 		}
 		if _, statErr := os.Stat(Root()); os.IsNotExist(statErr) {
-			snap := switchboardSnapshot{Overview: []string{"Create a Line in Actions to connect your first Extension.", "Open Manage Lines to choose an existing Line."}}
+			snap := switchboardSnapshot{Overview: []string{"Choose Line, then Create a Line, to connect your first Extension.", "Choose the Line at the right of the menu bar to open an existing one."}}
 			boardLineChoices(&snap)
 			if req.Bays {
 				fillBoardBays(ctx, &snap)
@@ -119,6 +168,17 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		}
 		snap.ClientDir = att.ClientDir
 		snap.Extensions = LineNames()
+		for _, name := range snap.Extensions {
+			if pr, ok := state.presence[name]; ok && pr.Live() {
+				snap.Recent = append(snap.Recent, name)
+			}
+		}
+		if remote {
+			snap.TrunkLamp, snap.TrunkText = "on", "relay"
+			if err != nil || state.err != "" {
+				snap.TrunkLamp = "warn"
+			}
+		}
 		if req.Bays {
 			fillBoardBays(ctx, &snap)
 		}
@@ -275,6 +335,7 @@ func fillBoardRoadmaps(snapshot *switchboardSnapshot, view *view, roadmapWidth i
 		}
 	}
 	snapshot.Roadmaps, snapshot.RoadmapInks = snapshotLines(view.mapLines(width, p), p)
+	snapshot.RoadmapData = boardRoadmaps(view.st.roadmaps)
 	for _, notice := range notices {
 		snapshot.Roadmaps = append(snapshot.Roadmaps, terminalText(notice))
 		snapshot.RoadmapInks += "y"

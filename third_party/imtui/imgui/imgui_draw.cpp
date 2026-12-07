@@ -3570,10 +3570,11 @@ void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir d
     //    b = ImVec2(-0.750f,+0.866f) * r;
     //    c = ImVec2(-0.750f,-0.866f) * r;
     //    break;
-    case ImGuiDir_Left:  draw_list->AddText(center, col, "<"); return;
-    case ImGuiDir_Right: draw_list->AddText(center, col, ">"); return;
-    case ImGuiDir_Up:    draw_list->AddText(center, col, "^"); return;
-    case ImGuiDir_Down:  draw_list->AddText(center, col, "v"); return;
+    // Yip: the terminal has real arrows.
+    case ImGuiDir_Left:  draw_list->AddText(center, col, "◂"); return;
+    case ImGuiDir_Right: draw_list->AddText(center, col, "▸"); return;
+    case ImGuiDir_Up:    draw_list->AddText(center, col, "▴"); return;
+    case ImGuiDir_Down:  draw_list->AddText(center, col, "▾"); return;
     case ImGuiDir_None:
     case ImGuiDir_COUNT:
         IM_ASSERT(0);
@@ -3585,7 +3586,7 @@ void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir d
 void ImGui::RenderBullet(ImDrawList* draw_list, ImVec2 pos, ImU32 col)
 {
     //draw_list->AddCircleFilled(pos, draw_list->_Data->FontSize * 0.20f, col, 8);
-    draw_list->AddText(ImVec2(pos.x - 0.5, pos.y - 0.5), col, "B");
+    draw_list->AddText(ImVec2(pos.x - 0.5, pos.y - 0.5), col, "•"); // Yip: was "B"
 }
 
 void ImGui::RenderCheckMark(ImDrawList* draw_list, ImVec2 pos, ImU32 col, float sz, const char * symbol)

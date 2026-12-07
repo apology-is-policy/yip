@@ -6,7 +6,7 @@ the same profile. They must be enrolled readers on the same signed Line. Their
 workstations and the serving PBX or Central Office need the Modem-capable
 build. Use a call or a note to agree on the transfer first.
 
-In Switchboard open **Actions → Workstation PBX** and choose **Send a parcel**,
+In Switchboard open **Line → Workstation PBX** and choose **Send a parcel**,
 **Receive a parcel**, **Offer a Git export** or **Fetch a Git branch**. Choose
 the private session file belonging to your Extension and review its peer.
 For the terminal equivalents below, set `YIP_PBX_SESSION` to the **path** of that Extension's
