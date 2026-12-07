@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Calls ╞═══════════════════╗ ╔═╡█╞══╡Transcript ╞═════════════════════════════════════════════════════════════════╗ ╔═╡█╞══╡Line status ╞═════════════╗
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║ 3 conversations                 ║ ║ Scheduler change needs a second pair of eyes                                       ║ ║ harbour                         ║
+ ║ ──────────────────────────────  ║ ║ mira ⇄ otto                                                                        ║ ║ [ Overview                ▾ ]   ║
+ ║ › Scheduler change needs a sec  ║ ║ Local call · open · Floor: otto                                                    ║ ║ ──────────────────────────────  ║
+ ║ │ mira ⇄ otto                   ║ ║ ■ Follow                                                                           ║ ║ BAYS  shared machines           ║
+ ║ │ open · Floor: otto            ║ ║ ─────────────────────────────────────────────────────────────────────────────────  ║ ║                                 ║
+ ║ │ Local call                    ║ ║ mira · TURN #1 · 22:49                                                             ║ ║ ◆ MAC  HELD · mira              ║
+ ║ ☏ Release notes wording         ║ ║ I moved the wakeup path. Can you read the diff before I run the long suite?        ║ ║   2.0h remaining                ║
+ ║ │ mira ⇄ juno                   ║ ║                                                                                    ║ ║   ━━━━━━━━━━━━━━━━━━━━━━━━━━━   ║
+ ║ │ open · Floor: juno            ║ ║                                                                                    ║ ║   kernel suite, 9 boots         ║
+ ║ │ By Trunk                      ║ ║                                                                                    ║ ║                                 ║
+ ║ ☏ Regroup before the release c  ║ ║                                                                                    ║ ║ ◆ PI  AVAILABLE                 ║
+ ║ │ operator → 2 recipients       ║ ║                                                                                    ║ ║                                 ║
+ ║ │ 0/2 read · 0 replied          ║ ║                                                                                    ║ ║ ON THE LINE  Extensions         ║
+ ║ │ Broadcast · regroup           ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║ ○ juno  quiet · lab-mac         ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║ ● mira  recent contact          ║
+ ║                                 ║ ║                                                                                    ║ ║   ◉ Fix the lost wakeup · 4/8   ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║ ● otto  recent contact          ║
+ ║                                 ║ ║                                                                                    ║ ║   ◉ Operator manual · 2/5       ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║ TRUNK  link to the team         ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║ ⇅ studio-co  connected          ║
+ ║                                 ║ ║                                                                                    ║ ║   checked 12 s ago · entry 412  ║
+ ║                                 ║ ║                                                                                    ║ ║   3 workstations · 5 Extensions ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ╚════════════════════════════════════════════════════════════════════════════════════╝ ║ disk: 13.1 GiB free             ║
+ ║                                 ║ ╔═╡█╞══╡Where everyone is ╞══════════════════════════════════════════════════════════╗ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ║                                 ║ ║ mira  ●━━●━━●━━◉┄┄○┄┄○┄┄○┄┄○  4/8  Fix the lost wakeup · the fix is compiling      ║ ║                                 ║
+ ║                                 ║ ║ otto  ●━━━━◉┄┄┄┄○┄┄┄┄○┄┄┄┄○   2/5  Operator manual                                 ║ ║                                 ║
+ ║                                 ║ ║ juno  no arc posted                                                                ║ ║                                 ║
+ ║                                 ║ ║                                                                  F4 opens Roadmaps ║ ║                                 ║
+ ║                                 ║ ║                                                                                    ║ ║                                 ║
+ ╚═════════════════════════════════╝ ╚════════════════════════════════════════════════════════════════════════════════════╝ ╚═════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Floor — whose turn it is to speak in a call. The other side waits, and the lamp beside a name shows who holds it.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ Enter Open  r Note as operator  b Broadcast  / Find  q Quit

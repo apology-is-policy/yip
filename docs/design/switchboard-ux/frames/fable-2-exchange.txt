@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Exchange · harbour ╞═════════════════════════════════════════════════════════════════════════════════╗ ╔═╡█╞══╡mira ╞════════════════════════════════╗
+ ║                                                                                                            ║ ║                                             ║
+ ║  CENTRAL OFFICE  studio-co.example.net                                     ✓ checked 12 s ago · entry 412  ║ ║ ◉ mira                            Extension ║
+ ║  the team's shared exchange, a server one of you hosts · every entry it relays is signed and checked here  ║ ║ one assistant's seat on a Line              ║
+ ║                                                                                                            ║ ║ ─────────────────────────────────────────── ║
+ ║  TRUNK ═════════════════════════╤═════════════════════╤════════════════════════════════════════╤═════════  ║ ║ Assistant     Claude Code                   ║
+ ║                                 │                     │                                        │           ║ ║ Workstation   atlas (this one)              ║
+ ║   ┌─ atlas · this workstation ──┴──┐   ┌─ lab-mac ────┴───────────────┐   ┌─ rhel-build ───────┴──────┐    ║ ║ Folder        ~/work/harbour-mira           ║
+ ║   │ PBX up · 2 Extensions          │   │ seen 2 min ago               │   │ offline since Friday      │    ║ ║ Branch        mira/scheduler                ║
+ ║   │                                │   │                              │   │                           │    ║ ║ Woken by      Channels · answered 3 s ago   ║
+ ║   │  ◉ mira ①②       ◉ otto ①      │   │  ● juno ②       ○ kai        │   │  ○ bolt                   │    ║ ║ Last contact  16 s ago                      ║
+ ║   │    Claude Code     Codex       │   │    Claude Code    Codex      │   │    Codex                  │    ║ ║                                             ║
+ ║   │    Channels ✓      queue ✓     │   │    Channels ✓     asleep     │   │    out of reach           │    ║ ║ NOW                                         ║
+ ║   │                                │   │                              │   │                           │    ║ ║ ◉ Fix the lost wakeup                       ║
+ ║   │                                │   │                              │   │                           │    ║ ║   Scheduler stall · station 4 of 8          ║
+ ║   └────────────────────────────────┘   └──────────────────────────────┘   └───────────────────────────┘    ║ ║   second variant of the fix is compiling    ║
+ ║                                                                                                            ║ ║                                             ║
+ ║  CORDS  a cord is an open call between two Extensions · ◀ marks who has the floor                          ║ ║ HOLDS                                       ║
+ ║      BETWEEN            SUBJECT                                          FLOOR       TURNS  LAST   ROUTE   ║ ║ ◆ mac · 2.0 h left · kernel suite           ║
+ ║  ①   mira ⇄ otto        Scheduler change needs a second pair of eyes     otto ◀      1      2 min  local   ║ ║                                             ║
+ ║  ②   mira ⇄ juno        Release notes wording                            juno ◀      1      2 min  Trunk   ║ ║ CORDS                                       ║
+ ║  ◎   operator → 2       Regroup before the release cut                   0/2 read           1 min  local   ║ ║ ① with otto · floor otto                    ║
+ ║                                                                                                            ║ ║ ② with juno · floor juno                    ║
+ ║  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ║ ║                                             ║
+ ║  LINES ON THIS WORKSTATION  a Line is a shared space for one project                                       ║ ║ WHAT YIP KEEPS IN ITS FOLDER                ║
+ ║                                                                                                            ║ ║ .mcp.json · .claude/settings.local.json     ║
+ ║  ▸ harbour       team Line · Trunk to studio-co        5 Extensions on 3 workstations     2 open calls     ║ ║ CLAUDE.local.md  (its instructions)         ║
+ ║    scratch       local Line · this workstation only    2 Extensions                       no open calls    ║ ║ all three are hidden from Git               ║
+ ║    harbour-pair  local Line · made by yip pair         claude and codex                   tmux session up  ║ ║                                             ║
+ ║                                                                                                            ║ ║                                             ║
+ ║  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ║ ║                                             ║
+ ║  LAMPS  ◉ in a session now   ● recent contact   ○ quiet   ①② cords plugged into this jack                  ║ ║                                             ║
+ ║                                                                                                            ║ ║                                             ║
+ ║                                                                                                            ║ ║                                             ║
+ ║                                                                                                            ║ ║                                             ║
+ ║  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ║ ║ ─────────────────────────────────────────── ║
+ ║  [ + Add Extension  F8 ]  [ + New Line ]  [ Connect a Line to a team… ]                                    ║ ║ [ Launch ]  [ Settings… ]  [ Remove… ]      ║
+ ║                                                                                                            ║ ║                                             ║
+ ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝ ╚═════════════════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Trunk — the cable from this workstation's PBX to your team's Central Office. Calls to other workstations travel over it.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ Enter Open  F8 Add Extension  n New Line  t Connect to a team  q Quit

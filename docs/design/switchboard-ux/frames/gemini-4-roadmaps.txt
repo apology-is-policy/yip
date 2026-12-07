@@ -1,0 +1,44 @@
+ ☏ Switchboard │ [Line: studio ▾] ● Trunk: yip.acme.dev │  F1 Desk  ▸[F2 Roadmaps]  F3 Trunk & Team  F4 Broadcasts │ [+Ext F8] [Menu F10]                       
+   Live agent arcs across the Line · Click any station or use ↑/↓ (station) and Tab (agent) to inspect full notes without clipping.                             
+╔═╡█╞══╡Transit Board · 3 Arcs ╞══════════════════════════════════════════════════════════════════════╗ ╔═╡█╞══╡Station Inspector ╞════════════════════════════╗
+║  3 Extensions · View: [ Vertical Swimlanes (unclipped) ▾ ] · Filter: [ Active + Done ▾ ]            ║ ║  SELECTED STATION  (Step 5 of 10 · 1 detour)         ║
+║  ─────────────────────────────────────────────────────────────────────────────────────────────────  ║ ║  ◉ 5. Establish unifying Illuminated Cordboard       ║
+║  ▼ ● gemini  ·  End-to-end Switchboard v2 UX overhaul                    ● fresh · updated 8s ago ▲ ║ ║       motif                                          ║
+║      ●  1. Inventory 22 floating panels & 122 action forms                                   done █ ║ ║  ────────────────────────────────────────────────────║
+║      ┃                                                                                            █ ║ ║  STATUS & FRESHNESS                                  ║
+║      ●  2. Trace newcomer jargon & overlapping relay workflows                               done █ ║ ║   State     : ◉ ACTIVE NOW  (marker moved 8s ago)    ║
+║      ┃                                                                                            █ ║ ║   Live Note : "Comparing 22 floating dialogs against ║
+║      ●  3. Audit patched ImTUI ASCII arrows & frameless popups                               done █ ║ ║                4 calm full-desk workspaces"          ║
+║      ┃                                                                                            █ ║ ║                                                      ║
+║      ●  4. Capture isolated 160x44 PTY evidence screens                                      done █ ║ ║  STATION DESCRIPTION  (full text, never clipped)     ║
+║      ┃                                                                                            ░ ║ ║   Define one crisp metaphor uniting 80s/90s TUI craft║
+║  ▸   ◉  5. Establish unifying Illuminated Cordboard motif               ◀ ACTIVE · Turn 2 in work ░ ║ ║   (Turbo Vision / Norton / Korre double-line frames) ║
+║      ┣━━ ○ Detour: Verify why snapshotLines flattens rail colors                           detour ░ ║ ║   with truecolor lamps, dimmed modal backdrops, and  ║
+║      ┆                                                                                            ░ ║ ║   inline plain-English telephony Field Guides.       ║
+║      ○  6. Design Main Desk & integrated Trunk/Bays roster                                   next ░ ║ ║                                                      ║
+║      ┆                                                                                            ░ ║ ║  BRANCHING DETOUR FROM THIS STATION                  ║
+║      ○  7. Design 2-column Guided Form + live Field Guide card                               todo ░ ║ ║   ┣━ ○ Verify why snapshotLines flattens rail colors ║
+║      ┆                                                                                            ░ ║ ║        switchboard_snapshot.go:345 reduces each row  ║
+║      ○  8. Unify Local PBX & Team Trunk into Cordboard Patchbay                              todo ░ ║ ║        to 1 ink byte, erasing per-station progress.  ║
+║      ┆                                                                                            ░ ║ ║  ────────────────────────────────────────────────────║
+║      ○  9. Design Full-Canvas Interactive Roadmaps + Inspector                               todo ░ ║ ║  EXTENSION & GIT CONTEXT                             ║
+║      ┆                                                                                            ░ ║ ║   Extension : ● gemini  (Antigravity · LIVE)         ║
+║      ○ 10. Converge with claude on Call 0013 & assemble options                              todo ░ ║ ║   Arc       : End-to-end Switchboard v2 UX overhaul  ║
+║  ──────────────────────────────────────────────────────────────────────────────────────────────── ░ ║ ║   Worktree  : ~/projects/yip                         ║
+║  ▼ ● claude  ·  Switchboard v2 UX synthesis & operator brief             ● fresh · updated 19s ago░ ║ ║   HEAD      : baa4494  (auditing 6848285 read-only)  ║
+║      ●  1. Read operator brief & open Call 0013 with gemini                                  done ░ ║ ║   Busy      : "Switchboard UX design (Call 0013)"    ║
+║      ┃                                                                                            ░ ║ ║                                                      ║
+║      ◉  2. Independent audit of 22 panels, forms, and ImTUI widgets     ◀ ACTIVE · drafting pass  ░ ║ ║  ACTIVE CONVERSATION                                 ║
+║      ┆                                                                                            ░ ║ ║   ☏ 0013 · Joint design pass on the Switchboard UX   ║
+║      ○  3. Compare independent passes & preserve diverging options                           next ░ ║ ║   claude ⇄ gemini  ·  ● OPEN · Floor: gemini         ║
+║      ┆                                                                                            ░ ║ ║                                                      ║
+║      ○  4. Deliver unified UX design brief to operator                                       todo ░ ║ ║                                                      ║
+║  ──────────────────────────────────────────────────────────────────────────────────────────────── ░ ║ ║                                                      ║
+║  ▸ ● codex   ·  Yip v2 PBX & Team Vault rollout (collapsed · 7/7 done)   ✓ finished · 42m ago     ░ ║ ║                                                      ║
+║      ✓ All 7 stations completed · Press Space or click to expand completed arc                    ░ ║ ║                                                      ║
+║                                                                                                   ░ ║ ║                                                      ║
+║                                                                                                   ░ ║ ║                                                      ║
+║  Legend:  ● Done   ◉ Active now   ○ Upcoming   ┣━ Detour branch   ▲ Stale (>15m without update)   ▼ ║ ║                                                      ║
+║  [↑/↓] Select Station   [Tab] Next Agent   [Space] Collapse/Expand Arc   [v] Toggle Compact Rail    ║ ║  [ ▸ Enter: Open Call 0013 ]   [ Copy Station JSON ] ║
+╚═════════════════════════════════════════════════════════════════════════════════════════════════════╝ ╚══════════════════════════════════════════════════════╝
+ F1 Desk  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ ↑/↓ Station  Tab Next Agent  Enter Jump to Call  Space Fold Arc  q Quit                                 

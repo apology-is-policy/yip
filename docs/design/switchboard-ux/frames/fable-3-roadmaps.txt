@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Departures ╞═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+ ║                                                                                                                                                            ║
+ ║   EXTENSION   ARC                                           NOW AT                           PROGRESS                      UPDATED     WAITING ON          ║
+ ║ ▸ mira        Scheduler stall, from report to release       Fix the lost wakeup              ●━●━●━◉┄○┄○┄○┄○     4 of 8    16 s ago    —                   ║
+ ║   otto        Release 0.9 documentation                     Operator manual                  ●━◉┄○┄○┄○           2 of 5    16 s ago    its turn in call ①  ║
+ ║   juno        no arc posted                                                                                                                                ║
+ ║   kai         Importer rewrite                              Benchmarks                       ●━●━●━●━◉┄○         5 of 6    3 h ago     asleep              ║
+ ║                                                                                                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+ ╔═╡█╞══╡mira · Scheduler stall, from report to release ╞═══════════════════════════════════════════════╗ ╔═╡█╞══╡Station ╞═══════════════════════════════════╗
+ ║                                                                                                      ║ ║                                                   ║
+ ║  Find and fix the stall the long suite shows one run in forty.                                     ▲ ║ ║ ◉ Fix the lost wakeup                             ║
+ ║                                                                                                    █ ║ ║ station 4 of 8 · mira is here                     ║
+ ║   ●  Reproduce the stall on the small machine                                               done   █ ║ ║                                                   ║
+ ║   ┃                                                                                                █ ║ ║ WHAT IT IS                                        ║
+ ║   ●  Trace the wakeup path end to end                                                       done   █ ║ ║ Fix the lost wakeup, with its evidence recorded.  ║
+ ║   ┣━━⊘ Check the timer wheel                                                       detour · done   █ ║ ║                                                   ║
+ ║   ┃                                                                                                █ ║ ║ RIGHT NOW                                         ║
+ ║   ●  Model the queue handoff                                                                done   █ ║ ║ Second variant of the fix is compiling            ║
+ ║   ┃                                                                                                █ ║ ║ said 16 s ago · here for 42 min                   ║
+ ║   ◉  Fix the lost wakeup                                                   ◀ NOW · said 16 s ago   █ ║ ║                                                   ║
+ ║   ┆     second variant of the fix is compiling                                                     █ ║ ║ AROUND IT                                         ║
+ ║   ┆                                                                                                █ ║ ║ before  Model the queue handoff · done            ║
+ ║   ○  Review with otto                                                                              █ ║ ║ after   Review with otto                          ║
+ ║   ┆                                                                                                █ ║ ║                                                   ║
+ ║   ○  Long suite on the build machine                                                               █ ║ ║ ALSO HAPPENING                                    ║
+ ║   ┆                                                                                                █ ║ ║ ① call with otto · floor otto                     ║
+ ║   ○  Write the case study                                                                          █ ║ ║ ② call with juno · floor juno                     ║
+ ║   ┆                                                                                                █ ║ ║ ◆ holds mac · 2.0 h left                          ║
+ ║   ○  Merge and tag                                                                                 █ ║ ║                                                   ║
+ ║                                                                                                    █ ║ ║                                                   ║
+ ║                                                                                                    █ ║ ║                                                   ║
+ ║                                                                                                    ░ ║ ║                                                   ║
+ ║                                                                                                    ░ ║ ║                                                   ║
+ ║  ────────────────────────────────────────────────────────────────────────────────────────────────  ░ ║ ║                                                   ║
+ ║  8 stations · 3 done · 1 detour · posted 2 h ago                                                   ░ ║ ║ ───────────────────────────────────────────────── ║
+ ║                                                                                                    ▼ ║ ║ [ Open call ① ]  [ Copy text ]                    ║
+ ║                                                                                                      ║ ║                                                   ║
+ ╚══════════════════════════════════════════════════════════════════════════════════════════════════════╝ ╚═══════════════════════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Arc — the road an assistant posted for its work. Stations are its stops; the marker ◉ is where it says it is now.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ ↑↓ Station  n p Extension  Enter Pin  c Open its call  q Quit

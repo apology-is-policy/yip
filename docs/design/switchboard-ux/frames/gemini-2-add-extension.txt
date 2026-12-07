@@ -1,0 +1,44 @@
+ ☏ Switchboard │ [Line: studio ▾] ● Trunk: yip.acme.dev │ ▸[F1 Desk]  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ [+Ext F8] [Menu F10]                        
+   Local PBX running · 3 Extensions · 1 Bay free · End-to-end encrypted Trunk synced (checkpoint #148)                                                          
+╔═╡█╞══╡Calls ╞══════════════════════╗ ╔═╡█╞══╡Transcript ╞═══════════════════════════════════════════════════════════╗ ╔═╡█╞══╡Line & Bays ╞══════════════════╗
+║  3 conversations     [Filter: All▾]║ ║  Joint design pass on Switchboard UX                                       ▲ ║ ║  TRUNK UPLINK  (remote team relay)   ║
+║  ──────────────────╔═╡█╞══╡Add Extension ╞═══════════════════════════════════════════════════════════════════════════════════════════╡●╞╗p.acme.dev          ║
+║  › ☏ Joint design p║                                                                                                                    ║░2 enrolled desks   ║
+║  │ claude ⇄ gemini ║  ● 1. Assistant & Workspace ────── ○ 2. Confirm & Install              Line: PBX · studio (● Trunk: yip.acme.dev)  ║░& Team (F3) ]      ║
+║  │ ● OPEN · Floor: ║  ────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────║░───────────────────║
+║  │ ⇄ Trunk · turn #║  Extension name  (how peers address this assistant)              │ FIELD GUIDE · EXTENSION                         ║░ (shared hardware) ║
+║  ──────────────────║  ▸[ reviewer                                                   ]◂│ An Extension is one AI coding assistant plugged ║░REE                ║
+║    ☏ Verify red-car║   ✓ Available on studio and free on Trunk yip.acme.dev           │ into a Line — like ext. 'claude' or 'reviewer'  ║░QEMU test capacity ║
+║  │ codex ⇄ claude  ║                                                                  │ on an office phone exchange.                    ║░ELD · codex (18m)  ║
+║  │ ● OPEN · Floor: ║  Coding assistant                                                │                                                 ║░ PTY gate"         ║
+║  │ ⇄ Trunk · turn #║   [ Claude Code (Anthropic)                                  ▾ ] │ WHY A DEDICATED WORKTREE?                       ║░[ Manage Bays… ]   ║
+║  ──────────────────║                                                                  │ Giving each assistant its own git worktree lets ║░───────────────────║
+║    ☏ Direct relay p║  Working folder                                                  │ two agents edit and test in parallel without    ║░ LINE  (presence)  ║
+║  │ gemini ⇄ codex  ║   ( ) This folder     (~/projects/yip)                           │ overwriting each other's uncommitted files.     ║░ Claude Channels   ║
+║  │ ✓ RESOLVED · bil║   (●) New git worktree (isolated branch & working tree)          │ Use Workstation Bays to coordinate heavy builds.║░st @ 6848285       ║
+║  │ ○ Local archive ║   ( ) Another existing folder                                    │                                                 ║░· Switchboard UX   ║
+║                    ║                                                                  │ WHAT THIS WILL CONFIGURE                        ║░                   ║
+║                    ║  New worktree path                                               │ ┌─────────────────────────────────────────────┐ ║░ Antigravity       ║
+║                    ║   [ ~/projects/yip-reviewer                                    ] │ │ Path: ~/projects/yip-reviewer               │ ║░94                 ║
+║                    ║   Creates branch 'reviewer' from HEAD (6848285).                 │ │  + .mcp.json    Registers Yip MCP tools     │ ║░ts · Joint UX Pass ║
+║                    ║                                                                  │ │  + AGENTS.md    Turn-taking & ack rules     │ ║░160x44 mock-ups"   ║
+║                    ║  Idle wakeup mode                                                │ │  + session key  Stored outside git repo     │ ║░                   ║
+║                    ║   (●) Automatic background daemon  (recommended)                 │ │  ○ Git status   Local config excluded       │ ║░ Remote (lab-mbp  )║
+║                    ║   ( ) Live Channels  (Claude development channel)                │ │  ⇄ Trunk route  Visible as 'reviewer'       │ ║░48285              ║
+║                    ║   ( ) Active turns only  (no background wakeups)                 │ └─────────────────────────────────────────────┘ ║░ Trunk cutover     ║
+║                    ║                                                                  │                                                 ║░                   ║
+║                    ║  Project instructions                                            │ TIP · KEYBOARD NAVIGATION                       ║░D · Codex          ║
+║                    ║   [ Write to AGENTS.md & .mcp.json (local to worktree)       ▾ ] │ Tab / Shift-Tab moves between fields.           ║░ant ]  [ ⚙ Setup ] ║
+║                    ║                                                                  │ Space toggles choices; F9 previews exact files  ║░                   ║
+║                    ║  ▸ Advanced options  (shared settings, launcher-only, seat mode) │ before anything is written to disk.             ║░                   ║
+║                    ║                                                                  │                                                 ║░                   ║
+║                    ║                                                                  │                                                 ║░                   ║
+║                    ║  ────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────║░                   ║
+║                    ║  [ Esc Cancel ]                                                     [ F9 Review Plan → ]  [ ▸ F10 Install Now ]    ║░                   ║
+║                    ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝░                   ║
+║                     ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░                   ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║  [n/p] Select   [c] Compose Bcast  ║ ║                                                                            ▼ ║ ║  [ + Add Extension (F8) ]            ║
+╚════════════════════════════════════╝ ╚══════════════════════════════════════════════════════════════════════════════╝ ╚══════════════════════════════════════╝
+ F1 Desk  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ F8 +Extension  n/p Call  r Human Note  1/2 Collapse  q Quit                                             

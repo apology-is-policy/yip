@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                         Line harbour ▾    ● PBX    ⇅ no Trunk
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Job · Join your team's Line ╞════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+ ║                                                                                                                                                            ║
+ ║  JOIN A TEAM LINE                  │  Step 2 of 5 · Read out the code                                                                       ✓━━②┄┄③┄┄④┄┄⑤  ║
+ ║  about 3 minutes, with one person  │                                                                                                                       ║
+ ║  to call                           │  Call the person who invited you, or stand next to them, and read this code aloud, group by group.                    ║
+ ║                                    │  Their Switchboard shows the code your request arrived with. If the two are the same, they approve.                   ║
+ ║  ✓ 1  Open the red card            │                                                                                                                       ║
+ ║       the file and its string      │  ┌─ this workstation's code ──────────────────────────────────────────────────────┐                                   ║
+ ║                                    │  │                                                                                │                                   ║
+ ║  ▸ 2  Read out the code            │  │    4 f 9 a 2 c        d 0 7 1 e 8        3 b 6 6 a 0        9 c 2 d 5 f        │                                   ║
+ ║       so they know it is you       │  │       one                two                three              four            │                                   ║
+ ║                                    │  │                                                                                │                                   ║
+ ║  ○ 3  Wait for approval            │  │ If they read a different code back to you, stop and press Cancel the request.  │                                   ║
+ ║       they press Approve           │  └────────────────────────────────────────────────────────────────────────────────┘                                   ║
+ ║                                    │                                                                                                                       ║
+ ║  ○ 4  Choose who joins             │  WHY                                                                                                                  ║
+ ║       your Extensions on this Line │  The red card reached you by chat or mail, where someone else might have read it. The code is computed from the       ║
+ ║                                    │  request this computer just signed with its new keys, so a match proves the request they see is the one you sent.     ║
+ ║  ○ 5  Done                         │                                                                                                                       ║
+ ║       the Line is on your Board    │  RIGHT NOW                                                                                                            ║
+ ║                                    │  ⠋ Request delivered to studio-co.example.net · waiting for approval · the card is valid until Wednesday              ║
+ ║                                    │                                                                                                                       ║
+ ║                                    │  ┌─ What happens next ────────────────────────────────────────────────────────────────────────────────────────────┐   ║
+ ║                                    │  │ • after approval this workstation downloads the Line's history and checks every entry against the team's keys  │   ║
+ ║                                    │  │ • then you choose which of your Extensions join (step 4); nothing joins by itself                              │   ║
+ ║                                    │  │ • nothing is written into your repositories                                                                    │   ║
+ ║                                    │  │ • your private keys stay in ~/.yip-ldr/workstation and never leave this computer                               │   ║
+ ║                                    │  └────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘   ║
+ ║  ┌─ You can leave ──────────────┐  │                                                                                                                       ║
+ ║  │ Esc parks this job. It waits │  │                                                                                                                       ║
+ ║  │ in the JOBS strip and picks  │  │  ▸ Details for the curious   key fingerprints · the signed request · where the files are                              ║
+ ║  │ up where you left it, even   │  │                                                                                                                       ║
+ ║  │ after a restart.             │  │                                                                                                                       ║
+ ║  └──────────────────────────────┘  │                                                                                                                       ║
+ ║                                    │                                                                                                                       ║
+ ║                                    │ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ║
+ ║                                    │  [ Cancel the request… ]                                                [ Back ]  [ Park this job  Esc ]  [ Next ▸ ]  ║
+ ║                                                                                                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+  JOBS  ① Join a team Line · step 2 of 5 · waiting for approval
+ ▪ Workstation code — a short code computed from the request this computer just signed. Reading it aloud proves the request is yours.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ Esc Park this job  F1 Explain this step  q Quit

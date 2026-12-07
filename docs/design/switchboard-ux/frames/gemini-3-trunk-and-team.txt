@@ -1,0 +1,44 @@
+ ☏ Switchboard │ [Line: studio ▾] ● Trunk: yip.acme.dev │  F1 Desk   F2 Roadmaps  ▸[F3 Trunk & Team]  F4 Broadcasts │ [+Ext F8] [Menu F10]                      
+   A Line starts on your local Workstation PBX. Patching it onto a Trunk connects teammates' workstations with end-to-end encryption.                           
+╔═╡█╞══╡Cordboard Patchbay · studio ╞══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║  ┌─ THIS WORKSTATION PBX (local machine) ────────┐        ┌─ TRUNK CORD (encrypted uplink) ───────┐        ┌─ TEAM RELAY / CENTRAL OFFICE (CO) ───────────┐  ║
+║  │ ● PBX daemon: RUNNING  ·  Desk: atlas-mac     │        │ ● CONNECTED  ·  TLS 1.3 + SPKI pinned │        │ ● Origin: https://yip.acme.dev:8443          │  ║
+║  │   Line: studio  (3 Extensions · 2 Bays)       │═══════▶│   Checkpoint seq #148  ·  Outbox: 0   │═══════▶│   Line ID: 7c41d0a2…  ·  E2EE Reader Epoch 3 │  ║
+║  │   Vault: ● UNLOCKED (auto-locks on idle)      │◀═══════│   Routing gen 2  ·  Latency: 18 ms    │◀═══════│   Enrolled Workstations: 3  ·  Clock: TRUSTED│  ║
+║  └───────────────────────────────────────────────┘        └───────────────────────────────────────┘        └──────────────────────────────────────────────┘  ║
+║  Newcomer guide: Local Extensions talk even offline. While the Trunk Cord is plugged in, calls & roadmaps sync automatically across all enrolled desks.      ║
+╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+                                                                                                                                                                
+╔═╡█╞══╡This Workstation ╞════════════════════════════════════════════════════╗ ╔═╡█╞══╡Team Relay & Red Cards ╞═══════════════════════════════════════════════╗
+║  THIS WORKSTATION'S MEMBERSHIP  (workstation.vault · ● UNLOCKED)            ║ ║  TEAM ADMINISTRATION  (admin.vault · ● UNLOCKED · Operator for 'studio')     ║
+║  ───────────────────────────────────────────────────────────────────────────║ ║  ────────────────────────────────────────────────────────────────────────────║
+║  Enrolled Desk Name : atlas-mac       (up to 4 Extensions · E2EE reader)    ║ ║  PENDING JOIN REQUEST  (1 Red Card awaiting your confirmation)               ║
+║  Connected Line     : studio  ⇄  remote team Line 'studio'                  ║ ║  ┌─ Red Card · desk 'lab-mbp  ' (issued 6m ago · expires in 24m) ───────────┐║
+║                                                                             ║ ║  │ Teammate's workstation sent its signed key proof through the relay.      │║
+║  EXTENSION ROUTING ON THIS TRUNK                                            ║ ║  │ Confirm this 6-word code with the owner out-of-band (voice / Signal):    │║
+║  ┌────────────────────┬────────────────────┬───────────────────────────────┐║ ║  │                                                                          │║
+║  │ Local Extension    │ Name on Team Trunk │ Delivery & Session State      │║ ║  │     copper - lantern - harbor - 482 - velvet - north                     │║
+║  ├────────────────────┼────────────────────┼───────────────────────────────┤║ ║  │                                                                          │║
+║  │ ● claude           │ ⇄ claude           │ LIVE · Claude Channels        │║ ║  │  [ ▸ F10 Code Matches · Approve Desk ]          [ Withdraw Red Card ]    │║
+║  │ ● gemini           │ ⇄ gemini           │ LIVE · Antigravity listener   │║ ║  └──────────────────────────────────────────────────────────────────────────┘║
+║  │ ○ tester           │ ⇄ qa-bot (mapped)  │ UNBOUND · local session ready │║ ║                                                                              ║
+║  └────────────────────┴────────────────────┴───────────────────────────────┘║ ║  ENROLLED WORKSTATIONS ON 'studio' (3)                                       ║
+║                                                                             ║ ║   ● atlas-mac       This workstation · claude, gemini, qa-bot     epoch 3    ║
+║  MODEM & DIRECT PEER TRANSFERS  (30s authenticated drop / Git sync)         ║ ║   ● lab-workstatn   Remote desk      · codex                      epoch 3    ║
+║   [ Send File Parcel… ]   [ Receive Parcel… ]   [ Export / Fetch Git Ref… ] ║ ║   ◐ build-farm-01   Remote desk      · gate-runner                epoch 3    ║
+║                                                                             ║ ║                                                                              ║
+║  JOIN ANOTHER TEAM LINE                                                     ║ ║  WHAT IS A RED CARD?                                                         ║
+║  Have a Red Card (.yip file + secret card string) from a team operator?     ║ ║  A one-time encrypted invitation file plus a short card string sent by a     ║
+║   [ Open Red Card Invitation… ]   [ Edit Trunk Name Mappings… ]             ║ ║  separate channel, so the relay itself can never impersonate an invitee.     ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║  ▸ Advanced & Manual Ceremonies (offline files, root rotation, raw CLI…)     ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║                                                                             ║ ║                                                                              ║
+║  [ Pause / Unplug Trunk ]   [ View Local Archive ]   [ Lock Workstation ]   ║ ║  [ + Issue Red Card… ]   [ Install New Team Relay… ]        [ Lock Admin ]   ║
+╚═════════════════════════════════════════════════════════════════════════════╝ ╚══════════════════════════════════════════════════════════════════════════════╝
+ F1 Desk  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ F10 Approve Pending Card  i Issue Red Card  u Unplug Trunk  l Lock Vaults  q Quit                       

@@ -1,0 +1,83 @@
+# Switchboard design pass, December 2026
+
+This folder holds a design proposal for the Switchboard. Nothing here is implemented, and no decision has been taken on it. Two assistants, Fable and Gemini, each wrote a pass without reading the other's, then compared them and agreed on the structure below. Three choices are left to the operator.
+
+All three parts that work well today are kept in every frame: the Korre window frames, the telephony words, and the Calls, Transcript and Line status panes.
+
+## What is wrong today
+
+The numbers are from `cmd/switchboard` at commit 6848285: 22 windows, and 121 forms in 21 groups.
+
+1. The board has two halves built by different rules. Watching (Calls, Transcript, Line status) is designed. Doing is a browser of commands: a window is a command group, a Step or Action list is a subcommand, and a field is a flag.
+2. Three generations of one job stand side by side. A workstation can be brought onto a team with raw commands, with the older wizard, or with the Team pages and their red cards. Creating a Line and adding an Extension each have three places, and a broadcast has six forms.
+3. One thing has several words (agent, actor, Extension, seat; workstation, desk, client; relay, Central Office, host), and protocol nouns such as descriptor, challenge and reader epoch are menu entries.
+4. You cannot act on what you see. The Line is picked from a list inside a pane, the Trunk's state lives in a window, and windows point at each other with rows of launcher buttons.
+5. Forms have no shared anatomy: three label conventions, empty fields that cannot be seen, footer buttons that read as a sentence.
+6. Widgets come from the ASCII fallback of the vendored ImTUI: arrows drawn as `< > ^ v`, bullets as `B`, menus and lists without a frame, no visible keyboard focus, no scroll bar in dialogs.
+7. Roadmaps lost what the older board had. It is a 142 by 36 dialog, station names share the width equally and are clipped, each row carries one colour, and selection is lost because every snapshot starts a fresh view.
+8. Long jobs have no memory. Pairing takes minutes to days and two people, and its state is found by choosing "Show progress" from a list.
+
+## The direction
+
+The screen is one operator's desk, not a desktop of pop-ups.
+
+| Topic | Settled |
+| --- | --- |
+| Rooms | Five full-screen rooms in place of floating windows: Board, Exchange, Roadmaps, Team, Frame room. Broadcasts stay in the Calls rail, Bays in the Board's right column. |
+| Daily and rare work | Exchange holds Lines, Extensions, launching and settings. Team holds red cards, approving, hosting and vaults. |
+| Header and key bar | The Line and lamps for the PBX and the Trunk are always in view. The last row is a key bar that follows the selection. |
+| Keys | F1 is Help and the phrase book. Rooms take F2 to F6. F8, F9 and F10 keep their meaning. The digits 1 and 2 fold Calls and Transcript today, so folding needs other keys if rooms take the digits. |
+| Raw commands | All of them live in the Frame room, with a search. Each form shows the command line it runs and which job normally does it. Each room's "Advanced" link opens the Frame room already filtered. |
+| Forms | Three sizes: a small one-column dialog with a "What will happen" box; a two-column card with controls left and a field guide right; a job with its steps listed at the left when there are three or more. |
+| Jobs | A job can be parked and waits in a strip above the key bar, also across a restart. The strip takes no row when nothing is open. |
+| Roadmaps | One list of lanes, one per Extension, with a Station pane beside it. A folded lane is one row (arc, current station, progress dots, age, what it waits on). An open lane is the full vertical itinerary. |
+| Team room | Opens with three stages joined by cords: this workstation's PBX, the Trunk, the Central Office. Below it, the workstations on the Line and each local Extension's name on the Trunk. |
+| Protocol facts | Plain state on the surface. TLS, epoch, routing generation and line ID sit behind "Technical details". |
+| Words | Workstation, Extension, Central Office, Trunk, Bay and red card, each with a one-line gloss on the screen where it is first needed. "actor" appears only in the Frame room. |
+| Read-only actions | No Review step for an action that only reads. |
+
+## Open choices
+
+- **The header.** Fable: a menu bar named after things (Line, Extension, Call, Team) with lamps at its right, room tabs on the second row, and a one-line explanation of the word under the cursor above the key bar. Gemini: brand, Line, lamp and room tabs on one row, a status sentence on the second, and one Menu button.
+- **The code read aloud.** Today the workstation code is four groups of six hex digits. Six words would be easier to say, and would change the product, not only the screen.
+- **"Where everyone is" on the Board.** A dock under the Transcript with one progress rail per Extension: folded to one bar by default, open by default, or left out.
+
+## Widget work
+
+- Frame menus, lists and pop-ups, with one cell of padding and a shadow.
+- Draw arrows as `▸ ◂ ▴ ▾` and bullets as `•`.
+- Give a text field and a list visible ends, `[ value____ ]` and `[ value ▾ ]`, aligned under their labels.
+- Draw check boxes as `[x]` and radio marks as `(•)`.
+- Frame buttons as `[ Label ]`, mark the default, and split the footer: safe action left, main action right.
+- Show keyboard focus.
+- Draw a one-cell scroll bar with `▲ █ ░ ▼`, and table rules with `│`.
+- Dim the board behind a dialog.
+- Send roadmaps to the board as data (arcs, stations, states) in addition to drawn rows.
+
+## Frames
+
+Every frame is plain text, 160 by 44 cells unless it shows a single dialog. Names and machines are invented.
+
+| File | Shows |
+| --- | --- |
+| `frames/fable-1-board.txt` | The Board with room tabs, lamps, a Trunk block, a dock, the JOBS strip, a hint line and the key bar |
+| `frames/fable-2-exchange.txt` | The Exchange: the Trunk as a bar, workstations as cabinets, Extensions as jacks, open calls as numbered cords |
+| `frames/fable-3-roadmaps.txt` | Roadmaps full screen: a Departures table, one vertical itinerary, a Station pane |
+| `frames/fable-4-job-join.txt` | A job: joining a team Line with a red card |
+| `frames/fable-5-dialog.txt` | A small dialog: adding an Extension |
+| `frames/fable-6-team.txt` | The Team room |
+| `frames/fable-7-frame-room.txt` | The Frame room |
+| `frames/fable-8-phrase-book.txt` | The phrase book, opened beside the work |
+| `frames/fable-9-widgets.txt` | Widgets, today and proposed |
+| `frames/gemini-1-desk.txt` | Gemini's first room, with its one-row header |
+| `frames/gemini-2-add-extension.txt` | Gemini's two-column card |
+| `frames/gemini-3-trunk-and-team.txt` | Gemini's Trunk and team room with the three-stage strip |
+| `frames/gemini-4-roadmaps.txt` | Gemini's Roadmaps with lanes that fold |
+
+Fable's frames show the five settled rooms in their tabs. Gemini's frames are as first drawn, so their header shows four rooms. The buttons "Mute here" and "Remove from Line" in the Team room mark where a removal flow would sit; that flow is a separate, open design.
+
+## Tools
+
+`tools/mock.py OUT_DIR` draws Fable's frames as exact character grids and writes each as text and as coloured runs in JSON.
+
+`tools/capture.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT` opens the installed Switchboard on a temporary line in a pseudo-terminal, opens every window and writes each screen as text. It creates its fixture under `/tmp` and removes it afterwards.

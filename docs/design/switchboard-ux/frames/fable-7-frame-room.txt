@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Frame room · every command ╞═════════════════════════╗ ╔═╡█╞══╡Inspect signed descriptor ╞═══════════════════════════════════════════════════════════╗
+ ║                                                            ║ ║                                                                                             ║
+ ║ Find  [ descriptor____________________ ]  4 of 121         ║ ║ Reads the file a Central Office publishes about itself and shows its fingerprint,           ║
+ ║ ────────────────────────────────────────────────────────── ║ ║ so that you can compare it with the person who hosts it before you trust it.                ║
+ ║                                                            ║ ║                                                                                             ║
+ ║ JOIN A CENTRAL OFFICE BY HAND                              ║ ║ Usually done for you by  Team › Join a team Line, step 1.                                   ║
+ ║ ▸ Inspect signed descriptor                                ║ ║                                                                                             ║
+ ║   Verify relay connection                                  ║ ║ WORDS USED HERE                                                                             ║
+ ║                                                            ║ ║ descriptor   the signed file that names the Line a Central Office carries, and its keys     ║
+ ║ HOST A CENTRAL OFFICE                                      ║ ║ fingerprint  a short code computed from that file; equal codes mean equal files             ║
+ ║   Sign line descriptor                                     ║ ║                                                                                             ║
+ ║                                                            ║ ║ ─────────────────────────────────────────────────────────────────────────────────────────── ║
+ ║ THIS WORKSTATION                                           ║ ║                                                                                             ║
+ ║   Client status  (shows the descriptor in use)             ║ ║ Descriptor file       [ ~/Downloads/harbour.descriptor__________ ] [ Browse… ]              ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║ Expected fingerprint  [ optional: paste it to have Yip compare__ ]                          ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║ WITHOUT A FILTER, NINE GROUPS                              ║ ║ ┌─ This runs ─────────────────────────────────────────────────────────────────────────────┐ ║
+ ║ ▸ Lines and Extensions                                     ║ ║ │ yip ldr inspect --descriptor ~/Downloads/harbour.descriptor                             │ ║
+ ║ ▸ Calls and broadcasts                                     ║ ║ │                                                                        [ Copy command ] │ ║
+ ║ ▸ Bays                                                     ║ ║ └─────────────────────────────────────────────────────────────────────────────────────────┘ ║
+ ║ ▸ This workstation                                         ║ ║                                                                                             ║
+ ║ ▸ Join a Central Office by hand                            ║ ║ RESULT                                                                                      ║
+ ║ ▸ Host a Central Office                                    ║ ║ nothing has run yet · Review shows what will happen, Apply runs it                          ║
+ ║ ▸ Keys and authority                                       ║ ║                                                                                             ║
+ ║ ▸ Move files between workstations                          ║ ║                                                                                             ║
+ ║ ▸ Health and repair                                        ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║                                                                                             ║
+ ║                                                            ║ ║ ─────────────────────────────────────────────────────────────────────────────────────────── ║
+ ║                                                            ║ ║                                                                [ Cancel ]  [ Review ▸  F9 ] ║
+ ║                                                            ║ ║                                                                                             ║
+ ╚════════════════════════════════════════════════════════════╝ ╚═════════════════════════════════════════════════════════════════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Frame room — where every wire of the exchange ends. All 121 single commands live here, for repair and unusual setups.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ / Find  Enter Open  F9 Review  F10 Apply  q Quit
