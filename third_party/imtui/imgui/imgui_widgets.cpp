@@ -662,6 +662,14 @@ bool ImGui::ButtonBehavior(const ImRect& bb, ImGuiID id, bool* out_hovered, bool
     return pressed;
 }
 
+// Yip: true while the keyboard is on this item. The terminal cannot draw ImGui's
+// focus rectangle, so each framed widget colours its own ends instead.
+bool ImGui::YipFocused(ImGuiID id)
+{
+    ImGuiContext& g = *GImGui;
+    return g.ActiveId == id || (g.NavId == id && !g.NavDisableHighlight && g.NavWindow == g.CurrentWindow);
+}
+
 bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags flags)
 {
     ImGuiWindow* window = GetCurrentWindow();
@@ -677,7 +685,9 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     if ((flags & ImGuiButtonFlags_AlignTextBaseLine) && style.FramePadding.y < window->DC.CurrLineTextBaseOffset) // Try to vertically align buttons that are smaller/have no padding so that text baseline matches (bit hacky, since it shouldn't be a flag)
         pos.y += window->DC.CurrLineTextBaseOffset - style.FramePadding.y;
     //ImVec2 size = CalcItemSize(size_arg, label_size.x + style.FramePadding.x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
-    ImVec2 size = CalcItemSize(size_arg, label_size.x, label_size.y + style.FramePadding.y * 2.0f);
+    // Yip: a button is "[ Label ]". ImGuiButtonFlags_YipPlain keeps the bare label.
+    const bool yip_ends = !(flags & ImGuiButtonFlags_YipPlain);
+    ImVec2 size = CalcItemSize(size_arg, label_size.x + (yip_ends ? 4.0f : 0.0f), label_size.y + style.FramePadding.y * 2.0f);
 
     const ImRect bb(pos, pos + size);
     ItemSize(size, style.FramePadding.y);
@@ -697,7 +707,16 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     if (g.LogEnabled)
         LogSetNextTextDecoration("[", "]");
     //RenderTextClipped(bb.Min + style.FramePadding, bb.Max - style.FramePadding, label, NULL, &label_size, style.ButtonTextAlign, &bb);
-    RenderTextClipped(bb.Min, bb.Max - style.FramePadding, label, NULL, &label_size, style.ButtonTextAlign, &bb);
+    if (yip_ends && size.x >= 4.0f)
+    {
+        // Yip: the ends take the first and the last cell; they light up under the pointer and with keyboard focus.
+        const ImU32 end_col = GetColorU32((hovered || YipFocused(id)) ? ImGuiCol_NavHighlight : ImGuiCol_Border);
+        window->DrawList->AddText(bb.Min, end_col, "[");
+        window->DrawList->AddText(ImVec2(bb.Max.x - 1.0f, bb.Min.y), end_col, "]");
+        RenderTextClipped(bb.Min + ImVec2(2.0f, 0.0f), bb.Max - ImVec2(2.0f, 0.0f), label, NULL, &label_size, style.ButtonTextAlign, &bb);
+    }
+    else
+        RenderTextClipped(bb.Min, bb.Max - style.FramePadding, label, NULL, &label_size, style.ButtonTextAlign, &bb);
 
     // Automatically close popups
     //if (pressed && !(flags & ImGuiButtonFlags_DontClosePopups) && (window->Flags & ImGuiWindowFlags_Popup))
@@ -978,6 +997,22 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, floa
     // Render
     const ImU32 bg_col = GetColorU32(ImGuiCol_ScrollbarBg);
     const ImU32 grab_col = GetColorU32(held ? ImGuiCol_ScrollbarGrabActive : hovered ? ImGuiCol_ScrollbarGrabHovered : ImGuiCol_ScrollbarGrab, alpha);
+    if (axis == ImGuiAxis_Y)
+    {
+        // Yip: a vertical bar is one column of glyphs: a track, and a block where the view is.
+        const int rows = (int)bb_frame_height;
+        const int grab_rows = ImClamp((int)(rows * (size_avail_v / win_size_v) + 0.5f), 1, rows);
+        const int grab_top = (int)(scroll_ratio * (rows - grab_rows) + 0.5f);
+        const float x = IM_FLOOR(bb_frame.Min.x) - 1.0f, y = IM_FLOOR(bb_frame.Min.y);
+        window->DrawList->PushClipRect(ImVec2(x, y), ImVec2(x + 3.0f, y + rows + 1.0f), false);
+        for (int row = 0; row < rows; row++)
+        {
+            const bool grab = row >= grab_top && row < grab_top + grab_rows;
+            window->DrawList->AddText(ImVec2(x, y + row), grab ? grab_col : bg_col, grab ? "█" : "░");
+        }
+        window->DrawList->PopClipRect();
+        return held;
+    }
     window->DrawList->AddRectFilled(bb_frame.Min, bb_frame.Max, bg_col, window->WindowRounding, rounding_corners);
     ImRect grab_rect;
     if (axis == ImGuiAxis_X)
@@ -1071,7 +1106,8 @@ bool ImGui::Checkbox(const char* label, bool* v)
     const ImGuiID id = window->GetID(label);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
-    const float square_sz = GetFrameHeight();
+    // Yip: a check box is "[x] Label" or "[ ] Label": three cells, one blank, the label.
+    const float square_sz = 4.0f;
     const ImVec2 pos = window->DC.CursorPos;
     const ImRect total_bb(pos, pos + ImVec2(square_sz + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), label_size.y + style.FramePadding.y * 2.0f));
     ItemSize(total_bb, style.FramePadding.y);
@@ -1089,25 +1125,16 @@ bool ImGui::Checkbox(const char* label, bool* v)
         MarkItemEdited(id);
     }
 
-    const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
+    const ImRect check_bb(pos, pos + ImVec2(square_sz, 1.0f));
     RenderNavHighlight(total_bb, id);
-    RenderFrame(check_bb.Min, check_bb.Max + ImVec2(0.5f, 0.0f), GetColorU32((held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), true, style.FrameRounding);
     ImU32 check_col = GetColorU32(ImGuiCol_CheckMark);
     bool mixed_value = (window->DC.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
-    if (mixed_value)
     {
-        // Undocumented tristate/mixed/indeterminate checkbox (#2644)
-        // This may seem awkwardly designed because the aim is to make ImGuiItemFlags_MixedValue supported by all widgets (not just checkbox)
-        //ImVec2 pad(ImMax(1.0f, IM_FLOOR(square_sz / 3.6f)), ImMax(1.0f, IM_FLOOR(square_sz / 3.6f)));
-        //window->DrawList->AddRectFilled(check_bb.Min + pad, check_bb.Max - pad, check_col, style.FrameRounding);
-        const float pad = 0.5f;
-        RenderCheckMark(window->DrawList, check_bb.Min + ImVec2(pad, pad), check_col, square_sz - pad * 2.0f, "O");
-    }
-    else if (*v)
-    {
-        //const float pad = ImMax(1.0f, IM_FLOOR(square_sz / 6.0f));
-        const float pad = 0.5f;
-        RenderCheckMark(window->DrawList, check_bb.Min + ImVec2(pad, pad), check_col, square_sz - pad * 2.0f);
+        const ImU32 end_col = GetColorU32((hovered || YipFocused(id)) ? ImGuiCol_NavHighlight : ImGuiCol_Border);
+        window->DrawList->AddText(pos, end_col, "[");
+        window->DrawList->AddText(pos + ImVec2(2.0f, 0.0f), end_col, "]");
+        if (mixed_value || *v)
+            window->DrawList->AddText(pos + ImVec2(1.0f, 0.0f), check_col, mixed_value ? "~" : "x");
     }
 
     ImVec2 label_pos = ImVec2(check_bb.Max.x + style.ItemInnerSpacing.x, check_bb.Min.y + style.FramePadding.y);
@@ -1180,9 +1207,10 @@ bool ImGui::RadioButton(const char* label, bool active)
     const ImGuiID id = window->GetID(label);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
-    const float square_sz = GetFrameHeight();
+    // Yip: a radio mark is "(•) Label" or "( ) Label".
+    const float square_sz = 4.0f;
     const ImVec2 pos = window->DC.CursorPos;
-    const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
+    const ImRect check_bb(pos, pos + ImVec2(square_sz, 1.0f));
     const ImRect total_bb(pos, pos + ImVec2(square_sz + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), label_size.y + style.FramePadding.y * 2.0f));
     ItemSize(total_bb, style.FramePadding.y);
     if (!ItemAdd(total_bb, id))
@@ -1199,13 +1227,12 @@ bool ImGui::RadioButton(const char* label, bool active)
         MarkItemEdited(id);
 
     RenderNavHighlight(total_bb, id);
-    //window->DrawList->AddCircleFilled(center, radius, GetColorU32((held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 16);
-    window->DrawList->AddCircleFilled(center + ImVec2(+0.5, -0.5), 0.1f, GetColorU32((held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 16);
-    if (active)
     {
-        const float pad = ImMax(1.0f, IM_FLOOR(square_sz / 6.0f));
-        //window->DrawList->AddCircleFilled(center, radius - pad, GetColorU32(ImGuiCol_CheckMark), 16);
-        window->DrawList->AddText(center + ImVec2(-1, -1), GetColorU32(ImGuiCol_CheckMark), "●");
+        const ImU32 end_col = GetColorU32((hovered || YipFocused(id)) ? ImGuiCol_NavHighlight : ImGuiCol_Border);
+        window->DrawList->AddText(pos, end_col, "(");
+        window->DrawList->AddText(pos + ImVec2(2.0f, 0.0f), end_col, ")");
+        if (active)
+            window->DrawList->AddText(pos + ImVec2(1.0f, 0.0f), GetColorU32(ImGuiCol_CheckMark), "•");
     }
 
     if (style.FrameBorderSize > 0.0f)
@@ -1571,7 +1598,8 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
     const float expected_w = CalcItemWidth();
     const float w = (flags & ImGuiComboFlags_NoPreview) ? arrow_size : expected_w;
-    const ImRect frame_bb(window->DC.CursorPos + ImVec2(1.0f, 0.0f), window->DC.CursorPos + ImVec2(w, label_size.y + style.FramePadding.y * 2.0f));
+    // Yip: a list is "[ value      ▾ ]", on the same cells as a text field of this width.
+    const ImRect frame_bb(window->DC.CursorPos + ImVec2(1.0f, 0.0f), window->DC.CursorPos + ImVec2(w - 1.0f, label_size.y + style.FramePadding.y * 2.0f));
     const ImRect total_bb(frame_bb.Min, frame_bb.Max + ImVec2(label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f, 0.0f));
     ItemSize(total_bb, style.FramePadding.y);
     if (!ItemAdd(total_bb, id, &frame_bb))
@@ -1581,23 +1609,21 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     bool pressed = ButtonBehavior(frame_bb, id, &hovered, &held);
     bool popup_open = IsPopupOpen(id, ImGuiPopupFlags_None);
 
-    const ImU32 frame_col = GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
-    const float value_x2 = ImMax(frame_bb.Min.x, frame_bb.Max.x - arrow_size);
+    const bool yip_lit = hovered || popup_open || YipFocused(id);
+    const ImU32 frame_col = GetColorU32(yip_lit ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
+    const float value_x2 = ImMax(frame_bb.Min.x, frame_bb.Max.x - arrow_size - 2.0f);
     RenderNavHighlight(frame_bb, id);
-    if (!(flags & ImGuiComboFlags_NoPreview))
-        window->DrawList->AddRectFilled(frame_bb.Min, ImVec2(value_x2 + 1.0f, frame_bb.Min.y), frame_col, style.FrameRounding, (flags & ImGuiComboFlags_NoArrowButton) ? ImDrawCornerFlags_All : ImDrawCornerFlags_Left);
-    if (!(flags & ImGuiComboFlags_NoArrowButton))
+    window->DrawList->AddRectFilled(frame_bb.Min, ImVec2(frame_bb.Max.x, frame_bb.Min.y), frame_col);
     {
-        ImU32 bg_col = GetColorU32((popup_open || hovered) ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
-        ImU32 text_col = GetColorU32(ImGuiCol_Text);
-        window->DrawList->AddRectFilled(ImVec2(value_x2 + 1.0f, frame_bb.Min.y), ImVec2(frame_bb.Max.x, frame_bb.Min.y), bg_col, style.FrameRounding, (w <= arrow_size) ? ImDrawCornerFlags_All : ImDrawCornerFlags_Right);
-        if (value_x2 + arrow_size - style.FramePadding.x <= frame_bb.Max.x)
-            RenderArrow(window->DrawList, ImVec2(value_x2 + style.FramePadding.y, frame_bb.Min.y + style.FramePadding.y), text_col, ImGuiDir_Down, 1.0f);
+        const ImU32 end_col = GetColorU32(yip_lit ? ImGuiCol_NavHighlight : ImGuiCol_Border);
+        window->DrawList->AddText(frame_bb.Min - ImVec2(1.0f, 0.0f), end_col, "[");
+        window->DrawList->AddText(ImVec2(frame_bb.Max.x - 1.0f, frame_bb.Min.y), end_col, "]");
+        if (!(flags & ImGuiComboFlags_NoArrowButton))
+            window->DrawList->AddText(ImVec2(frame_bb.Max.x - 3.0f, frame_bb.Min.y), end_col, "▾");
     }
-    RenderFrameBorder(frame_bb.Min, frame_bb.Max, style.FrameRounding);
     if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
     {
-        ImVec2 preview_pos = frame_bb.Min + style.FramePadding;
+        ImVec2 preview_pos = frame_bb.Min + ImVec2(1.0f, 0.0f);
         if (g.LogEnabled)
             LogSetNextTextDecoration("{", "}");
         RenderTextClipped(preview_pos, ImVec2(value_x2, frame_bb.Max.y), preview_value, NULL, NULL, ImVec2(0.0f, 0.0f));
@@ -3868,6 +3894,9 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
 
     const ImRect frame_bb(window->DC.CursorPos, window->DC.CursorPos + frame_size);
     const ImRect total_bb(frame_bb.Min, frame_bb.Min + total_size);
+    // Yip: a one-line field is "[ value____ ]". The ends take the first and the last cell of the frame,
+    // and the text keeps one blank cell from each.
+    const float yip_pad = is_multiline ? style.FramePadding.x : 2.0f;
 
     ImGuiWindow* draw_window = window;
     ImVec2 inner_size = frame_size;
@@ -4055,7 +4084,7 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         g.WantTextInputNextFrame = 1;
 
         // Edit in progress
-        const float mouse_x = (io.MousePos.x - frame_bb.Min.x - style.FramePadding.x) + state->ScrollX;
+        const float mouse_x = (io.MousePos.x - frame_bb.Min.x - yip_pad) + state->ScrollX;
         const float mouse_y = (is_multiline ? (io.MousePos.y - draw_window->DC.CursorPos.y) : (g.FontSize * 0.5f));
 
         const bool is_osx = io.ConfigMacOSXBehaviors;
@@ -4411,11 +4440,17 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
     if (!is_multiline)
     {
         RenderNavHighlight(frame_bb, id);
-        RenderFrame(frame_bb.Min, frame_bb.Max, GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+        const bool yip_lit = YipFocused(id);
+        RenderFrame(frame_bb.Min, frame_bb.Max, GetColorU32(yip_lit ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), true, style.FrameRounding);
+        const ImU32 end_col = GetColorU32((yip_lit || hovered) ? ImGuiCol_NavHighlight : ImGuiCol_Border);
+        // The password font is current here and draws every glyph as its mask, so the ends name the board's own font.
+        window->DrawList->AddText(g.IO.Fonts->Fonts[0], g.FontSize, frame_bb.Min, end_col, "[");
+        window->DrawList->AddText(g.IO.Fonts->Fonts[0], g.FontSize, ImVec2(frame_bb.Max.x - 2.0f, frame_bb.Min.y), end_col, "]");
     }
 
-    const ImVec4 clip_rect(frame_bb.Min.x, frame_bb.Min.y, frame_bb.Min.x + inner_size.x, frame_bb.Min.y + inner_size.y); // Not using frame_bb.Max because we have adjusted size
-    ImVec2 draw_pos = is_multiline ? draw_window->DC.CursorPos : frame_bb.Min + style.FramePadding;
+    // Yip: the last text cell is two short of the frame's end, where "]" stands.
+    const ImVec4 clip_rect(frame_bb.Min.x, frame_bb.Min.y, frame_bb.Min.x + inner_size.x - (is_multiline ? 0.0f : 2.0f), frame_bb.Min.y + inner_size.y); // Not using frame_bb.Max because we have adjusted size
+    ImVec2 draw_pos = is_multiline ? draw_window->DC.CursorPos : frame_bb.Min + ImVec2(yip_pad, style.FramePadding.y);
     ImVec2 text_size(0.0f, 0.0f);
 
     // Set upper limit of single-line InputTextEx() at 2 million characters strings. The current pathological worst case is a long line
@@ -4505,7 +4540,7 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
             if (!(flags & ImGuiInputTextFlags_NoHorizontalScroll))
             {
                 const float scroll_increment_x = inner_size.x * 0.25f;
-                const float visible_width = inner_size.x - style.FramePadding.x;
+                const float visible_width = inner_size.x - (is_multiline ? style.FramePadding.x : 5.0f);
                 if (cursor_offset.x < state->ScrollX)
                     state->ScrollX = IM_FLOOR(ImMax(0.0f, cursor_offset.x - scroll_increment_x));
                 else if (cursor_offset.x - visible_width >= state->ScrollX)
@@ -4612,6 +4647,19 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
 
     if (is_password && !is_displaying_hint)
         PopFont();
+    if (!is_multiline)
+    {
+        // Yip: underscores show how much room is left. They start after the text, and after the cursor's cell while typing.
+        const bool yip_editing = g.ActiveId == id;
+        float used = is_displaying_hint ? CalcTextSize(hint).x : 0.0f;
+        if (!is_displaying_hint)
+            used = (is_password ? (float)ImTextCountCharsFromUtf8(buf_display, buf_display_end) : CalcTextSize(buf_display, buf_display_end).x) + (yip_editing ? 1.0f : 0.0f);
+        const float scroll_x = (yip_editing && state) ? state->ScrollX : 0.0f;
+        const float first = frame_bb.Min.x + yip_pad + used - scroll_x, last = frame_bb.Max.x - 4.0f;
+        if (scroll_x <= 0.0f)
+            for (float x = ImMax(first, frame_bb.Min.x + yip_pad); x <= last; x += 1.0f)
+                draw_window->DrawList->AddText(ImVec2(x, frame_bb.Min.y), GetColorU32(ImGuiCol_ScrollbarBg), "_");
+    }
 
     if (is_multiline)
     {

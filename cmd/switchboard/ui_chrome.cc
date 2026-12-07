@@ -207,7 +207,8 @@ void room_tabs(int width) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, static_cast<ImVec4>(back_hover));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, static_cast<ImVec4>(back_hover));
             ImGui::PushStyleColor(ImGuiCol_Text, current ? static_cast<ImVec4>(fore_yellow) : static_cast<ImVec4>(fore_blue));
-            if (ImGui::Button((std::string(" ") + room_names[i] + " ").c_str())) enter_room(r);
+            if (ImGui::ButtonEx((std::string(" ") + room_names[i] + " ").c_str(), ImVec2(0, 0), ImGuiButtonFlags_YipPlain))
+                enter_room(r);
             ImGui::PopStyleColor(4);
             if (ImGui::IsItemHovered()) hint(room_hints[i]);
             ImGui::SameLine(0, 1);

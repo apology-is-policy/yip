@@ -102,6 +102,13 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
             if select.select([fd], [], [], min(.2, remaining))[0]:
                 capture.extend(os.read(fd, 65536))
 
+    def settle(seconds):
+        # Keep reading: a board that cannot write its frames stands still.
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            if select.select([fd], [], [], remaining)[0]:
+                capture.extend(os.read(fd, 65536))
+
     def click(label, dy=0, *, resized=False):
         x, y = locate(label, resized=resized)
         # SGR reports use one-based cell coordinates, M for press and m for release.
@@ -113,10 +120,13 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
         click("Call")  # the menu; the bar is the first row that carries the word
         click("Compose broadcast")
         locate("Send local briefing")
-        click("Recipients (comma-separated)", dy=1)
+        # A click on a label puts the keyboard in its field a frame later.
+        click("Recipients (comma-separated)")
+        settle(.3)
         os.write(fd, b"a,b")
         locate("a,b")
-        click("Message", dy=1)
+        click("Message")
+        settle(.3)
         os.write(fd, b"PTY status request")
         locate("PTY status request")
         click("Review")

@@ -83,7 +83,7 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 
 `tools/mock.py OUT_DIR` draws Fable's frames as exact character grids and writes each as text and as coloured runs in JSON.
 
-`tools/drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...` opens a Switchboard on a temporary line in a pseudo-terminal and follows the steps it is given: keys, clicks on a label, waits, resizes, and `shot:NAME`, which prints the screen and writes it as text. It creates its fixture under `/tmp` and removes it afterwards. The fixture has three Extensions, two calls, a broadcast, two arcs and a held machine.
+`tools/drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...` opens a Switchboard on a temporary line in a pseudo-terminal and follows the steps it is given: keys, clicks on a label, waits, resizes, and `shot:NAME`, which prints the screen and writes it as text and as an SVG picture with its colours (`tools/screen_svg.py`). It creates its fixture under `/tmp` and removes it afterwards. The fixture has three Extensions, two calls, a broadcast, two arcs and a held machine.
 
 ## Built so far
 
@@ -94,7 +94,9 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 | The Roadmaps room: lanes that fold, stations that can be selected, a Station pane, the way to the call and back | Built |
 | Roadmaps sent to the board as data | Built; an older PBX still sends drawn rows, which the room shows as they are |
 | Arrows and bullets as real glyphs | Built |
-| Framed menus and lists, form anatomy, the Frame room | Not yet |
+| Framed menus, lists and tooltips; fields and lists with visible ends; `[ Label ]` buttons, check boxes as `[x]`; a one-column scroll bar; ends that light up with keyboard focus | Built |
+| Form anatomy: label left and control right, a click on a label reaches its control, an empty optional field says so, the main action last in the footer | Built for every form; the "What will happen" box is not built |
+| The Frame room | Not yet |
 | The Exchange room | Not yet; its windows open from the Line and Extension menus |
 | The Team room | Not yet; Team administration opens with F5 |
 | Jobs that can be parked, the phrase book | Not yet |

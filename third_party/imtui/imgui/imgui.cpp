@@ -2822,6 +2822,9 @@ void ImGui::RenderFrameBorder(ImVec2 p_min, ImVec2 p_max, float rounding)
 
 void ImGui::RenderNavHighlight(const ImRect& bb, ImGuiID id, ImGuiNavHighlightFlags flags)
 {
+    // Yip: a terminal cannot draw this rectangle. Each framed widget lights its own ends while the
+    // keyboard is on it (YipFocused), and a list row takes the hover ground.
+    return;
     ImGuiContext& g = *GImGui;
     if (id != g.NavId)
         return;
@@ -5848,6 +5851,10 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         window->WindowPadding = style.WindowPadding;
         if ((flags & ImGuiWindowFlags_ChildWindow) && !(flags & (ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_Popup)) && window->WindowBorderSize == 0.0f)
             window->WindowPadding = ImVec2(0.0f, (flags & ImGuiWindowFlags_MenuBar) ? style.WindowPadding.y : 0.0f);
+        // Yip: a pop-up has a frame of box glyphs, with one blank cell inside it on each side. The ground
+        // drawn below ends two cells short of the window's width, which the padding makes up for.
+        if (flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip))
+            window->WindowPadding = ImVec2(2.5f, 1.0f);
 
         // Lock menu offset so size calculation can use it as menu-bar windows need a minimum size.
         window->DC.MenuBarOffset.x = ImMax(ImMax(window->WindowPadding.x, style.ItemSpacing.x), g.NextWindowData.MenuBarOffsetMinVal.x);
@@ -6161,6 +6168,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Setup drawing context
         // (NB: That term "drawing context / DC" lost its meaning a long time ago. Initially was meant to hold transient data only. Nowadays difference between window-> and window->DC-> is dubious.)
         window->DC.Indent.x =  -1.f;//0.0f + window->WindowPadding.x - window->Scroll.x;
+        // Yip: inside a pop-up the first text cell is two right of the frame's left side.
+        if (flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip))
+            window->DC.Indent.x = 1.0f;
         // XXXX
         window->DC.GroupOffset.x = 0.0f;
         window->DC.ColumnsOffset.x = 0.0f;

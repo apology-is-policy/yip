@@ -189,6 +189,10 @@ void ImTui_ImplText_RenderDrawData(ImDrawData * drawData, ImTui::TScreen * scree
                         auto pos0 = cmd_list->VtxBuffer[vidx0].pos;
                         auto pos1 = cmd_list->VtxBuffer[vidx1].pos;
                         auto pos2 = cmd_list->VtxBuffer[vidx2].pos;
+                        // Yip: the row a glyph belongs to, before the clamp below moves it. A line of text
+                        // that begins on the row under the clip rectangle would otherwise be drawn over
+                        // the last row inside it.
+                        const float yip_row = (pos0.y + pos1.y + pos2.y) / 3.0f + 0.5f;
 
                         pos0.x = std::max(std::min(float(clip_rect.z - 1), pos0.x), clip_rect.x);
                         pos1.x = std::max(std::min(float(clip_rect.z - 1), pos1.x), clip_rect.x);
@@ -227,7 +231,8 @@ void ImTui_ImplText_RenderDrawData(ImDrawData * drawData, ImTui::TScreen * scree
 
                             int xx = (x) + 1;
                             int yy = (y) + 0;
-                            if (xx < clip_rect.x || xx >= clip_rect.z || yy < clip_rect.y || yy >= clip_rect.w) {
+                            if (xx < clip_rect.x || xx >= clip_rect.z || yy < clip_rect.y || yy >= clip_rect.w ||
+                                yip_row < clip_rect.y || yip_row >= clip_rect.w) {
                             } else {
                                 auto & cell = screen->data[yy*screen->nx + xx];
                                 auto &str_cell = screen->str_data[yy*screen->nx + xx];
