@@ -82,7 +82,7 @@ The upstream Line has its own genesis and history. Preserve the former local Lin
 
 ## 5. Guided Extension setup
 
-Use **Actions → Create a Line → Add Extension** for a fresh install. Offer **Add Extension** directly on an existing Line. In the first increment this workflow uses the branch installer. Later it uses the PBX registry. Keep the accepted Switchboard frame, palette, help button, keyboard navigation and Review/Apply pattern. Reserve the top-level provider choice for three recognizable names.
+Use **Line → Create a Line → Add Extension** for a fresh install. Offer **Add Extension** directly on an existing Line. In the first increment this workflow uses the branch installer. Later it uses the PBX registry. Keep the accepted Switchboard frame, palette, help button, keyboard navigation and Review/Apply pattern. Reserve the top-level provider choice for three recognizable names.
 
 | Screen | Choice the user makes | What Switchboard resolves |
 | --- | --- | --- |

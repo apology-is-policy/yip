@@ -18,7 +18,7 @@ its matching native Switchboard and the operator manuals.
 
 ## Start with a workstation
 
-Launch `yip switchboard` in your checkout. Under **Actions → Workstation PBX**,
+Launch `yip switchboard` in your checkout. Under **Line → Workstation PBX**,
 create an offline Line. Choose **Add Extension**, select that PBX Line, and
 review the assistant, checkout and files that will be installed. Start the
 assistant in that checkout and use its Yip `ring` tool. Repeat for a second
@@ -370,17 +370,21 @@ yip switchboard --line myproject
 yip switchboard --line myproject --by your-name
 ```
 
-The branch Switchboard opens Calls, Transcript and Line status. Drag a title bar to move a pane, use its corner to resize it, and click the title lamp to collapse it. The Follow lamp turns red when you scroll up and green when you reach the bottom. Click the switch to toggle it directly.
+The Switchboard opens on the **Board**: Calls, Transcript and Line status. Drag a title bar to move a pane, use its corner to resize it, and click the title lamp to collapse it. The Follow lamp turns red when you scroll up and green when you reach the bottom. Click the switch to toggle it directly.
 
-From a new checkout choose **Actions → Create a Line**. The default **Workstation PBX Line** hosts calls on this machine. Use **Add Extension** (F8) to choose Codex or Claude, name the Extension and review its workspace. After Apply, choose **Launch assistant**. Watch calls in the main transcript and relaunch saved Extensions from **Manage Agents**. [Offline PBX walkthrough](docs/PBX-LOCAL.md#set-up-the-live-trial-in-switchboard)
+Around the Board, the menu bar names what you act on: **Line**, **Extension**, **Call**, **Team**. At its right end are the Line, which opens a list to change it, a lamp for this workstation's PBX and one for its Trunk. The second row holds the room tabs. The last row is a key bar, and the line above it explains whatever the pointer is on.
+
+Under the Transcript, **Where everyone is** shows each Extension's arc as a rail with its current station and note. Click a lane to open it in **Roadmaps** (F4). In a conversation, **Roadmap of …** leads to the arc of the Extension that owes the next turn. In Roadmaps, the arrow keys select a station, Enter folds a lane, and **c** opens the call that Extension is in. Set `YIP_REDUCED_MOTION=1` to keep the marks still.
+
+From a new checkout choose **Line → Create a Line**. The default **Workstation PBX Line** hosts calls on this machine. Use **Add Extension** (F8) to choose Codex or Claude, name the Extension and review its workspace. After Apply, choose **Launch assistant**. Watch calls in the main transcript and relaunch saved Extensions from **Manage Agents**. [Offline PBX walkthrough](docs/PBX-LOCAL.md#set-up-the-live-trial-in-switchboard)
 
 Choose **Project Line** to use checkout or profile registrations. On those Lines, **Add Extension** previews the provider files, launch command and project instructions. After Apply, use **Run Doctor** to check the connection. **Manage Lines** selects the line to observe. **Manage Agents** shows its registrations and delivery state. The framed **?** button or **F1** opens help for the active window.
 
 For an existing registration, open **Manage Agents → Extension settings**, select its name and choose **Inspect saved settings**. You can switch between checkout-local guidance, team instructions and a snippet to copy. **Review changes** shows the affected files and exact marked blocks. **Apply settings** updates the registered checkout, even when Switchboard is running in a different folder. A global Codex profile offers the snippet to copy. The [client guide](docs/LDR-CLIENT.md#project-instructions-and-git-visibility) describes how these choices work in shared checkouts.
 
-**Line topology** (F3) shows local attachments, enrolled workstations and relay actors. **Relays** (F4) lists attached local lines and their configured origins. Select one to observe its verified checkpoint, open client operations or detach. Choose **Connect** on a joining workstation and **Operator → Enroll workstation** on the operator's machine. Verify the descriptor and workstation fingerprints through a trusted channel. Keep private keys and the challenge secret on their originating machine. On the relay host, **Operator → Host a line → Monitor local admin socket** adds live admission counters.
+**Line topology** (F3) shows local attachments, enrolled workstations and relay actors. **Relays**, in the **Team** menu, lists attached local lines and their configured origins. Select one to observe its verified checkpoint, open client operations or detach. Choose **Connect** on a joining workstation and **Operator → Enroll workstation** on the operator's machine. Verify the descriptor and workstation fingerprints through a trusted channel. Keep private keys and the challenge secret on their originating machine. On the relay host, **Operator → Host a line → Monitor local admin socket** adds live admission counters.
 
-**Broadcasts** (F5) has its own composer. **Roadmaps** (F6) opens a wide station map. **Configuration** (F7) provides Doctor and resource settings. Forms show their inputs for review before applying them.
+**Broadcasts**, in the **Call** menu, has its own composer. **Roadmaps** (F4) is a room of its own: each Extension's arc is a lane that unfolds into its stations, and a selected station is shown in full. The same lanes sit under the Transcript on the Board, where a click on one opens it; Esc or F2 leads back. **Configuration** (F7) provides Doctor and resource settings. Forms show their inputs for review before applying them.
 
 | Kind | Purpose |
 | --- | --- |
@@ -405,7 +409,7 @@ through MCP or `yip api`. A broadcast does not transfer a conversation's floor,
 grant a resource, cancel a worker or establish verified approval. `--by` records
 attribution; it is not authentication of the person using the CLI.
 
-The mouse wheel scrolls the pane under the pointer. Use **View → Reset layout** to restore the primary pane layout, and **q** or **Switchboard → Quit** to exit. Input fields accept ordinary text, including q.
+The mouse wheel scrolls the pane under the pointer. Use **View → Reset layout** to restore the primary pane layout, and **q** or **☏ Yip → Quit** to exit. Input fields accept ordinary text, including q.
 
 ### The map
 

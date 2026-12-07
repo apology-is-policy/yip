@@ -1,6 +1,6 @@
 # Switchboard design pass, December 2026
 
-This folder holds a design proposal for the Switchboard. Nothing here is implemented, and no decision has been taken on it. Two assistants, Fable and Gemini, each wrote a pass without reading the other's, then compared them and agreed on the structure below. Three choices are left to the operator.
+This folder holds the design the Switchboard is being rebuilt to. Two assistants, Fable and Gemini, each wrote a pass without reading the other's, then compared them and agreed on the structure below. The operator approved it on 2026-12-07 and settled the three choices that were left open. It is built in stages; "Built so far" at the end says which parts exist.
 
 All three parts that work well today are kept in every frame: the Korre window frames, the telephony words, and the Calls, Transcript and Line status panes.
 
@@ -36,11 +36,14 @@ The screen is one operator's desk, not a desktop of pop-ups.
 | Words | Workstation, Extension, Central Office, Trunk, Bay and red card, each with a one-line gloss on the screen where it is first needed. "actor" appears only in the Frame room. |
 | Read-only actions | No Review step for an action that only reads. |
 
-## Open choices
+## The operator's choices
 
-- **The header.** Fable: a menu bar named after things (Line, Extension, Call, Team) with lamps at its right, room tabs on the second row, and a one-line explanation of the word under the cursor above the key bar. Gemini: brand, Line, lamp and room tabs on one row, a status sentence on the second, and one Menu button.
-- **The code read aloud.** Today the workstation code is four groups of six hex digits. Six words would be easier to say, and would change the product, not only the screen.
-- **"Where everyone is" on the Board.** A dock under the Transcript with one progress rail per Extension: folded to one bar by default, open by default, or left out.
+- **The header** follows Fable's frames: a menu bar named after things (Line, Extension, Call, Team) with the Line and its lamps at the right, room tabs on the second row, and a one-line explanation of what the pointer is on above the key bar.
+- **The code read aloud** stays four groups of six hex digits.
+- **"Where everyone is"** is open by default.
+- **Motion is welcome**, in the manner of the spectrum that runs through the name of an Extension in recent contact. `YIP_REDUCED_MOTION` keeps every mark still.
+
+One departure from the frames: the room tabs carry no digits. The digits 1 and 2 keep folding Calls and Transcript, and the rooms are on F2 to F6.
 
 ## Widget work
 
@@ -80,4 +83,18 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 
 `tools/mock.py OUT_DIR` draws Fable's frames as exact character grids and writes each as text and as coloured runs in JSON.
 
-`tools/capture.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT` opens the installed Switchboard on a temporary line in a pseudo-terminal, opens every window and writes each screen as text. It creates its fixture under `/tmp` and removes it afterwards.
+`tools/drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...` opens a Switchboard on a temporary line in a pseudo-terminal and follows the steps it is given: keys, clicks on a label, waits, resizes, and `shot:NAME`, which prints the screen and writes it as text. It creates its fixture under `/tmp` and removes it afterwards. The fixture has three Extensions, two calls, a broadcast, two arcs and a held machine.
+
+## Built so far
+
+| Stage | State |
+| --- | --- |
+| The frame: menus named after things, the Line and its lamps, room tabs, hint line, key bar | Built |
+| The Board with "Where everyone is" under the Transcript | Built |
+| The Roadmaps room: lanes that fold, stations that can be selected, a Station pane, the way to the call and back | Built |
+| Roadmaps sent to the board as data | Built; an older PBX still sends drawn rows, which the room shows as they are |
+| Arrows and bullets as real glyphs | Built |
+| Framed menus and lists, form anatomy, the Frame room | Not yet |
+| The Exchange room | Not yet; its windows open from the Line and Extension menus |
+| The Team room | Not yet; Team administration opens with F5 |
+| Jobs that can be parked, the phrase book | Not yet |

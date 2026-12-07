@@ -15,7 +15,19 @@ void board_team_sent(int waiting);
 void board_team_reset(const char *title,const char *detail,const char *error,const char *copy,int unlocked);
 void board_team_field(const char *label,const char *value,int secret);
 void board_team_button(const char *id,const char *label);
-void board_init(const char *unicode_sample, uint32_t foreground[256]);
+void board_init(const char *unicode_sample, uint32_t foreground[256], uint32_t background[256]);
+/* Roadmaps as data: begin, then each arc followed by its stations, then end. */
+void board_arcs_begin(const char *drawn_rows, const char *drawn_inks);
+void board_arc(const char *agent, const char *arc, const char *description, const char *note, int done, long long at);
+void board_station(const char *id, const char *name, const char *description, const char *status, int detour);
+void board_arcs_end(const char *recent);
+void board_lamps(const char *pbx, const char *trunk, const char *trunk_text);
+/* Rooms, in the order of the tabs: Board, Exchange, Roadmaps, Team, Frame room. */
+void board_room(int index);
+int board_room_current(void);
+int board_room_key(int code, unsigned int rune);
+int board_take_quit(void);
+const char *board_take_clipboard(void);
 void board_close(void);
 void board_action(const char *group, const char *label);
 void board_field(const char *label, int kind);

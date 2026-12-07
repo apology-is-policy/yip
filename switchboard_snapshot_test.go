@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/apology-is-policy/yip/ldrclient"
 	"github.com/apology-is-policy/yip/ldrcore"
 	"os"
@@ -133,5 +134,54 @@ func TestSwitchboardOpensRegisteredWorkspaceWithoutCreatingProjectState(t *testi
 	}
 	if _, err := os.Stat(Root()); !os.IsNotExist(err) {
 		t.Fatalf("opening an unconfigured checkout wrote project state: %v", err)
+	}
+}
+
+// The board draws arcs from data. A detour follows the station it leaves
+// from, whatever order the arc was posted in.
+func TestBoardRoadmapsAsData(t *testing.T) {
+	arc := Roadmap{Agent: "mira", Arc: "\033[31mShip it", Note: "tuning", At: "2026-12-07T10:00:00Z", Active: "two", Stations: []RoadmapStation{
+		{ID: "one", Name: "One", State: "done"},
+		{ID: "two", Name: "Two", Description: "second"},
+		{ID: "three", Name: "Three"},
+		{ID: "side", Name: "Side", Detour: "one"},
+	}}
+	got := boardRoadmaps([]Roadmap{arc})
+	if len(got) != 1 || got[0].Agent != "mira" || got[0].Arc != "Ship it" || got[0].Note != "tuning" || got[0].At != arc.At {
+		t.Fatalf("unexpected arc: %+v", got)
+	}
+	var order []string
+	for _, s := range got[0].Stations {
+		order = append(order, fmt.Sprintf("%s/%s/%v", s.ID, s.Status, s.Detour))
+	}
+	if want := "one/passed/false side/skipped/true two/active/false three/ahead/false"; strings.Join(order, " ") != want {
+		t.Fatalf("stations %v, want %s", order, want)
+	}
+	state := sbState{roadmaps: []Roadmap{arc}}
+	if snap := makeSwitchboardSnapshot(state, "", ldrclient.ObservationViews{Roadmaps: true}, 65); len(snap.RoadmapData) != 1 || len(snap.Roadmaps) == 0 {
+		t.Fatalf("a snapshot with the Roadmaps view lacks the arcs: %+v", snap)
+	}
+	if snap := makeSwitchboardSnapshot(state, "", ldrclient.ObservationViews{}, 65); snap.RoadmapData != nil || snap.Roadmaps != nil {
+		t.Fatalf("a snapshot without the Roadmaps view carries arcs: %+v", snap)
+	}
+}
+
+// The header's lamps are read from what the PBX already sends.
+func TestPBXBoardLamps(t *testing.T) {
+	snap := switchboardSnapshot{PBXMembers: []pbxBoardMember{
+		{Name: "alice", State: "bound", Recent: true}, {Name: "bob", State: "bound"}, {Name: "carol", State: "registered", Recent: true}}}
+	snap.setPBXLamps()
+	if snap.PBXLamp != "on" || snap.TrunkLamp != "" || strings.Join(snap.Recent, ",") != "alice" {
+		t.Fatalf("offline Line: %+v", snap)
+	}
+	snap.ClientDir, snap.Overview = "/member", []string{"WORKSTATION PBX", "studio", "Trunk · connected · shared wait"}
+	snap.setPBXLamps()
+	if snap.TrunkLamp != "on" || snap.TrunkText != "connected · shared wait" {
+		t.Fatalf("connected Trunk: %+v", snap)
+	}
+	snap.Overview = []string{"Trunk · reconnecting · dial tcp: refused"}
+	snap.setPBXLamps()
+	if snap.TrunkLamp != "warn" || !strings.HasPrefix(snap.TrunkText, "reconnecting") {
+		t.Fatalf("reconnecting Trunk: %+v", snap)
 	}
 }

@@ -31,6 +31,31 @@ type boardSnapshot struct {
 	Overview, Topology, Health, Broadcasts, Roadmaps                           []string
 	HealthInks, BroadcastInks, RoadmapInks                                     string
 	TranscriptInks, OverviewInks, TopologyInks                                 string
+	RoadmapData                                                                []boardRoadmap
+	Recent                                                                     []string
+	PBXLamp, TrunkLamp, TrunkText                                              string
+}
+
+type boardStation struct {
+	ID, Name, Description, Status string
+	Detour                        bool
+}
+
+type boardRoadmap struct {
+	Agent, Arc, Description, Note, At string
+	Done                              bool
+	Stations                          []boardStation
+}
+
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(terminalCells(text)), " ")
+}
+
+func flag(on bool) C.int {
+	if on {
+		return 1
+	}
+	return 0
 }
 
 func snapshots(ctx context.Context, yip, dir string, selected *atomic.Value, views *atomic.Uint32) <-chan boardSnapshot {
@@ -158,6 +183,21 @@ func applySnapshot(next boardSnapshot, selected string) string {
 	}{{next.Topology, next.TopologyInks}, {next.Health, next.HealthInks}, {next.Broadcasts, next.BroadcastInks}, {next.Roadmaps, next.RoadmapInks}, {next.Bays, next.BayInks}} {
 		C.board_extra(C.int(i), copyString(terminalCells(strings.Join(group.rows, "\n"))), copyString(group.inks))
 	}
+	C.board_arcs_begin(copyString(terminalCells(strings.Join(next.Roadmaps, "\n"))), copyString(next.RoadmapInks))
+	for _, r := range next.RoadmapData {
+		var at int64
+		if posted, err := time.Parse(time.RFC3339, r.At); err == nil {
+			at = posted.Unix()
+		}
+		C.board_arc(copyString(r.Agent), copyString(oneLine(r.Arc)), copyString(terminalCells(r.Description)),
+			copyString(terminalCells(r.Note)), flag(r.Done), C.longlong(at))
+		for _, s := range r.Stations {
+			C.board_station(copyString(s.ID), copyString(oneLine(s.Name)), copyString(terminalCells(s.Description)),
+				copyString(s.Status), flag(s.Detour))
+		}
+	}
+	C.board_arcs_end(copyString(strings.Join(next.Recent, "\n")))
+	C.board_lamps(copyString(next.PBXLamp), copyString(next.TrunkLamp), copyString(oneLine(next.TrunkText)))
 	index := 0
 	for i, call := range next.Calls {
 		if call.ID == selected {

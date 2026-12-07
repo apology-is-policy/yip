@@ -328,6 +328,7 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 			case rep.Board != nil && rep.Board.Line == out.Line && rep.Tag != "":
 				b.snapshot, b.tag = *rep.Board, rep.Tag
 				b.snapshot.addPBXRoster()
+				b.snapshot.setPBXLamps()
 			case rep.Tag == "" || rep.Tag != b.tag:
 				err = errors.New("PBX did not return an observation. Start the matching build")
 			}
@@ -338,11 +339,44 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 	}
 	b.tag = ""
 	if pbxOffline(err) {
-		out.Error = "Workstation PBX is stopped. Start it in Actions → Workstation PBX."
+		out.Error = "Workstation PBX is stopped. Start it in Line → Workstation PBX."
+		out.PBXLamp = "off"
 	} else {
 		out.Error = err.Error()
+		// The service answered and the Line could not be observed. A Trunk
+		// that is down says so in the error.
+		out.PBXLamp = "on"
+		if detail, ok := strings.CutPrefix(out.Error, "Trunk "); ok {
+			out.TrunkLamp, out.TrunkText = "warn", detail
+		} else {
+			out.PBXLamp = "warn"
+		}
 	}
 	return out
+}
+
+// setPBXLamps reads the header's two lamps and the Extensions in recent
+// contact from an observation. The Trunk's state is the overview row the
+// service wrote, so an older service is read the same way.
+func (s *switchboardSnapshot) setPBXLamps() {
+	s.PBXLamp, s.Recent = "on", nil
+	for _, m := range s.PBXMembers {
+		if m.Recent && m.State == "bound" {
+			s.Recent = append(s.Recent, m.Name)
+		}
+	}
+	if s.ClientDir == "" {
+		return
+	}
+	s.TrunkLamp, s.TrunkText = "on", "connected"
+	for _, row := range s.Overview {
+		if detail, ok := strings.CutPrefix(row, "Trunk · "); ok {
+			s.TrunkText = detail
+			if !strings.HasPrefix(detail, "connected") {
+				s.TrunkLamp = "warn"
+			}
+		}
+	}
 }
 
 func boardLocalLines() []string {
