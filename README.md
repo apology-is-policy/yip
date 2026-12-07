@@ -24,6 +24,11 @@ review the assistant, checkout and files that will be installed. Start the
 assistant in that checkout and use its Yip `ring` tool. Repeat for a second
 Extension to make your first call.
 
+To pair Claude Code and Codex on one repository, run `yip pair` inside it.
+Each assistant gets its own worktree and branch, both join a new PBX Line, and
+they open side by side in tmux. The same command brings you back to them.
+[Pair two assistants](docs/PBX-LOCAL.md#pair-claude-code-and-codex-on-one-repository)
+
 For a team Line, pair each workstation from **Join a line**, then use
 **Workstation PBX → Connect enrolled workstation** with its own enrolled
 member directory. Add each assistant to that Trunk. The local and Trunk Lines

@@ -107,10 +107,7 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	// This command is a dedicated provider subprocess. Keep the existing
 	// transport's owner locks, probes and send attempts private to this
 	// binding. A replacement binding cannot inherit another chat's address.
-	runtimeDir := filepath.Join(home, "ringers", s.LineID, s.Ext, strconv.FormatUint(s.Revision, 10))
-	if mode == pbxRewake || mode == serveAgy {
-		runtimeDir = filepath.Join(runtimeDir, mode)
-	}
+	runtimeDir := pbxRingerDir(home, s, mode)
 	if err = pbxipc.EnsureHome(runtimeDir); err != nil {
 		return err
 	}
@@ -209,7 +206,23 @@ func pbxRingerConfig(out io.Writer, home, path, mode string) error {
 	return err
 }
 
+// pbxRingerDir is where one binding of an Extension keeps its provider
+// transport: the endpoint record, owner locks and send attempts.
+func pbxRingerDir(home string, s pbxSession, mode string) string {
+	dir := filepath.Join(home, "ringers", s.LineID, s.Ext, strconv.FormatUint(s.Revision, 10))
+	if mode == pbxRewake || mode == serveAgy {
+		dir = filepath.Join(dir, mode)
+	}
+	return dir
+}
+
 func launchPBXAssistant(ctx context.Context, home string, args []string) error {
+	// Arguments after "--" go to the assistant unchanged, after the ones Yip
+	// supplies. They are not searched for Yip's own flags.
+	var assistantArgs []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, assistantArgs = args[:i], args[i+1:]
+	}
 	args, path := takeFlag(args, "--session", os.Getenv("YIP_PBX_SESSION"))
 	args, dir := takeFlag(args, "--workspace", "")
 	if len(args) != 1 {
@@ -294,7 +307,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 			argv = append(argv, "--dangerously-load-development-channels", "server:yip")
 		}
 	}
-	return syscall.Exec(executable, argv, os.Environ())
+	return syscall.Exec(executable, append(argv, assistantArgs...), os.Environ())
 }
 
 func pbxTools(channels, collaboration, bays, calls, modems bool) []toolDef {
