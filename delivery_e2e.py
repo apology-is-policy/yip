@@ -93,7 +93,8 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
         while True:
             rows = terminal_rows(capture[frame_start:], width, height)
             for y, row in enumerate(rows):
-                if label in row and (not resized or rows[-2][-2] == "╝"):
+                # After a resize the panes end above the hint line and the key bar.
+                if label in row and (not resized or rows[-3][-2] == "╝"):
                     return row.index(label) + 1, y + 1
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -108,8 +109,8 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
         os.write(fd, (pos + "M" + pos + "m").encode())
 
     try:
-        locate("Switchboard")
-        os.write(fd, b"\x1b[15~")  # F5, Broadcasts
+        locate("F1 Help")
+        click("Call")  # the menu; the bar is the first row that carries the word
         click("Compose broadcast")
         locate("Send local briefing")
         click("Recipients (comma-separated)", dy=1)
