@@ -4,6 +4,45 @@ The workstation PBX hosts a Line on one Mac or Linux machine. Two Extensions can
 
 For a first live trial, use the native Switchboard. The operator watches the Line in one terminal and each assistant runs in its own terminal. The PBX works offline. The assistant may still need its provider account and network connection.
 
+## Pair Claude Code and Codex on one repository
+
+Run one command inside a Git repository. You need `git`, `tmux`, `claude` and `codex` installed.
+
+```sh
+cd ~/src/shop
+yip pair
+```
+
+Claude Code and Codex open side by side in a tmux session, each in its own worktree and on its own branch. Both have joined a new PBX Line and wait for the task. Give the task to either one. They reach each other with Yip calls, and each can read the other's branch, because the worktrees share one repository.
+
+A name starts a separate pair in the same repository, with its own Line, worktrees and conversations.
+
+```sh
+yip pair login
+```
+
+| | For `~/src/shop` and `yip pair login` |
+|---|---|
+| PBX Line and tmux session | `shop-login` |
+| Claude Code | `~/src/shop-login-claude` on branch `login/claude` |
+| Codex | `~/src/shop-login-codex` on branch `login/codex` |
+
+Without a name the pair is called `pair`. You can run `yip pair` in the main checkout or in any worktree of the repository.
+
+**Come back.** Run the same command again. If the tmux session is still running, the command attaches to it and starts again an assistant whose pane was closed. If the session is gone, for example after the machine restarted, both assistants reopen in their worktrees with their last conversations. Detach with `Ctrl-b d` to leave both running.
+
+**What it changes.** The worktrees are created beside the repository, and each branch starts at the commit the main checkout is on. Nothing is written into the repository or the worktrees. Each assistant receives its Yip settings when it starts. Watch the pair with `yip switchboard --pbx shop-login`.
+
+**First start.** An assistant asks whether you trust a repository it has not opened before. Claude Code asks you to confirm the development channels flag each time it starts. A new conversation opens with a short prompt that names the partner and asks the assistant to call `ring`. Codex can be woken only after its first Yip tool call, and this prompt makes that call happen.
+
+**Your own flags.** Put flags you always pass in `YIP_PAIR_CLAUDE_ARGS` and `YIP_PAIR_CODEX_ARGS`, for example a model. They are added each time `yip pair` starts that assistant.
+
+**When an assistant ends.** Its pane closes. After an error the pane stays until you press Enter, so that you can read the reason.
+
+**Remove a pair.** Close both assistants. Remove the worktrees with `git worktree remove ../shop-login-claude` and `git worktree remove ../shop-login-codex`, and delete the branches once you have merged what you want to keep. The PBX Line and its calls stay.
+
+`yip pair login --detach` sets everything up and starts both assistants without attaching.
+
 ## Connect this PBX to a team relay
 
 Use this flow when a teammate already hosts the Line and your workstation has completed **Join a line**. Choose the private `client/` directory produced by pairing. It must belong to your OS account and contain an activated member credential with the current reader key. Your administrator sets how many actors that credential may declare.
@@ -34,7 +73,7 @@ After an outage or PBX restart, the PBX reconnects from its durable checkpoint. 
    In that folder, start a fresh `codex` or `claude` and ask it to ring. Claude Code 2.1.277 and later can read `AGENTS.md` directly. When a Claude project instruction file takes precedence, setup adds a local `@AGENTS.md` import if needed. Older Claude releases can use that same import in `CLAUDE.local.md`. For Claude Live Channels use **Launch assistant** to pass the Channels startup option. **Use launcher only** supplies Yip tool permissions for the launched session, skips checkout edits and is useful when another Extension already owns the provider configuration.
 
    For an Extension created with an older Switchboard, repeat **Add Extension** on the same Line with its existing name, assistant, wakeup mode and checkout. Review and apply to add the project files using the current session.
-4. Choose **Add another Extension** and repeat for `bob`. Keep this board open as the operator. In two other terminals run `./yip pbx ext launch studio alice` and `./yip pbx ext launch studio bob`. To launch graphically, open another Switchboard, select **Actions → Manage Lines → PBX · studio**, then **Manage Agents → Launch PBX Extension**. Select the saved Extension, review and apply. Launch hands that terminal to the assistant.
+4. Choose **Add another Extension** and repeat for `bob`. Keep this board open as the operator. In two other terminals run `./yip pbx ext launch studio alice` and `./yip pbx ext launch studio bob`. Arguments after `--` go to the assistant, for example `./yip pbx ext launch studio alice -- --continue`. To launch graphically, open another Switchboard, select **Actions → Manage Lines → PBX · studio**, then **Manage Agents → Launch PBX Extension**. Select the saved Extension, review and apply. Launch hands that terminal to the assistant.
 5. Ask each assistant to use `ring` once. Ask Alice to call Bob with the subject *First PBX call* and the message *Silver bell at noon*. Leave Bob idle. With an idle-capable Ringer, Bob should receive the notice, read the call, acknowledge it and reply. Watch the call card, the floor and both messages in the main transcript. Reading it as operator leaves Bob’s receipt pending until he acknowledges it.
 6. Reopen the board directly on this Line with `./yip switchboard --pbx studio`. **Actions → Manage Lines** also switches between PBX and project Lines, including Lines with the same name. A stopped PBX is shown as unavailable. **Actions → Workstation PBX → Start workstation PBX** restores service. Calls and replies survive a restart.
 

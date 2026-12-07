@@ -47,6 +47,8 @@ TRANSPORT SETUP AND DIAGNOSTICS
   yip --help-agents             agent protocol and complete tool schemas
   yip version                   build identity
   yip pbx help                  workstation commands and bound Extension tools
+  yip pair [NAME]               Claude Code and Codex side by side in tmux, each in its own
+                                worktree, on their own PBX Line; yip pair --help
   yip line create NAME          create a signed offline Line on this workstation
   yip ext setup LINE EXT …      preview and install a bound assistant in a checkout
   yip trunk connect NAME --client-dir MEMBER    use an enrolled Central Office Line

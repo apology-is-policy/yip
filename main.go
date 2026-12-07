@@ -149,6 +149,10 @@ func main() {
 		check(RelayCLI(args[1:], os.Stdout))
 		return
 	}
+	if first(args) == "pair" {
+		check(pairCLI(args[1:], os.Stdout))
+		return
+	}
 	if commands := workstationCommands(args); commands != nil {
 		err := pbxCLI(commands, os.Stdin, os.Stdout, os.Stderr)
 		if errors.Is(err, errPBXRewake) {

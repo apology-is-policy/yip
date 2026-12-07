@@ -109,6 +109,12 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 	r := pbxRequest{Op: "launch-info"}
 	projectTag := ""
 	launchOnly := false
+	// Everything after "--" belongs to the assistant: a flag, a subcommand such
+	// as Codex's resume, or an opening prompt.
+	var assistantArgs []string
+	if i := slices.Index(args, "--"); verb == "launch" && i >= 0 {
+		args, assistantArgs = args[:i], args[i+1:]
+	}
 	if verb == "setup" {
 		if i := slices.Index(args, "--launch-only"); i >= 0 {
 			args = slices.Delete(args, i, i+1)
@@ -163,7 +169,7 @@ func pbxSetupCLI(ctx context.Context, home string, args []string, out io.Writer)
 		return err
 	}
 	if verb == "launch" {
-		return launchPBXAssistant(ctx, home, []string{rep.Provider, "--session", rep.SessionFile, "--workspace", rep.Workspace})
+		return launchPBXAssistant(ctx, home, append([]string{rep.Provider, "--session", rep.SessionFile, "--workspace", rep.Workspace, "--"}, assistantArgs...))
 	}
 	if launchOnly && r.Op == "review-setup" {
 		rep.Message += "\nLaunch assistant supplies Yip tool permissions for this session. Provider trust and policy still apply."

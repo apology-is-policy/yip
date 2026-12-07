@@ -29,10 +29,10 @@ yip pbx line connect NAME --client-dir ENROLLED_MEMBER_DIR | disconnect NAME
 yip pbx ext add LINE EXT | unbind LINE EXT
 yip pbx ext bind LINE EXT --out PRIVATE_SESSION_FILE
 yip pbx ext setup LINE EXT --provider codex|claude|claude-channels|claude-rewake|agy --workspace DIR [--launch-only] (--preview | --expect PLAN)
-yip pbx ext launch LINE EXT
+yip pbx ext launch LINE EXT [-- ASSISTANT_ARGS...]
 yip pbx mcp | mcp-config [--codex | --channels | --agy | --rewake] --session FILE
 yip pbx listen --agy|--rewake --workspace DIR --session FILE
-yip pbx launch codex|claude|claude-channels|claude-rewake|agy --session FILE [--workspace DIR]
+yip pbx launch codex|claude|claude-channels|claude-rewake|agy --session FILE [--workspace DIR] [-- ASSISTANT_ARGS...]
 yip pbx bay list [BAY] | add BAY DESCRIPTION | history BAY | recover BAY TICKET REASON
 yip pbx resources [BAY] | hold BAY REASON [--ticket ID] [--ttl SECONDS] [--wait SECONDS] [--pids CSV]
 yip pbx release BAY TICKET | renew BAY TICKET [--ttl SECONDS] [--pids CSV] | cancel_request BAY TICKET
