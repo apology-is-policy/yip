@@ -1,0 +1,78 @@
+name: release
+# Builds the four release archives, each on a runner of its own target, and
+# attaches them to a DRAFT release. Nothing is tagged or public until a person
+# reviews the draft and publishes it. Run it on a commit whose tests passed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version and tag of the release, for example v0.2.0
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: |
+          printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || {
+            echo "the version must look like v1.2.3 or v1.2.3-rc.1" >&2
+            exit 1
+          }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the archive for this runner's target
+        run: python3 scripts/release.py --version "$VERSION" --targets "$(go env GOOS)/$(go env GOARCH)" --out "$RUNNER_TEMP/packages"
+      - name: Install from the archive and exercise it
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP"/packages/yip-*.tar.gz -C "$RUNNER_TEMP/unpacked" --strip-components 1
+          test "$("$RUNNER_TEMP/unpacked/yip" version)" = "$VERSION"
+          "$RUNNER_TEMP/unpacked/yip" switchboard --check
+          python3 scripts/package_smoke.py "$RUNNER_TEMP/unpacked/yip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.os }}
+          path: ${{ runner.temp }}/packages/yip-*.tar.gz
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          pattern: archive-*
+          merge-multiple: true
+      - name: Write the checksums and the notes
+        run: |
+          cd packages
+          test "$(ls yip-"$VERSION"-*.tar.gz | wc -l)" -eq 4
+          sha256sum yip-"$VERSION"-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "Archives for macOS and Linux on arm64 and amd64, each built on a GitHub Actions runner of its own target from commit $GITHUB_SHA ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            echo
+            echo "Check an archive against SHA256SUMS, extract it, and install with \`sh scripts/install-binary.sh ./yip \"\$HOME/.local/bin/yip\"\`. Keep the Switchboard companion next to \`yip\`. docs/RELEASE.md in the archive has the details."
+            echo
+            echo "The checksums are integrity evidence. They are not a signature, and no signed release is claimed."
+          } > ../notes.md
+      - name: Create the draft release
+        run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Yip $VERSION" --notes-file notes.md packages/yip-"$VERSION"-*.tar.gz packages/SHA256SUMS
