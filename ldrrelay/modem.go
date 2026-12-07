@@ -1,6 +1,7 @@
 package ldrrelay
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -44,11 +45,12 @@ type modemLeg struct {
 	credential [32]byte
 }
 type modemMeeting struct {
-	sides  [2]*modemLeg
-	ready  chan struct{}
-	ctx    context.Context
-	cancel context.CancelFunc
-	last   atomic.Int64
+	sides    [2]*modemLeg
+	ready    chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	last     atomic.Int64
+	answered atomic.Int32
 }
 type modemExchange struct {
 	mu       sync.Mutex
@@ -91,11 +93,26 @@ func (x *modemExchange) join(key modemKey, first bool, cred [32]byte, conn net.C
 		x.meetings[key] = m
 	}
 	m.sides[i] = &modemLeg{conn: conn, credential: cred}
-	if m.sides[1-i] != nil {
+	return m, i, nil
+}
+
+// answer writes a leg's own HTTP response, and the meeting opens when both
+// legs have theirs. Opening it when the second leg merely joined let the first
+// handler forward its client's waiting bytes onto the second connection ahead
+// of that leg's response, and the second client then read them as its HTTP
+// status line. Each handler holds one role and calls this once.
+func (m *modemMeeting) answer(w *bufio.Writer) error {
+	if _, err := fmt.Fprintf(w, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", modemProtocol); err != nil {
+		return err
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if m.answered.Add(1) == 2 {
 		m.last.Store(time.Now().Unix())
 		close(m.ready)
 	}
-	return m, i, nil
+	return nil
 }
 func (x *modemExchange) leave(k modemKey, m *modemMeeting) {
 	x.mu.Lock()
@@ -195,7 +212,7 @@ func (s *RelayServer) handleModem(w http.ResponseWriter, r *http.Request, line [
 	}
 	defer s.modems.leave(key, m)
 	conn.SetDeadline(time.Now().Add(10 * time.Minute))
-	if _, err = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", modemProtocol); err != nil || rw.Flush() != nil {
+	if m.answer(rw.Writer) != nil {
 		return
 	}
 	timer := time.NewTimer(30 * time.Second)
@@ -210,8 +227,9 @@ func (s *RelayServer) handleModem(w http.ResponseWriter, r *http.Request, line [
 	if !s.modemAllowed(line, gen, p, q.Route, q.Dial) {
 		return
 	}
-	// The ready channel publishes both immutable legs. Each handler pumps
-	// one direction. Closing either connection unblocks a stopped writer.
+	// The ready channel publishes both immutable legs, each with its response
+	// already written. Each handler pumps one direction. Closing either
+	// connection unblocks a stopped writer.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
