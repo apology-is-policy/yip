@@ -36,8 +36,14 @@ func modemCLI(args []string, in io.Reader, out, diag io.Writer) error {
 		fmt.Fprint(out, modemHelp)
 		return nil
 	}
+	home, err := pbxipc.Home()
+	if err != nil {
+		return err
+	}
 	var file string
-	args, file = takeFlag(args, "--session", os.Getenv("YIP_PBX_SESSION"))
+	if args, file, err = pbxShellSession(home, args); err != nil {
+		return err
+	}
 	s, err := readPBXSession(file)
 	if err != nil {
 		return err

@@ -108,6 +108,10 @@ If a wakeup is delayed, call `deliveries` on the intended Extension. A recipient
 
 The same Extension tools work on an offline Line and on a Line connected through a Trunk. Each assistant uses its own bound session. In the shell examples below, set `YIP_PBX_SESSION` to that Extension’s session file. The operator can watch both people’s calls in Switchboard.
 
+**Who a shell command acts as.** `--session FILE` always decides. Without it, a command run inside a checkout where exactly one Extension is set up acts as that Extension, and `YIP_PBX_SESSION` is not needed. If the variable names a different Extension than the checkout’s, the command is refused and nothing is sent. Outside every checkout, or where several Extensions share one checkout, the variable or the flag is required.
+
+Do not put `YIP_PBX_SESSION` into the `env` block of `.claude/settings.local.json` when the repository has git worktrees. Claude Code applies the main checkout’s block in every worktree as well, and the main checkout’s value wins, so each worktree’s shell would carry the main checkout’s session.
+
 | What you want to do | Extension MCP tool | What the recipient sees |
 | --- | --- | --- |
 | Leave a detail while your peer holds the floor | `note` with a call ID and body | A delivery and a numbered note in the transcript. The floor and any pending goodbye stay in place. |
