@@ -50,7 +50,9 @@ yip pbx broadcasts [--all] | broadcast read ID | broadcast reply ID [--request-i
 yip pbx say CALL [--request-id ID] < reply.txt
 yip pbx bye CALL [--request-id ID]
 
-Choose a bound Extension with --session FILE or YIP_PBX_SESSION.
+Choose a bound Extension with --session FILE or YIP_PBX_SESSION. With neither,
+a command acts as the one Extension set up in the checkout it is run in. An
+environment that names another Extension than the checkout's is refused.
 Local state lives in ~/.yip/v2 or the absolute path in YIP_V2_HOME.
 A new binding replaces the previous session for that Extension.
 `
@@ -475,7 +477,10 @@ func pbxCLI(args []string, in io.Reader, out, diag io.Writer) error {
 			return errors.New(pbxHelp)
 		}
 	} else {
-		rest, session = takeFlag(rest, "--session", os.Getenv("YIP_PBX_SESSION"))
+		var chosen error
+		if rest, session, chosen = pbxShellSession(home, rest); chosen != nil {
+			return chosen
+		}
 		s, err := readPBXSession(session)
 		if err != nil {
 			return err
