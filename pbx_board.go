@@ -379,6 +379,12 @@ func boardLineChoices(snap *switchboardSnapshot) {
 
 // An open Bay pane reads the local service without starting it or contacting a CO.
 func fillBoardBays(ctx context.Context, snap *switchboardSnapshot) {
+	snap.setBays(boardBayList(ctx))
+}
+
+// boardBayList is the administrator's list of the workstation's Bays, or what
+// to show in its place when the list cannot be read.
+func boardBayList(ctx context.Context) (text, problem string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	home, err := pbxipc.Home()
@@ -397,11 +403,18 @@ func fillBoardBays(ctx context.Context, snap *switchboardSnapshot) {
 		} else if health, e := pbxProbe(ctx); e == nil && !slices.Contains(health.Capabilities, "host-bays") {
 			msg = "Restart the workstation PBX with this build to see its Bays."
 		}
-		snap.Bays = []string{terminalText(msg)}
+		return "", terminalText(msg)
+	}
+	return terminalText(rep.Message), ""
+}
+
+func (snap *switchboardSnapshot) setBays(text, problem string) {
+	if problem != "" {
+		snap.Bays = []string{problem}
 		snap.BayInks = "r"
 		return
 	}
-	snap.Bays = strings.Split(terminalText(rep.Message), "\n")
+	snap.Bays = strings.Split(text, "\n")
 	var inks strings.Builder
 	for _, row := range snap.Bays {
 		switch {

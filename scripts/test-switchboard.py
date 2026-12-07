@@ -334,6 +334,16 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                         right = '\n'.join(row[122:] for row in terminal_rows(output,160,44))
                         for detail in ('ON THE LINE', 'caller  bound', 'desk  bound', 'Live Channels', 'desk-wt'):
                             assert detail in right, (detail, right)
+                        # The overview names each Bay, its holder and its lease, above the roster.
+                        def overview():
+                            return '\n'.join(row[122:] for row in terminal_rows(output,160,44))
+                        wait_for(lambda: 'WORKSTATION BAYS' in overview() and 'workstation  FREE' in overview(), 'Bays in the overview')
+                        assert overview().index('WORKSTATION BAYS') < overview().index('ON THE LINE'), overview()
+                        lease=cli('pbx','hold','workstation','Warm the receiver','--session',str(root/'caller'))
+                        wait_for(lambda: all(part in overview() for part in ('workstation  HELD · caller', ' left', 'Warm the receiver')), 'Bay holder in the overview')
+                        (evidence/'pbx-overview-bays.txt').write_text('\n'.join(terminal_rows(output,160,44)))
+                        cli('pbx','release','workstation',lease.strip().split('ticket ')[1],'--session',str(root/'caller'))
+                        wait_for(lambda: 'workstation  FREE' in overview() and 'HELD' not in overview(), 'Bay release in the overview')
                         (evidence/'pbx-transcript.txt').write_text('\n'.join(terminal_rows(output,160,44)))
                         click_label('View')
                         wait_for(lambda: extension_text('Workstation Bays'), 'Bays on View menu')
