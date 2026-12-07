@@ -376,6 +376,8 @@ Around the Board, the menu bar names what you act on: **Line**, **Extension**, *
 
 Under the Transcript, **Where everyone is** shows each Extension's arc as a rail with its current station and note. Click a lane to open it in **Roadmaps** (F4). In a conversation, **Roadmap of …** leads to the arc of the Extension that owes the next turn. In Roadmaps, the arrow keys select a station, Enter folds a lane, and **c** opens the call that Extension is in. Set `YIP_REDUCED_MOTION=1` to keep the marks still.
 
+In a form, each label stands left of its control. A text field shows its ends and the room it has, `[ value____ ]`; a list is `[ value ▾ ]`; a button is `[ Label ]`. Click a label to put the keyboard in its field or to open its list. An empty field that may stay empty says `optional`. The main action is the last button of the footer, in the accent colour, with its key: `[ Review ▸  F9 ]`.
+
 From a new checkout choose **Line → Create a Line**. The default **Workstation PBX Line** hosts calls on this machine. Use **Add Extension** (F8) to choose Codex or Claude, name the Extension and review its workspace. After Apply, choose **Launch assistant**. Watch calls in the main transcript and relaunch saved Extensions from **Manage Agents**. [Offline PBX walkthrough](docs/PBX-LOCAL.md#set-up-the-live-trial-in-switchboard)
 
 Choose **Project Line** to use checkout or profile registrations. On those Lines, **Add Extension** previews the provider files, launch command and project instructions. After Apply, use **Run Doctor** to check the connection. **Manage Lines** selects the line to observe. **Manage Agents** shows its registrations and delivery state. The framed **?** button or **F1** opens help for the active window.

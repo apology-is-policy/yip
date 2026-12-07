@@ -3,7 +3,9 @@
 
 usage: drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...
 steps: shot:NAME  key:F4|esc|up|down|left|right|enter|tab|<chars>  click:LABEL[:ROWOFFSET[:NTH]]
-       clickxy:X:Y  wait:LABEL  sleep:SECONDS  size:W:H  type:TEXT  move:X:Y
+       clickfast:LABEL  clickxy:X:Y  wait:LABEL  sleep:SECONDS  size:W:H  type:TEXT  move:X:Y
+A shot is written as text, as the raw terminal bytes and as an SVG picture with its colours.
+DRIVE_STILL=1 runs the board with reduced motion; DRIVE_QUIET=1 does not print the screens.
 Everything lives in a temporary root that is removed afterwards.
 """
 import fcntl
@@ -24,6 +26,8 @@ W, H = int(sys.argv[4]), int(sys.argv[5])
 steps = sys.argv[6:]
 sys.path.insert(0, repo + '/scripts')
 from terminal_screen import terminal_rows  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen_svg  # noqa: E402
 
 KEYS = {'F1': b'\x1bOP', 'F2': b'\x1bOQ', 'F3': b'\x1bOR', 'F4': b'\x1bOS', 'F5': b'\x1b[15~', 'F6': b'\x1b[17~',
         'F7': b'\x1b[18~', 'F8': b'\x1b[19~', 'F9': b'\x1b[20~', 'F10': b'\x1b[21~', 'esc': b'\x1b', 'up': b'\x1b[A',
@@ -33,7 +37,7 @@ out.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='yip-ux-', dir='/tmp') as tmp:
     root = Path(tmp)
     env = dict(os.environ, HOME=str(root), YIP_ROOT=str(root / 'line'), YIP_HOME=str(root / 'home'),
-               YIP_V2_HOME=str(root / 'v2'), YIP_LINE='harbour', TERM='xterm-256color')
+               YIP_V2_HOME=str(root / 'v2'), YIP_LINE='harbour', TERM='xterm-256color', COLORTERM='truecolor')
     for k in ('NO_COLOR', 'YIP_SWITCHBOARD_PBX', 'YIP_PBX_SESSION', 'TMUX', 'YIP_REDUCED_MOTION'):
         env.pop(k, None)
     if os.environ.get('DRIVE_STILL'):
@@ -129,8 +133,11 @@ with tempfile.TemporaryDirectory(prefix='yip-ux-', dir='/tmp') as tmp:
                 text = '\n'.join(r.rstrip() for r in rows()) + '\n'
                 (out / (arg + '.txt')).write_text(text)
                 (out / (arg + '.ansi')).write_bytes(bytes(output))
+                (out / (arg + '.size')).write_text(f'{W} {H}')
+                (out / (arg + '.svg')).write_text(screen_svg.svg(screen_svg.cells(bytes(output), W, H), square=True))
                 print(f'--- {arg} ({W}x{H})')
-                print(text, end='')
+                if not os.environ.get('DRIVE_QUIET'):
+                    print(text, end='')
             elif op == 'key':
                 os.write(master, KEYS.get(arg, arg.encode()))
                 drain(.35)
@@ -148,6 +155,14 @@ with tempfile.TemporaryDirectory(prefix='yip-ux-', dir='/tmp') as tmp:
                 hits = [(y, r) for y, r in enumerate(rows()) if label in r]
                 y, r = hits[min(nth, len(hits) - 1)]
                 click_at(r.index(label) + len(label) // 2 + 1, y + 1 + off)
+            elif op == 'clickfast':
+                # Press and release in one write, as a script does.
+                if not wait_for(arg):
+                    print(f'!! {arg!r} is not on screen')
+                    continue
+                y, r = next((y, r) for y, r in enumerate(rows()) if arg in r)
+                pos = f'\x1b[<0;{r.index(arg) + 2};{y + 1}'
+                os.write(master, (pos + 'M' + pos + 'm').encode())
             elif op == 'clickxy':
                 x, y = arg.split(':')
                 click_at(int(x), int(y))

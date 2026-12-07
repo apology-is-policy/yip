@@ -599,11 +599,11 @@ void station_pane(const std::vector<std::string> &names) {
     }
     ImGui::Dummy(ImVec2(1, 1));
     if (first_call >= 0) {
-        if (ImGui::Button((" Open call " + call_number(first_call) + " ").c_str())) open_call(first_call);
+        if (ImGui::Button(("Open call " + call_number(first_call)).c_str())) open_call(first_call);
         if (ImGui::IsItemHovered()) hint("Call — a conversation between two Extensions. This opens it on the Board.");
         ImGui::SameLine(0, 2);
     }
-    if (ImGui::Button(" Copy text ")) copy_text(station_text(*a, s));
+    if (ImGui::Button("Copy text")) copy_text(station_text(*a, s));
     if (ImGui::IsItemHovered()) hint("Copies this station's name, description and note to your clipboard.");
 }
 
@@ -668,7 +668,8 @@ void open_roadmap(const std::string &agent) {
 
 int dock_height(int available) {
     if (available < 16) return 0;
-    const int rows = std::max(1, static_cast<int>(lanes().size()));
+    // A pane is at least five rows tall, so the dock has room for two lanes.
+    const int rows = std::max(2, static_cast<int>(lanes().size()));
     return std::min(rows, std::max(3, available / 4)) + 3;
 }
 

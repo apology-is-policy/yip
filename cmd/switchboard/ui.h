@@ -18,9 +18,12 @@ namespace sb {
 // each ink here must fall on a cube cell of its own.
 extern const ImColor fore_blue, fore_red, fore_yellow, fore_green;
 extern const ImColor fore_muted, fore_violet, fore_bright;
-// Backgrounds are cube cells too. These three are keys: board_init gives each
-// one the colour it stands for.
+// A key, like the backgrounds below: the ink of a track, an empty field cell.
+extern const ImColor fore_faint;
+// Backgrounds are cube cells too. These are keys: board_init gives each one
+// the colour it stands for.
 extern const ImColor back_bar, back_select, back_hover;
+extern const ImColor back_field, back_field_hover, back_popup;
 
 struct LiveCall {
     std::string id, subject, status, floor, participants, route, progress;
@@ -91,6 +94,30 @@ bool has_roadmap(const std::string &agent);
 bool roadmaps_wanted();
 // Text for the operator's clipboard, taken by the Go side.
 void copy_text(const std::string &text);
+
+// Widgets. Every menu, list and tooltip gets a frame of box glyphs; call once
+// a frame, after everything is drawn.
+void frame_popups();
+
+// A form: each label in a left column, its control on the same line. The
+// column is as wide as the longest of the labels given; a label that does
+// not fit stands on a line of its own above its control. In a narrow window
+// every label does. Outside begin_form and end_form a label stands above.
+void begin_form(const std::vector<std::string> &labels);
+void end_form();
+// Draws the label and leaves the cursor where the control begins, with the
+// control's width set. A click on the label reaches its control: call
+// label_focus() before a text field, label_open() before a list.
+void form_label(const char *label);
+void label_focus();
+void label_open(const char *list);
+// The column where controls begin, in cells from the window's left side.
+float form_column();
+// A part of a form that opens and closes: "▸ More", "▾ More". It carries no
+// bar; the label lights up under the pointer.
+bool fold(const char *label);
+// A label as shown: without the " (optional)" a field's name may end with.
+std::string plain_label(const std::string &label, bool *optional = nullptr);
 
 } // namespace sb
 

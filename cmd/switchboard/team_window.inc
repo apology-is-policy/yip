@@ -41,17 +41,23 @@ void team_form(DialogFooter &footer) {
         ImGui::TextColored(fore_blue, "Working…");
         return;
     }
+    {
+        std::vector<std::string> labels;
+        for (const auto &f : team_fields) labels.push_back(f.label);
+        begin_form(labels);
+    }
     for (size_t i=0; i<team_fields.size(); ++i) {
         auto &f = team_fields[i];
         ImGui::PushID(int(i));
         ImGui::Spacing();
-        ImGui::TextUnformatted(f.label.c_str());
-        ImGui::SetNextItemWidth(-2);
+        form_label(f.label.c_str());
+        label_focus();
         ImGui::InputText("##team-input", f.value.data(), f.value.size(),
                          f.secret ? ImGuiInputTextFlags_Password : 0);
         if (f.secret && ImGui::IsItemActive()) team_secret_id = ImGui::GetID("##team-input");
         ImGui::PopID();
     }
+    end_form();
     for (const auto &button : team_buttons) {
         const auto id = button.first;
         footer.add(button.second.c_str(), [id] { team_request = id; });

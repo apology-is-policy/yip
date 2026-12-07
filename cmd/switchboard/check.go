@@ -273,9 +273,10 @@ func check() error {
 	}
 	// The dock takes four rows under the Transcript: its frame, a blank row
 	// and one lane.
-	if !strings.Contains(beforeRows[25], "╚"+strings.Repeat("═", 150-36-38-4)+"╝") || beforeRows[25] != afterRows[25] ||
-		!strings.Contains(beforeRows[26], "╡Where everyone is ╞") {
-		return fmt.Errorf("damaged transcript bottom edge: %s", afterRows[25])
+	// The dock under the Transcript is five rows tall at the least.
+	if !strings.Contains(beforeRows[24], "╚"+strings.Repeat("═", 150-36-38-4)+"╝") || beforeRows[24] != afterRows[24] ||
+		!strings.Contains(beforeRows[25], "╡Where everyone is ╞") {
+		return fmt.Errorf("damaged transcript bottom edge: %s", afterRows[24])
 	}
 	if strings.Contains(afterWheel, "Last entry 東京") {
 		return fmt.Errorf("wheel did not scroll the conversation")
@@ -464,7 +465,8 @@ func check() error {
 	fieldFound := false
 	for y, row := range strings.Split(compose, "\n") {
 		if at := strings.Index(row, "Recipients ("); at >= 0 {
-			click(len([]rune(row[:at]))+2, y+1)
+			// A click on a label puts the keyboard in its field.
+			click(len([]rune(row[:at]))+2, y)
 			for _, r := range "review-team" {
 				C.board_key(0, C.uint(r))
 				draw(idle)
@@ -505,7 +507,7 @@ func check() error {
 	ticketTyped := false
 	for y, row := range strings.Split(joinView, "\n") {
 		if at := strings.Index(row, "Pairing ticket from operator"); at >= 0 {
-			click(len([]rune(row[:at]))+2, y+1)
+			click(len([]rune(row[:at]))+2, y)
 			for _, r := range "yip-pair://secret-value" {
 				C.board_key(0, C.uint(r))
 				draw(idle)
@@ -579,7 +581,7 @@ func check() error {
 		}
 		return fmt.Errorf("missing extension control %q\n%s", label, grid)
 	}
-	if err := clickLabel("Name others will call", 1); err != nil {
+	if err := clickLabel("Name others will call", 0); err != nil {
 		return err
 	}
 	for _, r := range "sable" {
@@ -598,7 +600,18 @@ func check() error {
 	grid := draw(idle)
 	nx, ny := fieldCell(grid, "Name others will call")
 	wx, wy := fieldCell(grid, "Use only letters, digits")
-	if wx != nx || wy != ny-1 || wx < 0 {
+	// The field begins at its "[", to the right of the label on the same row.
+	fieldX := -1
+	if ny >= 0 {
+		row := []rune(strings.Split(grid, "\n")[ny])
+		for x := nx; x < len(row); x++ {
+			if row[x] == '[' {
+				fieldX = x
+				break
+			}
+		}
+	}
+	if wx != fieldX || wy != ny-1 || wx < 0 {
 		return fmt.Errorf("expected the warning above the name field before Next\n%s", grid)
 	}
 	if err := checkInk(wx, wy, 0xea3323); err != nil {
@@ -622,38 +635,41 @@ func check() error {
 	if grid := draw(idle); !strings.Contains(grid, "This folder") || !strings.Contains(grid, "Advanced Claude settings") {
 		return fmt.Errorf("missing default extension workspace\n%s", grid)
 	}
-	// Measure the rendered button backgrounds, including gaps which have no glyph.
+	// The footer: other actions from the left margin, the main action at the
+	// right beside Help, a blank row above and below.
 	checkFooter := func(grid string) error {
 		rows := strings.Split(grid, "\n")
-		x, y := fieldCell(grid, "Back")
-		next, nextY := fieldCell(grid, "Review (F9)")
+		x, y := fieldCell(grid, "[ Back ]")
+		next, nextY := fieldCell(grid, "[ Review ▸  F9 ] [ ? ]")
 		if x < 0 || next <= x || y != nextY || y+2 >= len(rows) {
 			return fmt.Errorf("missing footer navigation\n%s", grid)
 		}
-		left := strings.LastIndex(string([]rune(rows[y])[:x]), "║")
-		if left < 0 {
+		row := []rune(rows[y])
+		left := x
+		for left >= 0 && row[left] != '║' {
+			left--
+		}
+		right := next
+		for right < len(row) && row[right] != '║' {
+			right++
+		}
+		if left < 0 || right == len(row) {
 			return fmt.Errorf("missing dialog frame\n%s", grid)
 		}
-		left = len([]rune(rows[y][:left]))
 		if []rune(rows[y+2])[left] != '╚' {
 			return fmt.Errorf("expected one blank row below the navigation\n%s", grid)
 		}
-		panel := background(x, y+1)
-		buttonStart := x
-		for buttonStart > left && background(buttonStart-1, y) != panel {
-			buttonStart--
-		}
-		gaps := 0
-		for col := x; col < next; col++ {
-			if background(col, y) == panel {
-				gaps++
-			}
-			if background(col, y-1) != panel || background(col, y+1) != panel {
-				return fmt.Errorf("expected vertical button margins at (%d,%d)", col, y)
+		for _, other := range []int{y - 1, y + 1} {
+			if strings.TrimSpace(string([]rune(rows[other])[left+1:right])) != "" {
+				return fmt.Errorf("expected a blank row beside the navigation at row %d\n%s", other, grid)
 			}
 		}
-		if buttonStart-left != 2 || gaps != 1 {
-			return fmt.Errorf("footer margins: left %d, between %d, want 1 each\n%s", buttonStart-left-1, gaps, grid)
+		if x-left != 2 || right-next != len([]rune("[ Review ▸  F9 ] [ ? ]"))+1 {
+			return fmt.Errorf("footer margins: left %d, right %d, want 1 each\n%s", x-left-1, right-next-len([]rune("[ Review ▸  F9 ] [ ? ]")), grid)
+		}
+		// The main action is in the accent ink, the others in the text ink.
+		if err := checkInk(next+2, y, 0xffff97); err != nil {
+			return fmt.Errorf("main action ink: %w", err)
 		}
 		return nil
 	}
