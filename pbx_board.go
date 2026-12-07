@@ -22,6 +22,7 @@ const pbxBoardPrefix = "PBX · "
 // Only operator-visible binding information belongs in the observation.
 type pbxBoardMember struct {
 	Name, State, Provider, Workspace string
+	Recent                           bool `json:",omitempty"` // its session acted within pbxContactWindow
 }
 
 // Operator observation runs inside the Line's existing critical section. It
@@ -76,7 +77,16 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 		}
 		registers = hint.Registers
 	}
-	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail, r.Broadcasts, r.Roadmaps, r.RoadmapWidth, registers, refresh})
+	// Who was recently in contact changes without any change to the Line, so it
+	// is part of what makes a cached snapshot stale.
+	var recent []string
+	for name, b := range line.Extensions {
+		if b.TokenHash != "" && p.recentContact(line.Name, name) {
+			recent = append(recent, name)
+		}
+	}
+	slices.Sort(recent)
+	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail, r.Broadcasts, r.Roadmaps, r.RoadmapWidth, registers, refresh, recent})
 	tag := pbxTokenHash(string(key))
 	if tag == r.Expect {
 		return pbxReply{Tag: tag}, nil
@@ -133,6 +143,7 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 		member := pbxBoardMember{Name: name, State: "registered"}
 		if b.TokenHash != "" {
 			member.State, member.Provider, member.Workspace = "bound", b.Provider, b.Workspace
+			member.Recent = p.recentContact(line.Name, name)
 		}
 		snap.PBXMembers = append(snap.PBXMembers, member)
 		detail := member.State
@@ -197,7 +208,11 @@ func (s *switchboardSnapshot) addPBXRoster() {
 			label += "  " + m.State
 		}
 		s.Overview = append(s.Overview, "", label)
-		if m.State == "bound" {
+		if m.State == "bound" && m.Recent {
+			// The renderer pulses the mark and colours the name; the text
+			// stays the same for a terminal that shows neither.
+			s.OverviewInks += " R"
+		} else if m.State == "bound" {
 			s.OverviewInks += " g"
 		} else {
 			s.OverviewInks += " y"

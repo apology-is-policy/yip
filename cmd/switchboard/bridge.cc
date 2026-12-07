@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <map>
 #include <sstream>
@@ -45,7 +46,49 @@ ImVec4 foreground(char ink) {
         case 'g': return fore_green;
         case 'y': return fore_yellow;
         case 'r': return fore_red;
+        case 'R': return fore_green;
         default: return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    }
+}
+
+// Ink R marks a roster line whose Extension was recently in contact:
+// "<mark> <name>  <state>". The mark pulses and the name runs through the
+// spectrum, one step per character. YIP_REDUCED_MOTION keeps both still; the
+// solid mark then tells such a line from a quiet one.
+void recent_contact_line(const char *begin, const char *end) {
+    static const bool still = [] {
+        const char *v = std::getenv("YIP_REDUCED_MOTION");
+        return v && *v;
+    }();
+    static const char *const pulse[] = {"●", "◉", "●", "·"};
+    const auto next = [end](const char *p) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        const ptrdiff_t n = c < 0x80 ? 1 : c >> 5 == 0x6 ? 2 : c >> 4 == 0xe ? 3 : c >> 3 == 0x1e ? 4 : 1;
+        return p + std::min<ptrdiff_t>(n, end - p);
+    };
+    const double now = ImGui::GetTime();
+    const char *p = next(begin);
+    ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_green));
+    ImGui::TextUnformatted(still ? pulse[0] : pulse[static_cast<int>(now * 4) % 4]);
+    ImGui::PopStyleColor();
+    const char *const gap = "  ";
+    const char *const name_end = std::search(p, end, gap, gap + 2);
+    for (int i = 0; p < name_end; ++i) {
+        const char *q = next(p);
+        const float hue = static_cast<float>(std::fmod(now * 0.45 - i * 0.09, 1.0));
+        const ImVec4 colour = still ? static_cast<ImVec4>(fore_green)
+                                    : static_cast<ImVec4>(ImColor::HSV(hue < 0 ? hue + 1 : hue, 0.55f, 1.0f));
+        ImGui::SameLine(0, 0);
+        ImGui::PushStyleColor(ImGuiCol_Text, colour);
+        ImGui::TextUnformatted(p, q);
+        ImGui::PopStyleColor();
+        p = q;
+    }
+    if (p < end) {
+        ImGui::SameLine(0, 0);
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_green));
+        ImGui::TextUnformatted(p, end);
+        ImGui::PopStyleColor();
     }
 }
 
@@ -53,6 +96,12 @@ void status_lines(const std::string &text, const std::string &inks, bool wrap = 
     size_t start = 0;
     for (size_t line = 0; start < text.size(); ++line) {
         const size_t end = text.find('\n', start);
+        if (line < inks.size() && inks[line] == 'R' && start < std::min(end, text.size())) {
+            recent_contact_line(text.data() + start, text.data() + std::min(end, text.size()));
+            if (end == std::string::npos) break;
+            start = end + 1;
+            continue;
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, foreground(line < inks.size() ? inks[line] : ' '));
         if (wrap)
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +

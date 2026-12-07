@@ -229,6 +229,7 @@ func (p *pbxService) bayRequest(r pbxRequest, token string, admin bool) (pbxRepl
 			return pbxReply{}, errors.New("session is stale or outside its Extension binding")
 		}
 		owner = bayOwner{line.Name, line.ID, r.Ext}
+		p.touch(line.Name, r.Ext, r.Op)
 		if r.Op == "bay_offers" {
 			return p.bayNotices(owner)
 		}
