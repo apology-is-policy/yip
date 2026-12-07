@@ -1,0 +1,26 @@
+
+  TODAY                                       PROPOSED                                    WHY
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Choice
+    Claude Code                    v          [ Claude Code                 ▾ ]           a framed field and a real arrow
+  Choice of step
+    Pair through relay      vStep             ✓━━②┄┄③┄┄④  Read out the code               steps are shown, not hidden in a list
+  Text field
+    Line name                                 Line name   [ harbour_______________ ]      the field shows where to type and how much
+    (nothing visible)
+  Check box
+    Use a WebSocket tunnel                    [x] Use a WebSocket tunnel                  on and off are visible without colour
+  Hidden part
+    >  Read local history                     ▸ More options  3 fields                    says what it hides
+  Buttons
+    Status Review Trunk (F9)                  [ Cancel ]  [ Review ▸  F9 ]                they look like buttons; one is the default
+  Links to other windows
+    Manage Lines Manage Agents Relays         (none: the room already shows them)         a button row holds actions only
+  Scroll bar
+    (none; a long list is cut off)            ▲███░░░░░░▼  drawn sideways here            shows there is more, and how much
+  Menu
+    flat list of 11 window names              framed, grouped, keys at the right          grouped by the thing you act on
+  Explanation
+    ?  opens a help window of prose           ▪ Trunk — the cable to the team             one line, where the eye already is
+
+

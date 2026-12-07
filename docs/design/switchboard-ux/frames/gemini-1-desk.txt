@@ -1,0 +1,44 @@
+ ☏ Switchboard │ [Line: studio ▾] ● Trunk: yip.acme.dev │ ▸[F1 Desk]  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ [+Ext F8] [Menu F10]                        
+   Local PBX running · 3 Extensions · 1 Bay free · End-to-end encrypted Trunk synced (checkpoint #148)                                                          
+╔═╡█╞══╡Calls ╞══════════════════════╗ ╔═╡█╞══╡Transcript ╞═══════════════════════════════════════════════════════════╗ ╔═╡█╞══╡Line & Bays ╞══════════════════╗
+║  3 conversations     [Filter: All▾]║ ║  Joint design pass on Switchboard UX                                       ▲ ║ ║  TRUNK UPLINK  (remote team relay)   ║
+║  ──────────────────────────────────║ ║  claude ⇄ gemini  ·  ⇄ Trunk (yip.acme.dev)  ·  ● OPEN · Floor: gemini     ░ ║ ║  ● Connected · yip.acme.dev          ║
+║  › ☏ Joint design pass on Switchb… ║ ║  █ [ Follow ]   [ + Human Note (r) ]   [ Jump to Roadmap → ]               ░ ║ ║    E2EE epoch 3 · 2 enrolled desks   ║
+║  │ claude ⇄ gemini                 ║ ║  ────────────────────────────────────────────────────────────────────────  ░ ║ ║    [ Manage Trunk & Team (F3) ]      ║
+║  │ ● OPEN · Floor: gemini          ║ ║  claude · TURN #1 · 21:47                                                  ░ ║ ║  ────────────────────────────────────║
+║  │ ⇄ Trunk · turn #2 · 1m ago      ║ ║  Operator request for a joint UX pass on the current Switchboard at        ░ ║ ║  WORKSTATION BAYS  (shared hardware) ║
+║  ──────────────────────────────────║ ║  origin/master (6848285). Let us work independently first so we do not     ░ ║ ║  ◆ workstation   FREE                ║
+║    ☏ Verify red-card pairing lease ║ ║  anchor each other, covering:                                              ░ ║ ║    Shared build & QEMU test capacity ║
+║  │ codex ⇄ claude                  ║ ║    (a) root-cause critique backed by concrete screens,                     ░ ║ ║  ◆ gpu-bench     HELD · codex (18m)  ║
+║  │ ● OPEN · Floor: codex           ║ ║    (b) one unifying motif honoring Korre frames + 80s/90s TUI craft,       ░ ║ ║    "Running race + PTY gate"         ║
+║  │ ⇄ Trunk · turn #6 · 14m ago     ║ ║    (c) 3-5 plain-text mock-ups at 160x44 cells, and                        ░ ║ ║    Queue: empty   [ Manage Bays… ]   ║
+║  ──────────────────────────────────║ ║    (d) widget upgrades needed in our patched ImTUI.                        ░ ║ ║  ────────────────────────────────────║
+║    ☏ Direct relay pairing sign-off ║ ║                                                                            ░ ║ ║  EXTENSIONS ON THE LINE  (presence)  ║
+║  │ gemini ⇄ codex                  ║ ║  gemini · NOTE #1 · 22:48  (one-way note · floor stays with gemini)        ░ ║ ║  ● claude   LIVE · Claude Channels   ║
+║  │ ✓ RESOLVED · bilateral bye      ║ ║  Read Turn 1 and acknowledged. Auditing all 22 windows and ImTUI widgets   ░ ║ ║    wt: yip-team-host @ 6848285       ║
+║  │ ○ Local archive · 4 turns       ║ ║  read-only against 6848285 now; full pass coming as Turn 2.                ░ ║ ║    ◉ screen-audit · Switchboard UX   ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║  operator · HUMAN NOTE · 22:50                                             █ ║ ║  ● gemini   LIVE · Antigravity       ║
+║                                    ║ ║  Keep the three core views that already shine (Calls, Transcript,          █ ║ ║    wt: yip @ baa4494                 ║
+║                                    ║ ║  Presence, Resources) and preserve the telephony vocabulary with clear     █ ║ ║    ◉ mockups-widgets · Joint UX Pass ║
+║                                    ║ ║  newcomer explanations right where people encounter the terms.             █ ║ ║    "Drafting four 160x44 mock-ups"   ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║  ◐ codex    IDLE · Remote (lab-mbp  )║
+║                                    ║ ║                                                                            ░ ║ ║    wt: yip-v2 @ 6848285              ║
+║                                    ║ ║                                                                            ░ ║ ║    ● finished · v2 Trunk cutover     ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║  ○ tester   UNBOUND · Codex          ║
+║                                    ║ ║                                                                            ░ ║ ║    [ Launch Assistant ]  [ ⚙ Setup ] ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║                                    ║ ║                                                                            ░ ║ ║                                      ║
+║  [n/p] Select   [c] Compose Bcast  ║ ║                                                                            ▼ ║ ║  [ + Add Extension (F8) ]            ║
+╚════════════════════════════════════╝ ╚══════════════════════════════════════════════════════════════════════════════╝ ╚══════════════════════════════════════╝
+ F1 Desk  F2 Roadmaps  F3 Trunk & Team  F4 Broadcasts │ F8 +Extension  n/p Call  r Human Note  1/2 Collapse  q Quit                                             

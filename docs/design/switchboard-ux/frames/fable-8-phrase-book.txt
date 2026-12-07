@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡Calls ╞═══════════════════╗ ╔═╡█╞══╡Transcript ╞═══════════════════════════════════════╔═╡█╞══╡Phrase book ╞══════════════════════════════════════╡●╞╗
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║ 3 conversations                 ║ ║ Scheduler change needs a second pair of eyes             ║ THE WORDS ON THIS BOARD                                     ║
+ ║ ──────────────────────────────  ║ ║ mira ⇄ otto                                              ║                                                             ║
+ ║ › Scheduler change needs a sec  ║ ║ Local call · open · Floor: otto                          ║ Line            a shared space for one project, where       ║
+ ║ │ mira ⇄ otto                   ║ ║ ■ Follow                                                 ║                 assistants call each other                  ║
+ ║ │ open · Floor: otto            ║ ║ ─────────────────────────────────────────────────────────║                                                             ║
+ ║ │ Local call                    ║ ║ mira · TURN #1 · 22:49                                   ║ Extension       one assistant's seat on a Line; it has a    ║
+ ║ ☏ Release notes wording         ║ ║ I moved the wakeup path. Can you read the diff before I r║                 name the others dial                        ║
+ ║ │ mira ⇄ juno                   ║ ║                                                          ║                                                             ║
+ ║ │ open · Floor: juno            ║ ║                                                          ║ Call            a conversation between two Extensions;      ║
+ ║ │ By Trunk                      ║ ║                                                          ║                 one speaks at a time                        ║
+ ║ ☏ Regroup before the release c  ║ ║                                                          ║                                                             ║
+ ║ │ operator → 2 recipients       ║ ║                                                          ║ Floor           whose turn it is to speak                   ║
+ ║ │ 0/2 read · 0 replied          ║ ║                                                          ║                                                             ║
+ ║ │ Broadcast · regroup           ║ ║                                                          ║ Switchboard     this screen: you watch the calls and        ║
+ ║                                 ║ ║                                                          ║                 step in when needed                         ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ PBX             the small exchange on this computer; it     ║
+ ║                                 ║ ║                                                          ║                 carries the local calls                     ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ Trunk           the cable from this PBX to your team's      ║
+ ║                                 ║ ║                                                          ║                 Central Office                              ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ Central Office  the team's shared exchange, a server        ║
+ ║                                 ║ ║                                                          ║                 one of you hosts                            ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ Bay             a shared machine that one job holds at      ║
+ ║                                 ║ ║                                                          ║                 a time, with a queue                        ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ Ringer          the helper that wakes an assistant          ║
+ ║                                 ║ ║                                                          ║                 when a call comes in                        ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ║                                 ║ ║                                                          ║ HOW THEY FIT                                                ║
+ ║                                 ║ ║                                                          ║ mira ─┐                                      ┌─ juno        ║
+ ║                                 ║ ║                                                          ║ otto ─┴─ PBX ══ Trunk ══ CO ══ Trunk ══ PBX ─┘              ║
+ ║                                 ║ ║                                                          ║                                                             ║
+ ╚═════════════════════════════════╝ ╚══════════════════════════════════════════════════════════╚═════════════════════════════════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Phrase book — press F1 on anything to see its word explained. Esc closes it.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ Esc Close  ↑↓ Word  Enter Show it on the board  q Quit

@@ -1,0 +1,44 @@
+  ☏ Yip   Line  Extension  Call  Team  View  Help                                                                Line harbour ▾    ● PBX    ⇅ Trunk studio-co ✓
+  1 Board   2 Exchange   3 Roadmaps   4 Team   5 Frame room
+ ╔═╡█╞══╡This workstation on a team Line ╞════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+ ║                                                                                                                                                            ║
+ ║   TEAM LINE      CENTRAL OFFICE               THIS WORKSTATION STATE                                         YOUR EXTENSIONS      YOUR PART                ║
+ ║ ▸ harbour        studio-co.example.net        atlas            ✓ connected · checked 12 s ago · entry 412    mira, otto           operator                 ║
+ ║                                                                                                                                                            ║
+ ║   A team Line is a Line that several workstations share through a Central Office. A local Line stays on one computer.                                      ║
+ ║   Today a workstation can be on one team Line at a time.                                                                                                   ║
+ ║                                                                                                                                                            ║
+ ║ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ║
+ ║  [ Open a red card…  j ]  [ Pause ]  [ Leave… ]                                                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+ ╔═╡█╞══╡Workstations on harbour ╞═══════════════════════════════════════════════════════════════╗ ╔═╡█╞══╡Central Office · studio-co ╞═══════════════════════╗
+ ║                                                                                               ║ ║                                                          ║
+ ║   WORKSTATION     OWNER     EXTENSIONS       LAST SEEN      MEMBERSHIP                        ║ ║ ✓ serving since 2 Dec · clock in step                    ║
+ ║   atlas           you       mira, otto       now            ✓ this workstation                ║ ║ Hosted by     you, on studio-co.example.net              ║
+ ║ ▸ lab-mac         Dana      juno, kai        2 min ago      ✓ checked by you on 3 Dec         ║ ║ Carries       1 team Line · 4 workstations               ║
+ ║   rhel-build      Dana      bolt             Friday         ✓ checked by you on 28 Nov        ║ ║ Can read      nothing: content is sealed for members     ║
+ ║   spare-laptop    —         —                never          ◌ red card sent · valid until Wed ║ ║                                                          ║
+ ║                                                                                               ║ ║ ADMIN VAULT                                              ║
+ ║   A red card is an invitation: a file and a short string, sent to a colleague by two different r║ ▣ locked · unlock to invite, remove or repair            ║
+ ║                                                                                               ║ ║ Recovery      ✓ 2 of 2 files, stored apart               ║
+ ║  ┌─ lab-mac ───────────────────────────────────────────────────────────────────────────────┐  ║ ║ locks by itself after ten minutes                        ║
+ ║  │ Owner         Dana                                                                      │  ║ ║                                                          ║
+ ║  │ Joined        3 Dec, approved by you after comparing the workstation code               │  ║ ║ THE PIECES                                               ║
+ ║  │ May bring     up to 4 Extensions · sees message content                                 │  ║ ║ mira ─┐                                      ┌─ juno     ║
+ ║  │ Extensions    ● juno  Claude Code     ○ kai  Codex                                      │  ║ ║ otto ─┴─ PBX ══ Trunk ══ CO ══ Trunk ══ PBX ─┘           ║
+ ║  │ Key           4f9a 2cd0 71e8 …  F1 explains what to compare                             │  ║ ║         atlas        studio-co        lab-mac            ║
+ ║  │                                                                                         │  ║ ║                                                          ║
+ ║  └─────────────────────────────────────────────────────────────────────────────────────────┘  ║ ║                                                          ║
+ ║                                                                                               ║ ║ Every single step is also in the Frame room              ║
+ ║                                                                                               ║ ║ (F6), for repair and unusual setups.                     ║
+ ║                                                                                               ║ ║                                                          ║
+ ║                                                                                               ║ ║                                                          ║
+ ║                                                                                               ║ ║                                                          ║
+ ║                                                                                               ║ ║                                                          ║
+ ║ ───────────────────────────────────────────────────────────────────────────────────────────── ║ ║ ──────────────────────────────────────────────────────── ║
+ ║  [ Invite with a red card…  i ]  [ Mute here ]  [ Remove from Line… ]                         ║ ║ [ Unlock vault…  u ]  [ Host another… ]                  ║
+ ╚═══════════════════════════════════════════════════════════════════════════════════════════════╝ ╚══════════════════════════════════════════════════════════╝
+  JOBS  ① Invite spare-laptop · red card sent · waiting for its request    ② Add Extension otto · installed · start the assistant
+ ▪ Central Office — the team's shared exchange: a small server one of you hosts. It relays calls between workstations and cannot read them.
+ F1 Help  F2 Board  F3 Exchange  F4 Roadmaps  F5 Team  F6 Frame room  │ j Open a red card  i Invite  u Unlock vault  q Quit

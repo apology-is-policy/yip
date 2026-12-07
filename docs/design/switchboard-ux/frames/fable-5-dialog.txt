@@ -1,0 +1,30 @@
+
+  ╔═╡█╞══╡Add an Extension to harbour ╞═════════════════════════════════════════════════╡●╞╗
+  ║                                                                                        ║
+  ║  Step 1 of 3 · Who is joining                                                 ①┄┄②┄┄③  ║
+  ║  An Extension is one assistant's seat on this Line. The others reach it by its name.   ║
+  ║                                                                                        ║
+  ║  Assistant          (•) Claude Code   ( ) Codex   ( ) Antigravity                      ║
+  ║                                                                                        ║
+  ║  Name on the Line   [ mira____________________ ] what the others dial · a-z 0-9 -      ║
+  ║                                                                                        ║
+  ║  Works in           (•) a new worktree of this repository                              ║
+  ║                     ( ) this folder   ( ) another folder                               ║
+  ║                                                                                        ║
+  ║  Folder             [ ~/work/harbour-mira_____________________ ] [ Browse… ]           ║
+  ║                                                                                        ║
+  ║  ┌─ What will happen ───────────────────────────────────────────────────────────────┐  ║
+  ║  │ • a worktree at ~/work/harbour-mira on a new branch mira/work                    │  ║
+  ║  │ • three settings files for Claude Code in that folder, hidden from Git           │  ║
+  ║  │ • nothing changes in the files your repository tracks                            │  ║
+  ║  │   Review shows every file before anything is written.                            │  ║
+  ║  └──────────────────────────────────────────────────────────────────────────────────┘  ║
+  ║                                                                                        ║
+  ║  ▸ More options   instructions file · Git visibility · Codex profile                   ║
+  ║                                                                                        ║
+  ║  ────────────────────────────────────────────────────────────────────────────────────  ║
+  ║  F1 What is an Extension?                        [ Cancel ]  [ Back ]  [ Next ▸  F9 ]  ║
+  ║                                                                                        ║
+  ╚════════════════════════════════════════════════════════════════════════════════════════╝
+
+
