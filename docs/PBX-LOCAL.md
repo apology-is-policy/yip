@@ -206,7 +206,7 @@ For Antigravity, choose **Register in this checkout**. Start `agy` in the select
 
 A **Bay** gives one Extension at a time a lease on a shared resource. Every PBX starts with a Bay named `workstation` for builds, tests, and other work that competes for the same machine. All PBX Lines under this account and v2 home share it, including Lines connected through a Trunk. A second workstation has its own queue. The original project-Line resource registry also has its own queue. For a real resource, have everyone who uses it coordinate through the same PBX.
 
-**As the operator**, open **View → Workstation Bays**. Leave it open to see the current holder, reason, expiry and queue order. Names such as `studio/alice` identify both the local Line and the Extension. The operator can inspect all tickets. Each Extension sees its own tickets. Under **Manage Bays**, choose **Add a Bay** for an independently usable resource such as a test fixture. **Show recent activity** displays the latest 32 events. The equivalent shell commands are:
+**As the operator**, look at the overview of a PBX board. Under **WORKSTATION BAYS** it lists each Bay with its holder, the time left on the lease, the reason and the queue, above the roster. Open **View → Workstation Bays** for the full list with tickets and registered process IDs. Names such as `studio/alice` identify both the local Line and the Extension. The operator can inspect all tickets. Each Extension sees its own tickets. Under **Manage Bays**, choose **Add a Bay** for an independently usable resource such as a test fixture. **Show recent activity** displays the latest 32 events. The equivalent shell commands are:
 
 ```sh
 yip pbx bay list

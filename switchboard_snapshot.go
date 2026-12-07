@@ -69,8 +69,15 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		if pbxName != "" {
 			snap := pbxReader.read(ctx, pbxName, selected, req.ObservationViews, req.RoadmapWidth)
 			boardLineChoices(&snap)
+			// The overview always says who holds each Bay and who waits, as
+			// the classic board does for its shared machines. The Bays
+			// window shows the same list in full.
+			bays, problem := boardBayList(ctx)
 			if req.Bays {
-				fillBoardBays(ctx, &snap)
+				snap.setBays(bays, problem)
+			}
+			if snap.Error == "" {
+				snap = snap.withBayOverview(bayOverview(parseBayList(bays), problem, pbxName, time.Now()))
 			}
 			if err := responses.Encode(snap); err != nil {
 				return err
