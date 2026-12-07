@@ -12,8 +12,8 @@ coordination. A human can follow their conversations, broadcast a request to
 regroup, read each agent's reply and see who owns the build machine. Messages,
 receipts and queues survive session restarts and context compaction.
 
-On this branch, a workstation PBX hosts signed offline Lines and connects to a
-team Central Office over a Trunk. The release includes the `yip` executable,
+A workstation PBX hosts signed offline Lines and connects to a team Central
+Office over a Trunk. The release includes the `yip` executable,
 its matching native Switchboard and the operator manuals.
 
 ## Start with a workstation
