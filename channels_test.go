@@ -369,6 +369,13 @@ func TestChannelUnansweredProbeIsSentAgainAndAnyOfThemVerifies(t *testing.T) {
 	if probes != 3 || ep.ChannelProbe == first.ChannelProbe || last.ID != ep.ChannelProbe || !strings.Contains(last.Text, "sent again") || ep.ChannelReady {
 		t.Fatal(probes, ep)
 	}
+	// A session that never saw the earlier probe reads this one first. It must
+	// learn why there is a repeat, and that its own acknowledgements stand.
+	for _, want := range []string{"an earlier probe of this connection was not answered", "No acknowledgement of yours was lost", "call channel_ack with probe ID " + ep.ChannelProbe} {
+		if !strings.Contains(last.Text, want) {
+			t.Fatalf("the repeated probe does not say %q: %s", want, last.Text)
+		}
+	}
 	// The first probe, answered late, still proves the connection.
 	if e := acknowledgeChannel("a", session, first.ChannelProbe); e != nil {
 		t.Fatal(e)

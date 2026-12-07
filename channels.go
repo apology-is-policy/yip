@@ -142,7 +142,10 @@ func reprobeUnanswered(ep *Endpoint, at time.Time) bool {
 	if n < 1 || n > len(reprobeAfter) || at.Sub(written) < reprobeAfter[n-1] {
 		return false
 	}
-	addChannelProbe(ep, "sent again: no probe of this connection has been acknowledged")
+	// The reader is usually a session that never saw the earlier probe. Told
+	// only that nothing was acknowledged, it takes its own acknowledgements on
+	// earlier connections for lost.
+	addChannelProbe(ep, "sent again: an earlier probe of this connection was not answered, usually because it went out before the session was listening. No acknowledgement of yours was lost")
 	return true
 }
 func beginChannel(agent, session string) error {
