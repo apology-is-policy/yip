@@ -221,7 +221,8 @@ void team_stations(float width) {
     ImGui::TextWrapped("%s", trunk_lamp.empty() ? "This Line has no Trunk, and so no other workstations."
                                                 : "Of another workstation the board knows the Extensions the Trunk brings, and nothing more.");
     ImGui::Dummy(ImVec2(1, 1));
-    ImGui::TextWrapped("%s", "Every single step of joining, hosting and keys is also a form in the Frame room, for repair and unusual setups.");
+    ImGui::TextWrapped("%s", "Every single step of joining, hosting and keys is also a form in the Frame room, for repair and unusual setups. "
+                             "Going there leaves this room, and the admin desk locks unless its page is waiting for something.");
     ImGui::PopStyleColor();
     advanced_button(OfTeam);
 }

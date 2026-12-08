@@ -173,10 +173,21 @@ std::string contact_text(const Jack &j) {
     return "quiet";
 }
 
+// Whether the keys of the room reach it: not under a menu or a list, and not
+// while a dialog or the phrase book has the keyboard.
+bool has_keys() {
+    const auto &g = *ImGui::GetCurrentContext();
+    if (room != RoomExchange || g.OpenPopupStack.Size) return false;
+    return !g.NavWindow || g.NavWindow->RootWindow == ImGui::FindWindowByName(" Exchange") ||
+           g.NavWindow->RootWindow == ImGui::FindWindowByName(" Selected");
+}
+
 // Whether the keys made the selection. Then it is pointed at as the thing
 // under the pointer is, for as long as the room has the keyboard.
 bool by_keys = false;
-bool keyed() { return by_keys && !dialog_has_keys() && !phrase_has_keys(); }
+bool keyed() { return by_keys && has_keys(); }
+// The Line the selection was made on.
+std::string chosen_on;
 
 void choose(Kind kind, const std::string &key) {
     chosen = Stop{kind, key};
@@ -187,6 +198,10 @@ void choose(Kind kind, const std::string &key) {
 // The card follows something that exists. When what it showed has gone, it
 // moves to the first Extension here, or to the Line on the board.
 void seed() {
+    // On another Line an Extension of the same name is another one: nobody
+    // selected it there.
+    if (chosen_on != live_line) by_keys = false;
+    chosen_on = live_line;
     const bool there = (chosen.kind == AnExtension && jack_of(chosen.key)) || (chosen.kind == ACord && call_of(chosen.key) >= 0) ||
                        (chosen.kind == ALine && line_of(chosen.key));
     if (there) return;
@@ -1048,19 +1063,19 @@ void draw_exchange_room(int width, int top, int height) {
                 if (ImGui::IsItemHovered()) hint("Line — a named meeting place for the assistants of one project. This makes a new one.");
                 ImGui::SameLine(0, 2);
             }
-            // Where the row has no width for its name, the third button says
-            // Trunk, and the hint line says the rest.
+            // At the right end, where the row has the width: every command
+            // for Lines and Extensions.
+            const float right = end - (cells(advanced_label) + 4);
+            // The third button says Trunk where its whole name would leave
+            // no width for that link, and the hint line says the rest.
             const char *const whole = "Bring this Line onto a Trunk…  t";
-            const char *const trunk = fits(whole) ? whole : "Trunk…  t";
+            const char *const trunk = ImGui::GetCursorScreenPos().x + cells(whole) + 4 + 2 <= right ? whole : "Trunk…  t";
             if (second && trunk_offered() && fits(trunk)) {
                 if (ImGui::Button(trunk)) open_trunk();
                 if (ImGui::IsItemHovered())
                     hint("Trunk — the link from this workstation to a team's Central Office, so other workstations can join this Line.");
                 ImGui::SameLine(0, 2);
             }
-            // At the right end, where the row has the width: every command
-            // for Lines and Extensions.
-            const float right = end - (cells(advanced_label) + 4);
             if (ImGui::GetCursorScreenPos().x <= right) {
                 ImGui::SetCursorScreenPos(ImVec2(right, y));
                 advanced_button(OfLines);
@@ -1103,12 +1118,8 @@ void draw_exchange_room(int width, int top, int height) {
 }
 
 bool exchange_key(int code, unsigned int rune) {
-    const auto &g = *ImGui::GetCurrentContext();
-    if (room != RoomExchange || g.OpenPopupStack.Size) return false;
     // A dialog over the room keeps the keyboard.
-    if (g.NavWindow && g.NavWindow->RootWindow != ImGui::FindWindowByName(" Exchange") &&
-        g.NavWindow->RootWindow != ImGui::FindWindowByName(" Selected"))
-        return false;
+    if (!has_keys()) return false;
     if (code == 261 || code == 262 || code == 13) {
         keys.push_back(code);
         return true;
