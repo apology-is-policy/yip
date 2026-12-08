@@ -172,7 +172,7 @@ func TestCommandLineMarksWhatIsMissingAndHidesSecrets(t *testing.T) {
 		t.Fatalf("seat: %q", text)
 	}
 	// A body goes in on standard input; while it is empty the form is not complete.
-	note := find("Calls", "Add human note")
+	note := find("Calls", "Note as operator")
 	text = note.commandText([]string{"office", "0007", "", ""})
 	if !strings.HasPrefix(text, "\x1e") || !strings.Contains(text, "m<Message>") {
 		t.Fatalf("empty body: %q", text)

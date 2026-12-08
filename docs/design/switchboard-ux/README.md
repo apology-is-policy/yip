@@ -95,7 +95,9 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 | Roadmaps sent to the board as data | Built; an older PBX still sends drawn rows, which the room shows as they are |
 | Arrows and bullets as real glyphs | Built |
 | Framed menus, lists and tooltips; fields and lists with visible ends; `[ Label ]` buttons, check boxes as `[x]`; a one-column scroll bar; ends that light up with keyboard focus | Built |
-| Form anatomy: label left and control right, a click on a label reaches its control, an empty optional field says so, the main action last in the footer | Built for every form; the "What will happen" box is not built |
+| Form anatomy: label left and control right, a click on a label reaches its control, an empty optional field says so, the main action last in the footer, F9 and F10 in every dialog, no review for a form that only reads | Built for every form |
+| The "What will happen" box | Built for the everyday dialogs: creating a Line, adding an Extension, a broadcast, a note as operator, adding or recovering a Bay, removing an agent. Each line was read off the command it describes. Other forms say what they do on their card in the Frame room |
+| The Board's own keys: `r` for a note as operator in the selected call, `b` for a broadcast | Built for project Lines. A PBX Line has no command for an operator's note yet, so the key is not offered there |
 | The Frame room: every form on nine shelves, a search, what each form does, the command line it would run, a copy of that line, no review for a form that only reads | Built. It names the menu that does the same job today, where one does. The words used in a form and the "Advanced" links from the other rooms are not built |
 | The Exchange room | Not yet; its windows open from the Line and Extension menus |
 | The Team room | Not yet; Team administration opens with F5 |

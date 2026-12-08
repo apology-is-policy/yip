@@ -42,6 +42,7 @@ const (
 	viaCreate  = "Line › Create a Line…"
 	viaAdd     = "Extension › Add Extension… (F8)"
 	viaCompose = "Call › Compose broadcast…"
+	viaNote    = "Call › Note as operator… (r)"
 	viaTeam    = "Team › Administration (F5)"
 	viaCards   = "Team › Workstation and cards"
 )
@@ -196,8 +197,8 @@ var frameCards = map[string]frameCard{
 	"Broadcasts/Send Trunk broadcast":    card(shelfCalls, "Sends a broadcast on a team's Line through this workstation's PBX, signed with the operator key.").via(viaCompose),
 	"Broadcasts/Send relay broadcast":    card(shelfCalls, "Sends a broadcast on a team's Line from a membership folder, signed with the operator key."),
 
-	"Calls/Add human note":          card(shelfCalls, "Speaks into a call on a project Line as the person at the board."),
-	"Calls/Add signed human note":   card(shelfCalls, "Adds your note to a call on the team's Line, signed with the operator key."),
+	"Calls/Note as operator":        card(shelfCalls, "Adds your note to a call on a project Line, marked as the operator's. The floor stays where it is.").via(viaNote),
+	"Calls/Signed note as operator": card(shelfCalls, "Adds your note to a call on the team's Line, signed with the operator key.").via(viaNote),
 	"Calls/Arbitrate local dispute": card(shelfCalls, "Settles a dispute on a project Line as the person at the board."),
 }
 
@@ -323,6 +324,10 @@ func (a boardAction) commandLine(values []string) []frameWord {
 		}
 		if flag != "" {
 			out = append(out, frameWord{'a', flag})
+		}
+		if f.flag == "--to" {
+			// Names are divided by commas alone when the command gets them.
+			v = strings.Join(recipients(v), ",")
 		}
 		out = append(out, frameWord{'a', shellWord(v)})
 	}

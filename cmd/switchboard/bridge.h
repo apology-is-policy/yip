@@ -36,6 +36,8 @@ void board_shelf(const char *name);
 void board_frame_card(int index, int shelf, const char *about, const char *usual, const char *shown, int flags);
 /* Implemented in Go: the text to copy, a record separator, then each word with its kind in front. */
 char *board_command_line(int index, char **values, int count);
+/* Implemented in Go: what the form will do with these values, a line a change; a line that begins with a unit separator is a closing remark. Empty for a form without such a list. */
+char *board_effects(int index, char **values, int count);
 int board_take_action(void);
 /* Field order of the Add Extension form in actions.go. */
 enum { EXT_LINE, EXT_ASSISTANT, EXT_NAME, EXT_WORKSPACE, EXT_FOLDER, EXT_PROFILE, EXT_WAKEUP, EXT_SHARED_SETTINGS, EXT_SEAT, EXT_INSTRUCTIONS, EXT_SHOW_LOCAL };

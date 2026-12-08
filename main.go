@@ -898,7 +898,7 @@ func main() {
 		switch first(args) {
 		case "--create-line":
 			check(createSwitchboardLine(args[1:]))
-		case "--arbitrate", "--reprobe":
+		case "--arbitrate", "--reprobe", "--note":
 			message, err := switchboardOperator(args[0], args[1:])
 			check(err)
 			fmt.Println(message)

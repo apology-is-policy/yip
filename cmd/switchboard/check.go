@@ -48,6 +48,10 @@ func check() error {
 	if C.board_room(4); C.board_room_current() != 0 || strings.Contains(rows[1], "Frame room") {
 		return fmt.Errorf("the demonstration board offers the Frame room\n%s", initial)
 	}
+	// Nor does it offer keys that would write into a call.
+	if last := rows[len(rows)-1]; strings.Contains(last, "Note as operator") || strings.Contains(last, "b Broadcast") {
+		return fmt.Errorf("the demonstration board offers a note or a broadcast\n%s", initial)
+	}
 	const leftEdge, leftEnd, rightEdge, rightEnd = 1, 29, 31, 88
 	// The room has the rows between the tabs and the two rows at the bottom.
 	for y := 3; y < 22; y++ {
@@ -416,6 +420,9 @@ func check() error {
 		return err
 	}
 	if err := checkFrames(screen, draw, click); err != nil {
+		return err
+	}
+	if err := checkDialogs(screen, live, draw, click); err != nil {
 		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
@@ -1120,5 +1127,253 @@ func checkFrames(screen tcell.SimulationScreen, draw func(input) string, click f
 	screen.SetSize(160, 44)
 	C.board_room(0)
 	settle()
+	return nil
+}
+
+// What the room checks share. A key goes where the board's loop sends it.
+type boardProbe struct {
+	draw func(input) string
+}
+
+func (p boardProbe) settle() string {
+	idle := input{x: -1, y: -1}
+	p.draw(idle)
+	return p.draw(idle)
+}
+
+func (p boardProbe) key(code int, r rune) {
+	switch {
+	case C.board_editing() != 0 && code == 27:
+		C.board_leave_field()
+	case C.board_editing() != 0:
+		C.board_key(C.int(code), C.uint(r))
+	case code == 27 && C.board_dismiss() != 0:
+	case C.board_room_key(C.int(code), C.uint(r)) == 0:
+		C.board_key(C.int(code), C.uint(r))
+	}
+	p.draw(input{x: -1, y: -1})
+}
+
+func (p boardProbe) typeText(text string) {
+	for _, r := range text {
+		p.key(0, r)
+	}
+}
+
+// The cell where a text begins on the screen, or -1, -1.
+func cellOf(grid, label string) (int, int) {
+	for y, row := range strings.Split(grid, "\n") {
+		if i := strings.Index(row, label); i >= 0 {
+			return utf8.RuneCountInString(row[:i]), y
+		}
+	}
+	return -1, -1
+}
+
+func formIndex(group, label string) int {
+	for i, a := range actions {
+		if a.group == group && a.label == label {
+			return i
+		}
+	}
+	return -1
+}
+
+// The Board's letters and the dialogs they open: a note as operator in the
+// selected call, a broadcast. A dialog says what will happen with the values
+// it holds, takes F9 and F10, and one that only reads runs at once.
+func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	applySnapshot(live, "first")
+	grid := p.settle()
+	bar := strings.Split(grid, "\n")[43]
+	if !strings.Contains(bar, "r Note as operator") || !strings.Contains(bar, "b Broadcast") || !strings.Contains(bar, "n p Call") {
+		return fmt.Errorf("the Board's key bar does not offer a note and a broadcast\n%s", grid)
+	}
+	// A PBX Line has no command for an operator's note: the key is not offered and does nothing.
+	hosted := live
+	hosted.Line = pbxLabel + "quay"
+	applySnapshot(hosted, "first")
+	grid = p.settle()
+	if bar = strings.Split(grid, "\n")[43]; strings.Contains(bar, "Note as operator") || !strings.Contains(bar, "b Broadcast") {
+		return fmt.Errorf("a PBX Line offers a note as operator\n%s", grid)
+	}
+	p.key(0, 'r')
+	if grid = p.settle(); strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("r opened a note on a PBX Line\n%s", grid)
+	}
+	// Nor does a broadcast, which is a row among the calls, take a note.
+	mixed := live
+	mixed.Calls = append([]callSnapshot{{ID: "regroup-1", Subject: "Regroup", Participants: "operator → 2 recipients", Status: "open", Route: "Broadcast · regroup"}}, live.Calls...)
+	applySnapshot(mixed, "regroup-1")
+	grid = p.settle()
+	if bar = strings.Split(grid, "\n")[43]; strings.Contains(bar, "Note as operator") {
+		return fmt.Errorf("a broadcast offers a note as operator\n%s", grid)
+	}
+	p.key(0, 'r')
+	if grid = p.settle(); strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("r opened a note on a broadcast\n%s", grid)
+	}
+	applySnapshot(live, "first")
+	p.settle()
+
+	// r opens the note for the selected call, with the keyboard in its message.
+	p.key(0, 'r')
+	grid = p.settle()
+	for _, want := range []string{"╡Note as operator ╞", "First live call", "test-peer ⇄ another-peer", "─ What will happen ─",
+		"a note in call first, marked as from operator", "the floor stays where it is", "[ Review ▸  F9 ]"} {
+		if !strings.Contains(grid, want) {
+			return fmt.Errorf("the note dialog lacks %q\n%s", want, grid)
+		}
+	}
+	if C.board_editing() == 0 {
+		return fmt.Errorf("the note dialog did not take the keyboard into its message\n%s", grid)
+	}
+	if strings.Contains(grid, "Local line") || strings.Contains(grid, "Call ID") {
+		return fmt.Errorf("the note dialog asks for the Line or the call it was opened for\n%s", grid)
+	}
+	// An empty note does not reach its review.
+	C.board_extension_shortcut(9)
+	if grid = p.settle(); !strings.Contains(grid, "Still needed: Message") || strings.Contains(grid, "Read it once more") {
+		return fmt.Errorf("an empty note reached its review\n%s", grid)
+	}
+	// Letters typed into the message are text: r, b and q do nothing else.
+	p.typeText("bring quiet rebar")
+	if grid = p.settle(); !strings.Contains(grid, "bring quiet rebar") || strings.Contains(grid, "╡Compose broadcast ╞") {
+		return fmt.Errorf("letters typed into the note were taken as keys\n%s", grid)
+	}
+	C.board_extension_shortcut(9)
+	grid = p.settle()
+	for _, want := range []string{"Read it once more. Apply adds it to the call.", "Message: bring quiet rebar", "[ Back ]", "[ Apply ▸  F10 ]", "─ What will happen ─"} {
+		if !strings.Contains(grid, want) {
+			return fmt.Errorf("the note's review lacks %q\n%s", want, grid)
+		}
+	}
+	if strings.Contains(grid, "Still needed") || C.board_take_action() >= 0 {
+		return fmt.Errorf("the review kept a warning or ran the note\n%s", grid)
+	}
+	// While the dialog has the keyboard, the Board's letters rest.
+	p.key(0, 'b')
+	if grid = p.settle(); strings.Contains(grid, "╡Compose broadcast ╞") {
+		return fmt.Errorf("b opened a broadcast behind a dialog\n%s", grid)
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	note := formIndex("Calls", "Note as operator")
+	if index := int(C.board_take_action()); index != note || note < 0 || C.GoString(C.board_value(0)) != "test-live-line" ||
+		C.GoString(C.board_value(1)) != "first" || C.GoString(C.board_value(3)) != "bring quiet rebar" {
+		return fmt.Errorf("Apply submitted form %d with %q, %q, %q", index, C.GoString(C.board_value(0)), C.GoString(C.board_value(1)), C.GoString(C.board_value(3)))
+	}
+	if args, body, err := actions[note].arguments([]string{"test-live-line", "first", "", "bring quiet rebar"}); err != nil || body != "bring quiet rebar" ||
+		strings.Join(args, " ") != "switchboard --note --line test-live-line --call first" {
+		return fmt.Errorf("the note runs %q with %q: %v", args, body, err)
+	}
+	// A note that was added does not stay in the field to be added twice.
+	actionStatus("Note 1 added for the check.", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Note 1 added for the check.") || !strings.Contains(grid, "[ Close ]") ||
+		strings.Contains(grid, "bring quiet rebar") || C.GoString(C.board_value(3)) != "" {
+		return fmt.Errorf("the added note is still in its field\n%s", grid)
+	}
+	x, y := cellOf(grid, "[ Close ]")
+	click(x+2, y)
+	if grid = p.settle(); strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("Close left the note dialog open\n%s", grid)
+	}
+	// A failure keeps what was typed.
+	p.key(0, 'r')
+	p.settle()
+	p.typeText("again")
+	C.board_extension_shortcut(9)
+	p.settle()
+	C.board_extension_shortcut(10)
+	p.settle()
+	if int(C.board_take_action()) != note {
+		return fmt.Errorf("the second note was not submitted")
+	}
+	actionStatus("no such call", false, true)
+	if grid = p.settle(); !strings.Contains(grid, "no such call") || C.GoString(C.board_value(3)) != "again" {
+		return fmt.Errorf("a refused note lost its text\n%s", grid)
+	}
+	p.key(27, 0)
+	p.key(27, 0)
+	if grid = p.settle(); strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("Esc left the note dialog open\n%s", grid)
+	}
+
+	// b opens a broadcast. Its list follows the recipients as they are typed.
+	p.key(0, 'b')
+	grid = p.settle()
+	if !strings.Contains(grid, "╡Compose broadcast ╞") || !strings.Contains(grid, "one briefing to the Extensions you name") {
+		return fmt.Errorf("b did not open a broadcast that says what will happen\n%s", grid)
+	}
+	x, y = cellOf(grid, "Recipients (comma-separated)")
+	click(x+2, y)
+	p.settle()
+	p.typeText("mira, otto")
+	if grid = p.settle(); !strings.Contains(grid, "one briefing to 2 Extensions: mira, otto") || !strings.Contains(grid, "asks each of them for a reply") {
+		return fmt.Errorf("the broadcast's list does not follow its recipients\n%s", grid)
+	}
+	// F9 leads to the review of any dialog's form, F10 from there runs it.
+	p.key(27, 0)
+	C.board_extension_shortcut(9)
+	if grid = p.settle(); !strings.Contains(grid, "Recipients (comma-separated): mira, otto") || !strings.Contains(grid, "[ Apply ▸  F10 ]") {
+		return fmt.Errorf("F9 did not lead to the broadcast's review\n%s", grid)
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index != formIndex("Broadcasts", "Send local briefing") {
+		return fmt.Errorf("F10 submitted form %d", index)
+	}
+	actionStatus("", false, false)
+	p.key(27, 0)
+	p.settle()
+
+	// Create a Line has one thing to type: the keyboard is in it at once.
+	C.board_toggle_view(5)
+	p.settle()
+	if C.board_editing() == 0 {
+		return fmt.Errorf("Create a Line did not take the keyboard into its name")
+	}
+	p.typeText("quay")
+	if grid = p.settle(); !strings.Contains(grid, "a new Line quay hosted by this workstation's PBX") || !strings.Contains(grid, "the board moves to the new Line") {
+		return fmt.Errorf("Create a Line does not say what will happen\n%s", grid)
+	}
+	p.key(27, 0)
+	p.key(27, 0)
+
+	// A form that only reads has nothing to review: it runs at once.
+	C.board_toggle_view(4)
+	grid = p.settle()
+	if !strings.Contains(grid, "╡Configuration ╞") || !strings.Contains(grid, "Run Doctor") || !strings.Contains(grid, "[ Run ▸  F10 ]") || strings.Contains(grid, "[ Review") {
+		return fmt.Errorf("a form that only reads asks for a review\n%s", grid)
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index != formIndex("Diagnostics", "Run Doctor") {
+		return fmt.Errorf("F10 on a reading form submitted %d", index)
+	}
+	actionStatus("", false, false)
+	C.board_toggle_view(4)
+
+	// The Frame room shows the same list above the command line. The form is
+	// the one the dialog filled, so it still holds that call.
+	C.board_room(4)
+	p.settle()
+	p.key(0, '/')
+	p.settle()
+	p.typeText("note as operator")
+	p.key(262, 0)
+	grid = p.settle()
+	_, happen := cellOf(grid, "─ What will happen ─")
+	_, runs := cellOf(grid, "─ This runs ─")
+	if happen < 0 || runs <= happen || !strings.Contains(grid, "yip switchboard --note --line test-live-line --call first") ||
+		!strings.Contains(grid, "a note in call first, marked as from operator") || !strings.Contains(grid, "Call › Note as operator… (r)") {
+		return fmt.Errorf("the Frame room does not show what a note will do\n%s", grid)
+	}
+	p.key(27, 0)
+	C.board_room(0)
+	p.settle()
 	return nil
 }

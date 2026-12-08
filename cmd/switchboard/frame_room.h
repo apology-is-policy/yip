@@ -109,14 +109,8 @@ void choose_frame(int index) {
 }
 
 void read_command(int index) {
-    const auto &action = actions[index];
-    std::vector<std::string> held;
-    std::string key = std::to_string(index) + '\x1f' + live_line;
-    for (const auto &f : action.fields) {
-        // A secret is passed as set or empty, never as itself.
-        held.push_back(f.checkbox ? (f.checked ? "1" : "") : f.secret ? (f.value[0] ? "1" : "") : f.value.data());
-        key += '\x1f' + held.back();
-    }
+    std::string key;
+    std::vector<std::string> held = held_values(index, &key);
     if (key == command_key) return;
     command_key = key;
     frames_needed.clear();
@@ -169,14 +163,7 @@ void command_box(int index, float width) {
         if (word.kind == 'n') {
             // A remark stands on lines of its own.
             if (column) ++row, column = 0;
-            const char *start = word.text.c_str(), *end = start + word.text.size();
-            while (start < end) {
-                const char *next = ImGui::GetFont()->CalcWordWrapPositionA(1.0f, start, end, static_cast<float>(inner));
-                if (next == start) next = end;
-                placed.push_back({row++, 0, std::string(start, next), ImU32(fore_muted)});
-                start = next;
-                while (start < end && *start == ' ') ++start;
-            }
+            for (const auto &line : wrap_lines(word.text, inner)) placed.push_back({row++, 0, line, ImU32(fore_muted)});
             continue;
         }
         const bool flag = word.text.rfind("--", 0) == 0;
@@ -199,18 +186,9 @@ void command_box(int index, float width) {
     const bool can_copy = !command_copy.empty();
     const int rows = lines + (can_copy ? 1 : 0);
     const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 first = text_box("This runs", rows, outer);
     auto *draw = ImGui::GetWindowDrawList();
-    std::string top = "┌─ This runs ", bottom = "└";
-    for (int x = cells(top); x < outer - 1; ++x) top += "─";
-    for (int x = 1; x < outer - 1; ++x) bottom += "─";
-    draw->AddText(at, fore_blue, (top + "┐").c_str());
-    for (int y = 1; y <= rows; ++y) {
-        draw->AddText(ImVec2(at.x, at.y + y), fore_blue, "│");
-        draw->AddText(ImVec2(at.x + outer - 1, at.y + y), fore_blue, "│");
-    }
-    draw->AddText(ImVec2(at.x, at.y + rows + 1), fore_blue, (bottom + "┘").c_str());
-    for (const auto &word : placed) draw->AddText(ImVec2(at.x + 2 + word.column, at.y + 1 + word.row), word.ink, word.text.c_str());
-    ImGui::Dummy(ImVec2(static_cast<float>(outer), static_cast<float>(rows + 2)));
+    for (const auto &word : placed) draw->AddText(ImVec2(first.x + word.column, first.y + word.row), word.ink, word.text.c_str());
     if (can_copy) {
         const bool copied = ImGui::GetTime() < copied_until;
         const std::string label = copied ? "Copied ✓" : "Copy command";
@@ -285,6 +263,7 @@ void frame_form(float width, DialogFooter &footer) {
     ImGui::PopID();
     end_form();
     ImGui::Dummy(ImVec2(1, 1));
+    if (!running) happen_box(w.action, width, false);
     command_box(w.action, width);
     if (!frames_needed.empty()) ImGui::TextColored(fore_red, "Still needed: %s", frames_needed.c_str());
 

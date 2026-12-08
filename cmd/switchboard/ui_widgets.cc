@@ -103,4 +103,33 @@ void form_label(const char *label) {
     ImGui::SetNextItemWidth(std::max(8.f, std::min(room, 64.f)));
 }
 
+std::vector<std::string> wrap_lines(const std::string &text, int width) {
+    std::vector<std::string> lines;
+    const char *start = text.c_str(), *end = start + text.size();
+    while (start < end) {
+        const char *next = ImGui::GetFont()->CalcWordWrapPositionA(1.0f, start, end, static_cast<float>(std::max(1, width)));
+        if (next == start) next = end;
+        lines.emplace_back(start, next);
+        start = next;
+        while (start < end && *start == ' ') ++start;
+    }
+    return lines;
+}
+
+ImVec2 text_box(const char *title, int rows, int outer) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    auto *draw = ImGui::GetWindowDrawList();
+    std::string top = std::string("┌─ ") + title + " ", bottom = "└";
+    for (int x = cells(top); x < outer - 1; ++x) top += "─";
+    for (int x = 1; x < outer - 1; ++x) bottom += "─";
+    draw->AddText(at, fore_blue, (top + "┐").c_str());
+    for (int y = 1; y <= rows; ++y) {
+        draw->AddText(ImVec2(at.x, at.y + y), fore_blue, "│");
+        draw->AddText(ImVec2(at.x + outer - 1, at.y + y), fore_blue, "│");
+    }
+    draw->AddText(ImVec2(at.x, at.y + rows + 1), fore_blue, (bottom + "┘").c_str());
+    ImGui::Dummy(ImVec2(static_cast<float>(outer), static_cast<float>(rows + 2)));
+    return ImVec2(at.x + 2, at.y + 1);
+}
+
 } // namespace sb

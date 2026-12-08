@@ -39,12 +39,13 @@ ImGuiWindowFlags strip_flags() {
 // A key and what it does, in two inks. Clicking it does the same thing. The
 // text goes on the list drawn above every window, one column left of the
 // button: the text backend shows a glyph one cell right of where it is put.
-bool key_item(const char *key, const char *label, bool enabled = true) {
+bool key_item(const char *key, const char *label, bool enabled = true, const char *gloss = nullptr) {
     const std::string text = std::string(key) + " " + label;
     const auto at = ImGui::GetCursorScreenPos();
     ImGui::PushID(text.c_str());
     const bool pressed = ImGui::InvisibleButton("##key", ImVec2(static_cast<float>(cells(text)), 1)) && enabled;
     const bool hovered = enabled && ImGui::IsItemHovered();
+    if (gloss && ImGui::IsItemHovered()) hint(gloss);
     ImGui::PopID();
     auto *draw = ImGui::GetForegroundDrawList();
     draw->AddText(ImVec2(at.x - 1, at.y), hovered ? ImU32(fore_bright) : ImU32(fore_yellow), key);
@@ -257,19 +258,29 @@ void bottom_rows(int width, int height) {
         // On a narrow terminal the rooms and Quit are all that fits.
         if (ImGui::GetCursorPosX() + 3 < quit_at) top->AddText(ImVec2(ImGui::GetCursorScreenPos().x - 1, bar), fore_muted, "│");
         ImGui::Dummy(ImVec2(1, 1));
+        // A key with a gloss can be clicked; it does what the key does.
         struct Key {
-            const char *key, *label;
+            const char *key, *label, *gloss;
+            void (*press)();
         };
-        static const Key board_keys[] = {{"n p", "Call"}, {"1 2", "Fold panes"}, {"F8", "Add Extension"}};
-        static const Key roadmap_keys[] = {{"↑↓", "Station"}, {"n p", "Lane"}, {"Enter", "Fold"}, {"c", "Open its call"}};
-        static const Key frame_keys[] = {{"/", "Find"}, {"↑↓", "Form"}, {"Enter", "Open"}, {"F9", "Review"}, {"F10", "Apply"}};
+        static const Key board_keys[] = {
+            {"n p", "Call", nullptr, nullptr},
+            {"r", "Note as operator", "Note as operator — your own words in the selected call. The floor stays where it is.", open_note},
+            {"b", "Broadcast", "Broadcast — one message to several Extensions at once, outside any call.", open_compose},
+            {"F8", "Add Extension", nullptr, nullptr},
+            {"1 2", "Fold panes", nullptr, nullptr}};
+        static const Key roadmap_keys[] = {{"↑↓", "Station", nullptr, nullptr}, {"n p", "Lane", nullptr, nullptr}, {"Enter", "Fold", nullptr, nullptr}, {"c", "Open its call", nullptr, nullptr}};
+        static const Key frame_keys[] = {{"/", "Find", nullptr, nullptr}, {"↑↓", "Form", nullptr, nullptr}, {"Enter", "Open", nullptr, nullptr}, {"F9", "Review", nullptr, nullptr}, {"F10", "Apply", nullptr, nullptr}};
         const Key *list = room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : board_keys;
-        const int count = room == RoomRoadmaps ? 4 : room == RoomFrames ? 5 : 3;
+        const int count = room == RoomRoadmaps ? 4 : 5;
         for (int i = 0; i < count; ++i) {
+            // A key is on the bar while it does something.
+            if (list[i].press == open_note && !note_possible()) continue;
+            if (list[i].press && !live) continue;
             const float need = static_cast<float>(cells(list[i].key) + 1 + cells(list[i].label) + 2);
             ImGui::SameLine(0, 2);
             if (ImGui::GetCursorPosX() + need > quit_at) break;
-            key_item(list[i].key, list[i].label, false);
+            if (key_item(list[i].key, list[i].label, list[i].press != nullptr, list[i].gloss)) list[i].press();
         }
         ImGui::SameLine(quit_at);
         if (key_item("q", "Quit")) quit_asked = true;
@@ -291,7 +302,10 @@ extern "C" void board_room(int index) { enter_room(static_cast<Room>(index)); }
 // Keys the room on screen takes for itself. The answer says whether it did.
 extern "C" int board_room_key(int code, unsigned int rune) {
     if (board_editing()) return 0;
-    return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ? 1 : 0;
+    return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ||
+                   (room == RoomBoard && board_letter(code, rune))
+               ? 1
+               : 0;
 }
 extern "C" int board_room_current() { return room; }
 extern "C" int board_take_quit() {

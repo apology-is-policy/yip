@@ -202,6 +202,45 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 os.write(master, b'\x1b')  # from the list back to the Board
                 wait_for(lambda: extension_text('╡Calls ╞') and not extension_text('every command'), 'the Board again')
 
+                # r is a note as operator in the selected call: typed, read
+                # once more with F9, added with F10, then in the transcript.
+                # The board was started with a name, so the note carries it.
+                # A broadcast is a row among the calls and takes no note.
+                note_files = lambda: set((root/'line/calls').glob('*/notes/*.md'))
+                earlier_notes = note_files()
+                click_label('Regroup for the next')
+                wait_for(lambda: extension_text('Broadcast · regroup · ') and not extension_text('r Note as operator'), 'no note key on a broadcast')
+                os.write(master, b'r')
+                drain(.4)
+                assert not extension_text('╡Note as operator ╞')
+                click_label('PTY fixture')
+                wait_for(lambda: extension_text('r Note as operator') and extension_text('Local call · open'), 'the note key on a call')
+                os.write(master, b'r')
+                wait_for(lambda: extension_text('╡Note as operator ╞') and extension_text('What will happen'), 'the note dialog')
+                wait_for(lambda: extension_text('marked as from test-operator'), 'the name the note will carry')
+                wait_for(lambda: extension_text('r Note as operator'), 'the key on the key bar')
+                drain(.3)
+                os.write(master, 'Hold the suite, café界.'.encode())
+                # A field draws a wide character in one cell, so the screen
+                # is asked for the text before it; the recorded note has all.
+                wait_for(lambda: extension_text('Hold the suite, café'), 'the typed note')
+                os.write(master, b'\x1b[20~')  # F9
+                wait_for(lambda: extension_text('Read it once more') and extension_text('Apply ▸  F10'), 'the note read once more')
+                assert note_files() == earlier_notes
+                (evidence/'note-as-operator.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                os.write(master, b'\x1b[21~')  # F10
+                wait_for(lambda: len(note_files() - earlier_notes) == 1, 'the note recorded', timeout=20)
+                added = (note_files() - earlier_notes).pop().read_text()
+                assert 'from: test-operator' in added and 'kind: human' in added and 'Hold the suite, café界.' in added, added
+                wait_for(lambda: extension_text('added to'), 'the result of the note')
+                os.write(master, b'\x1b')  # Esc closes the dialog
+                wait_for(lambda: not extension_text('╡Note as operator ╞') and extension_text('test-operator · HUMAN'), 'the note in the transcript')
+                # b opens a broadcast, which says what it will do.
+                os.write(master, b'b')
+                wait_for(lambda: extension_text('╡Compose broadcast ╞') and extension_text('one briefing to the Extensions you name'), 'the broadcast dialog')
+                os.write(master, b'\x1b')
+                wait_for(lambda: not extension_text('╡Compose broadcast ╞'), 'the broadcast dialog to close')
+
                 os.write(master,b'\x1b[15~')  # F5 opens Team administration.
                 wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')
                 click_label('Create an admin vault')

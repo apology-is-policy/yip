@@ -199,8 +199,8 @@ var actions = []boardAction{
 	form("Broadcasts", "Send PBX broadcast", "pbx line broadcast", pbxLineField, field("Broadcast ID", "--id"), field("Kind", "--kind"), field("Recipients (comma-separated)", "--to"), field("Message", "@stdin")),
 	form("Broadcasts", "Send Trunk broadcast", "pbx line broadcast", pbxLineField, pathField("Operator client directory", "--admin-dir"), operatorKey, field("Broadcast ID", "--id"), field("Kind", "--kind"), field("Recipients (comma-separated)", "--to"), field("Message", "@stdin")),
 	form("Broadcasts", "Send relay broadcast", "ldr broadcast create", adminDir, operatorKey, field("Kind", "--kind"), field("Recipients (comma-separated)", "--to"), byField, field("Message", "--body")),
-	form("Calls", "Add human note", "ratify", lineField, field("Call ID", ""), byField, field("Message", "@stdin")),
-	form("Calls", "Add signed human note", "ldr call ratify", adminDir, operatorKey, field("Call ID", "--call"), field("Message", "--body")),
+	form("Calls", "Note as operator", "switchboard --note", lineField, field("Call ID", "--call"), byField, field("Message", "@stdin")),
+	form("Calls", "Signed note as operator", "ldr call ratify", adminDir, operatorKey, field("Call ID", "--call"), field("Message", "--body")),
 	form("Calls", "Arbitrate local dispute", "switchboard --arbitrate", lineField, field("Call ID", "--call"), field("Dispute ID", "--dispute"), byField, field("Resolution", "@stdin")),
 }
 
@@ -294,6 +294,9 @@ func (a boardAction) arguments(values []string) (args []string, body string, err
 		}
 		if strings.HasPrefix(v, "--") {
 			return nil, "", fmt.Errorf("%s cannot begin with --", f.label)
+		}
+		if f.flag == "--to" {
+			v = strings.Join(recipients(v), ",")
 		}
 		if f.path {
 			v, err = expandHomePath(v)
