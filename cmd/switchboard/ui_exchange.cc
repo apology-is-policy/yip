@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <functional>
 
 namespace sb {
 
@@ -747,33 +748,37 @@ void extension_card(const Jack &j, int width) {
         }
     }
     if (here && !j.folder.empty() && kept_for == j.name) kept_section();
-    blank();
-    // The buttons stand in rows; one that does not fit begins the next row.
-    float used = 0;
-    const auto button = [&used, width](const std::string &label, const char *gloss) {
-        const float need = static_cast<float>(cells(label) + 4);
-        if (used > 0 && used + 2 + need <= width) {
-            ImGui::SameLine(0, 2);
-            used += 2 + need;
-        } else {
-            used = need;
-        }
-        const bool pressed = ImGui::Button(label.c_str());
-        if (ImGui::IsItemHovered()) hint(gloss);
-        return pressed;
-    };
-    if (has_arc && button("Roadmap", "Roadmap — the arc this Extension posted. Esc brings you back to the Board, F3 here.")) open_roadmap(known_as);
-    if (!plugs.empty() &&
-        button("Open call " + call_number(plugs.front()), "Call — a conversation between two Extensions. This opens it on the Board."))
-        open_call(plugs.front());
-    if (here && pbx_label(live_line) && j.launch &&
-        button("Launch…", "Launch — starts this Extension's assistant in this terminal, in place of the board. You review it first."))
-        open_launch(j.name);
+}
+
+// What a card offers to do. The buttons stand under the card and outside its
+// scroll, so that a long card does not take them off the screen.
+struct Deed {
+    std::string label;
+    const char *gloss;
+    std::function<void()> act;
+};
+
+void extension_deeds(const Jack &j, std::vector<Deed> &deeds) {
+    const bool here = j.workstation.empty();
+    const std::string name = j.name, known_as = line_name(j);
+    ArcNow now{};
+    if (arc_now(known_as, now))
+        deeds.push_back({"Roadmap", "Roadmap — the arc this Extension posted. Esc brings you back to the Board, F3 here.",
+                         [known_as] { open_roadmap(known_as); }});
+    const auto plugs = cords_of(known_as);
+    if (!plugs.empty()) {
+        const int first = plugs.front();
+        deeds.push_back({"Open call " + call_number(first), "Call — a conversation between two Extensions. This opens it on the Board.",
+                         [first] { open_call(first); }});
+    }
+    if (here && pbx_label(live_line) && j.launch)
+        deeds.push_back({"Launch…", "Launch — starts this Extension's assistant in this terminal, in place of the board. You review it first.",
+                         [name] { open_launch(name); }});
     if (here && !pbx_label(live_line)) {
-        if (button("Settings…", "Settings — where this Extension's instructions are kept, and whether its local files show in Git."))
-            open_extension_settings(j.name);
-        if (button("Remove…", "Remove — takes this Extension off the Line. Its folder, its branch and its calls stay. You review it first."))
-            open_remove_extension(j.name);
+        deeds.push_back({"Settings…", "Settings — where this Extension's instructions are kept, and whether its local files show in Git.",
+                         [name] { open_extension_settings(name); }});
+        deeds.push_back({"Remove…", "Remove — takes this Extension off the Line. Its folder, its branch and its calls stay. You review it first.",
+                         [name] { open_remove_extension(name); }});
     }
 }
 
@@ -798,9 +803,6 @@ void cord_card(int index, int width) {
         fact("Route", route == "Trunk" ? "over the Trunk, to another workstation" : route == "here" ? "between Extensions on this workstation" : "", width);
     }
     fact("Last entry", call.last > 0 ? span_text(std::max<long long>(0, std::time(nullptr) - call.last)) + " ago" : "", width);
-    blank();
-    if (ImGui::Button("Open on the Board")) open_call(index);
-    if (ImGui::IsItemHovered()) hint("Opens this conversation on the Board, where you can read it and add a note as operator.");
 }
 
 void line_card(const LineCard &l, int width) {
@@ -824,12 +826,9 @@ void line_card(const LineCard &l, int width) {
         for (int i : cords()) open += is_broadcast(live_calls[i]) ? 0 : 1;
         fact("Open calls", open ? std::to_string(open) : "none", width);
     }
-    blank();
     if (current) {
+        blank();
         said("This Line is on the board.");
-    } else if (l.kind != "gone") {
-        if (ImGui::Button("Bring it onto the board")) switch_line(l.name);
-        if (ImGui::IsItemHovered()) hint("Shows this Line's calls, Extensions and arcs in every room. Nothing on the Line changes.");
     }
 }
 
@@ -844,6 +843,47 @@ void card(int width) {
     } else {
         ImGui::TextColored(fore_muted, "%s", "Nothing selected.");
     }
+}
+
+std::vector<Deed> card_deeds() {
+    std::vector<Deed> deeds;
+    if (chosen.kind == AnExtension) {
+        if (const Jack *j = jack_of(chosen.key)) extension_deeds(*j, deeds);
+    } else if (chosen.kind == ACord) {
+        const int index = call_of(chosen.key);
+        if (index >= 0)
+            deeds.push_back({"Open on the Board", "Opens this conversation on the Board, where you can read it and add a note as operator.",
+                             [index] { open_call(index); }});
+    } else if (chosen.kind == ALine) {
+        const LineCard *l = line_of(chosen.key);
+        if (l && l->name != live_line && l->kind != "gone") {
+            const std::string name = l->name;
+            deeds.push_back({"Bring it onto the board", "Shows this Line's calls, Extensions and arcs in every room. Nothing on the Line changes.",
+                             [name] { switch_line(name); }});
+        }
+    }
+    return deeds;
+}
+
+// The buttons stand in rows; one that does not fit begins the next row.
+// Without a place to draw at, this only counts the rows.
+int deed_rows(const std::vector<Deed> &deeds, int width, const ImVec2 *at = nullptr) {
+    float used = 0;
+    int rows = 0;
+    const Deed *pressed = nullptr;
+    for (const auto &d : deeds) {
+        const float need = static_cast<float>(cells(d.label) + 4);
+        const bool beside = used > 0 && used + 2 + need <= width;
+        used = beside ? used + 2 + need : need;
+        if (!beside) ++rows;
+        if (!at) continue;
+        if (beside) ImGui::SameLine(0, 2);
+        else ImGui::SetCursorScreenPos(ImVec2(at->x, at->y + rows - 1));
+        if (ImGui::Button(d.label.c_str())) pressed = &d;
+        if (ImGui::IsItemHovered()) hint(d.gloss);
+    }
+    if (pressed) pressed->act();
+    return rows;
 }
 
 const char *card_title() {
@@ -980,16 +1020,22 @@ void draw_exchange_room(int width, int top, int height) {
             ImGui::SetCursorScreenPos(ImVec2(origin.x + 3, y));
             if (ImGui::Button("+ Add Extension  F8")) open_add_extension();
             if (ImGui::IsItemHovered()) hint("Extension — one assistant's seat on a Line. This adds one to the Line on the board.");
+            // A button the row has no width for is left out, so that the
+            // frame cuts none. Its key and the menu lead there all the same.
+            const auto fits = [&](const char *label) { return ImGui::GetCursorScreenPos().x + cells(label) + 4 <= origin.x + main_size.x - 2; };
             ImGui::SameLine(0, 2);
-            if (ImGui::Button("+ New Line  n")) open_create_line();
-            if (ImGui::IsItemHovered()) hint("Line — a named meeting place for the assistants of one project. This makes a new one.");
-            if (trunk_offered()) {
+            const bool second = fits("+ New Line  n");
+            if (second) {
+                if (ImGui::Button("+ New Line  n")) open_create_line();
+                if (ImGui::IsItemHovered()) hint("Line — a named meeting place for the assistants of one project. This makes a new one.");
                 ImGui::SameLine(0, 2);
-                // Where the row has no width for its name, the button says
-                // Trunk, and the hint line says the rest.
-                const char *const whole = "Bring this Line onto a Trunk…  t";
-                const bool fits = ImGui::GetCursorScreenPos().x + cells(whole) + 4 <= origin.x + main_size.x - 2;
-                if (ImGui::Button(fits ? whole : "Trunk…  t")) open_trunk();
+            }
+            // Where the row has no width for its name, the third button says
+            // Trunk, and the hint line says the rest.
+            const char *const whole = "Bring this Line onto a Trunk…  t";
+            const char *const trunk = fits(whole) ? whole : "Trunk…  t";
+            if (second && trunk_offered() && fits(trunk)) {
+                if (ImGui::Button(trunk)) open_trunk();
                 if (ImGui::IsItemHovered())
                     hint("Trunk — the link from this workstation to a team's Central Office, so other workstations can join this Line.");
             }
@@ -1001,12 +1047,28 @@ void draw_exchange_room(int width, int top, int height) {
         const ImVec2 card_pos(side ? width - 1 - card_w : 0, side ? top : top + height - card_h);
         if (begin_room_pane(" Selected", card_title(), card_pos, ImVec2(card_w, card_h))) {
             const auto origin = ImGui::GetWindowPos();
-            if (begin_body("##card", ImVec2(origin.x + 4, origin.y + 2), ImVec2(card_w - 5.f, std::max(1.f, card_h - 3.f)))) {
+            const std::vector<Deed> deeds = card_deeds();
+            // The buttons keep their place under the card where that leaves
+            // the card five rows; on a lower pane they scroll with it.
+            const int rows = deed_rows(deeds, card_w - 8);
+            const float body = card_h - 3.f;
+            const bool pinned = rows > 0 && body - rows - 1 >= 5;
+            if (begin_body("##card", ImVec2(origin.x + 4, origin.y + 2), ImVec2(card_w - 5.f, std::max(1.f, pinned ? body - rows - 1 : body)))) {
                 ImGui::PushTextWrapPos(card_w - 7.f);
                 card(card_w - 8);
                 ImGui::PopTextWrapPos();
+                if (rows && !pinned) {
+                    blank();
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    deed_rows(deeds, card_w - 8, &at);
+                }
             }
             end_body();
+            if (pinned) {
+                // As in the footer of the room: one cell before the text above.
+                const ImVec2 at(origin.x + 3, origin.y + 2 + body - rows);
+                deed_rows(deeds, card_w - 8, &at);
+            }
         }
         end_room_pane();
     }

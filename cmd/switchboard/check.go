@@ -2471,7 +2471,12 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		return err
 	}
 	p.key(262, 0)
-	if err := lacks(p.settle(), "the card of the Line on the board", "╡Line ╞", "a named meeting place", "this workstation only", "Open calls", "This Line is on the board."); err != nil {
+	grid = p.settle()
+	if err := lacks(grid, "the card of the Line on the board", "╡Line ╞", "a named meeting place", "this workstation only", "Open calls", "This Line is on the board."); err != nil {
+		return err
+	}
+	// It is on the board already: its card does not offer to bring it there.
+	if err := shows(grid, "the card of the Line on the board", "[ Bring it onto the board ]"); err != nil {
 		return err
 	}
 	p.key(262, 0)
@@ -2527,12 +2532,8 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	// A removal that was reviewed is a job. The card that opened it leads
 	// back into it. The card of another Extension is shown the job as well,
 	// and the hint line says what is in the way.
-	// The row of jobs takes a row from the room, and the card of an
-	// Extension is long: on a higher terminal its buttons stay in view.
-	screen.SetSize(160, 48)
-	p.settle()
-	jobsRow := func(grid string) string { return strings.Split(grid, "\n")[45] }
-	hintRow := func(grid string) string { return strings.Split(grid, "\n")[46] }
+	jobsRow := func(grid string) string { return strings.Split(grid, "\n")[41] }
+	hintRow := func(grid string) string { return strings.Split(grid, "\n")[42] }
 	// A review shows the values as text: "Agent name: mira".
 	C.board_extension_shortcut(9)
 	if grid = p.settle(); !strings.Contains(grid, "Agent name: mira") {
@@ -2542,6 +2543,56 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Remove agent · reviewed · to apply") {
 		return fmt.Errorf("a reviewed removal is not on the row of jobs\n%s", grid)
 	}
+	// The row of jobs takes a row from the room, and this card is longer than
+	// its pane. Its buttons stand under it and do not scroll away with it.
+	if err := press("mira ①"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	// The card is the pane at the right: what a row holds after "║ ║".
+	ofCard := func(row string) string {
+		at := strings.LastIndex(row, "║ ║")
+		if at < 0 {
+			return "no card on this row"
+		}
+		return strings.Trim(row[at:], "║ █░")
+	}
+	if rows := strings.Split(grid, "\n"); ofCard(rows[38]) != "[ Roadmap ]  [ Open call ① ]" || !strings.Contains(rows[38], "║ ║  [ Roadmap ]") ||
+		ofCard(rows[39]) != "[ Settings… ]  [ Remove… ]" || !strings.Contains(rows[39], "║ ║  [ Settings… ]") ||
+		strings.Contains(grid, "All 3 are hidden from Git.") || ofCard(rows[36]) != "its instructions" || ofCard(rows[37]) != "" {
+		return fmt.Errorf("the buttons of a card longer than its pane are not under it\n%s", grid)
+	}
+	// On a low and narrow terminal the card lies under the room and its
+	// buttons need two rows. There they would leave the card four rows, so
+	// they scroll with it: the card keeps its seven. The footer of the room
+	// leaves out the button it has no width for.
+	screen.SetSize(56, 29)
+	low := p.settle()
+	if rows := strings.Split(low, "\n"); !strings.Contains(rows[24], "║  Branch        mira/scheduler") || strings.Contains(low, "[ Settings… ]") ||
+		!strings.Contains(rows[14], "║  [ + Add Extension  F8 ]  [ + New Line  n ]    ") || strings.Contains(low, "[ Trun") {
+		return fmt.Errorf("a low card does not keep its rows, or the frame cuts a button\n%s", low)
+	}
+	for i := 0; i < 30; i++ {
+		draw(input{x: 20, y: 22, wheel: -1})
+	}
+	low = p.settle()
+	if rows := strings.Split(low, "\n"); !strings.Contains(rows[23], "║  [ Roadmap ]  [ Open call ① ]  [ Settings… ]") || !strings.Contains(rows[24], "║  [ Remove… ]") {
+		return fmt.Errorf("the buttons of a low card are not at its end\n%s", low)
+	}
+	if err := press("[ Remove… ]"); err != nil {
+		return err
+	}
+	if low = p.settle(); !strings.Contains(low, "Agent name: mira") {
+		return fmt.Errorf("a button at the end of a low card did not lead into its job\n%s", low)
+	}
+	C.board_toggle_view(8)
+	// Narrower still, the second button goes as well.
+	screen.SetSize(44, 29)
+	if low = p.settle(); !strings.Contains(low, "║  [ + Add Extension  F8 ]    ") || strings.Contains(low, "[ + New") {
+		return fmt.Errorf("the footer of a very narrow Exchange cuts a button\n%s", low)
+	}
+	screen.SetSize(160, 44)
+	p.settle()
 	if err := press("[ Remove… ]"); err != nil {
 		return err
 	}
