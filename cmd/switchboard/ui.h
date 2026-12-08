@@ -156,6 +156,15 @@ void phrase_point(const std::string &term);
 // Empty with nothing under it.
 const std::string &pointed_term();
 
+// A room's "Advanced" link: the Frame room with the shelves of one subject
+// open, the others shut and the list at the first of them. The button is
+// for a room, the entry for a menu.
+enum Subject { OfLines, OfExtensions, OfCalls, OfTeam };
+void open_advanced(Subject subject);
+void advanced_button(Subject subject);
+void advanced_entry(Subject subject);
+extern const char *const advanced_label;
+
 // Jobs: work that was begun in a dialog and left unfinished. The dialog keeps
 // it while it is closed, and it waits in a strip above the hint line. A
 // dialog holds one job at most, so its dialog names a job.

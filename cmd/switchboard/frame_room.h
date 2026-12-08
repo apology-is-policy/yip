@@ -38,6 +38,47 @@ void frames_reset() {
     copied_until = 0;
 }
 
+// The shelves, in the order in which frames.go names them.
+enum Shelf { ShelfLines, ShelfCalls, ShelfBays, ShelfStation, ShelfJoin, ShelfHost, ShelfKeys, ShelfFiles, ShelfHealth };
+
+const char *const advanced_label = "Advanced ▸";
+
+struct Advanced {
+    std::vector<int> shelves;
+    const char *gloss;
+};
+const Advanced advanced[] = {
+    {{ShelfLines, ShelfStation, ShelfBays},
+     "Advanced — every single command for Lines, this workstation's PBX and its Bays, as a form in the Frame room."},
+    {{ShelfLines, ShelfFiles}, "Advanced — every single command for Extensions and for moving files between them, as a form in the Frame room."},
+    {{ShelfCalls}, "Advanced — every single command for calls and broadcasts, as a form in the Frame room."},
+    {{ShelfJoin, ShelfHost, ShelfKeys}, "Advanced — every single step of joining, hosting and keys by hand, as a form in the Frame room."},
+};
+
+// The search is emptied and the form that was chosen stays chosen: only the
+// list changes.
+void open_advanced(Subject subject) {
+    if (!room_built(RoomFrames)) return;
+    frames_find.fill(0);
+    frames_filtered = false;
+    open_shelves.clear();
+    for (int shelf : advanced[subject].shelves) open_shelves.insert(shelf);
+    frames_cursor = -(advanced[subject].shelves.front() + 1);
+    frames_reveal = frames_focus_list = true;
+    frames_form_up = false;
+    enter_room(RoomFrames);
+}
+
+void advanced_button(Subject subject) {
+    if (ImGui::Button(advanced_label)) open_advanced(subject);
+    if (ImGui::IsItemHovered()) hint(advanced[subject].gloss);
+}
+
+void advanced_entry(Subject subject) {
+    if (ImGui::MenuItem(advanced_label)) open_advanced(subject);
+    if (ImGui::IsItemHovered()) hint(advanced[subject].gloss);
+}
+
 std::string lower(std::string text) {
     for (char &c : text)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');

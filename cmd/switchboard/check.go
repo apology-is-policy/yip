@@ -2519,6 +2519,96 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		click(x+2, y)
 		return nil
 	}
+	// Advanced, at the right end of the footer, leads to the Frame room with
+	// the shelves of Lines open, the others shut and the search emptied.
+	C.board_room(4)
+	p.settle()
+	p.key(0, '/')
+	p.settle()
+	p.typeText("parcel")
+	if grid = p.settle(); !strings.Contains(grid, "MOVE FILES BETWEEN WORKSTATIONS") || strings.Contains(grid, "▸ Calls and broadcasts") {
+		return fmt.Errorf("the Frame room did not search\n%s", grid)
+	}
+	p.key(27, 0)
+	C.board_room(1)
+	grid = p.settle()
+	if footer := strings.Split(grid, "\n")[40]; !strings.Contains(footer, "[ Bring this Line onto a Trunk…  t ]") || !strings.Contains(footer, "[ Advanced ▸ ]  ║ ║") {
+		return fmt.Errorf("Advanced is not at the right end of the footer of the Exchange\n%s", grid)
+	}
+	if err := press("[ Advanced ▸ ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if C.board_room_current() != 4 {
+		return fmt.Errorf("Advanced did not lead to the Frame room\n%s", grid)
+	}
+	if err := lacks(grid, "the Frame room that Advanced opened from the Exchange", "▾ Lines and Extensions", "Find  [ a name, a command, a word"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the Frame room that Advanced opened from the Exchange", "MOVE FILES BETWEEN WORKSTATIONS", "▸ Lines and Extensions", "parcel"); err != nil {
+		return err
+	}
+	// The list has the keyboard, at the first of those shelves: Enter shuts
+	// it, and the others stand as Advanced left them.
+	p.key(13, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the shelves that Advanced opened from the Exchange", "▸ Lines and Extensions", "▸ Calls and broadcasts", "▾ Bays", "▾ This workstation",
+		"▸ Join a Central Office by hand", "▸ Host a Central Office", "▸ Keys and authority", "▸ Move files between workstations", "▸ Health and repair"); err != nil {
+		return err
+	}
+	// Each menu of a thing ends in the same link, for its own shelves.
+	advanced := func(menu string, open, shut []string) error {
+		C.board_room(0)
+		x, y := cellOf(p.settle(), menu)
+		if x < 0 {
+			return fmt.Errorf("no menu %q", menu)
+		}
+		opened := click(x+1, y)
+		if x, y = cellOf(opened, "Advanced ▸"); x < 0 {
+			return fmt.Errorf("the menu %s has no Advanced\n%s", menu, opened)
+		}
+		click(x+1, y)
+		grid := p.settle()
+		if C.board_room_current() != 4 {
+			return fmt.Errorf("Advanced in the menu %s did not lead to the Frame room\n%s", menu, grid)
+		}
+		// Shut the open shelves one by one, so that every head is in view.
+		for i, name := range open {
+			if !strings.Contains(grid, "▾ "+name) {
+				return fmt.Errorf("Advanced in the menu %s did not open the shelf %s\n%s", menu, name, grid)
+			}
+			if i == 0 {
+				p.key(13, 0)
+				grid = p.settle()
+			}
+		}
+		for _, name := range append(shut, open[0]) {
+			if !strings.Contains(grid, "▸ "+name) {
+				return fmt.Errorf("Advanced in the menu %s left the shelf %s open, or the list is not at its first shelf\n%s", menu, name, grid)
+			}
+		}
+		return nil
+	}
+	if err := advanced("Line  Extension", []string{"Lines and Extensions", "Bays", "This workstation"},
+		[]string{"Calls and broadcasts", "Join a Central Office by hand", "Host a Central Office", "Keys and authority", "Move files between workstations", "Health and repair"}); err != nil {
+		return err
+	}
+	if err := advanced("Extension  Call", []string{"Lines and Extensions", "Move files between workstations"},
+		[]string{"Calls and broadcasts", "Bays", "This workstation", "Join a Central Office by hand", "Host a Central Office", "Keys and authority", "Health and repair"}); err != nil {
+		return err
+	}
+	if err := advanced("Call  Team", []string{"Calls and broadcasts"},
+		[]string{"Lines and Extensions", "Bays", "This workstation", "Join a Central Office by hand", "Host a Central Office", "Keys and authority", "Move files between workstations",
+			"Health and repair"}); err != nil {
+		return err
+	}
+	// Two long shelves stay open here, and the last heads are below the pane.
+	if err := advanced("Team  View", []string{"Join a Central Office by hand", "Host a Central Office", "Keys and authority"},
+		[]string{"Lines and Extensions", "Calls and broadcasts", "Bays", "This workstation"}); err != nil {
+		return err
+	}
+	C.board_room(1)
+	p.settle()
 	if err := press("mira ①"); err != nil {
 		return err
 	}
@@ -3414,6 +3504,30 @@ func checkTeam(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		"Of another workstation the board knows the",
 		"╡Team administration ╞", "Admin locked. Unlock this desk to manage your teams.", "Master password", "[ Unlock ]", "[ Workstation and cards ]"); err != nil {
 		return err
+	}
+	// Under the workstations the room says where every single step is, and
+	// leads there: the Frame room with the shelves of a team open.
+	if err := gridLacks(grid, "the Team room of a Line on a Trunk", "Every single step of joining, hosting and keys", "is also a form in the Frame room", "[ Advanced ▸ ]"); err != nil {
+		return err
+	}
+	{
+		x, y := cellOf(grid, "[ Advanced ▸ ]")
+		click(x+2, y)
+		frames := p.settle()
+		if C.board_room_current() != 4 {
+			return fmt.Errorf("Advanced in the Team room did not lead to the Frame room\n%s", frames)
+		}
+		if err := gridLacks(frames, "the Frame room that Advanced opened from the Team room", "▸ Lines and Extensions", "▸ Calls and broadcasts", "▸ Bays", "▸ This workstation",
+			"▾ Join a Central Office by hand", "▾ Host a Central Office"); err != nil {
+			return err
+		}
+		// The list is at the first of them. With that one shut the third is in view.
+		p.key(13, 0)
+		if err := gridLacks(p.settle(), "the shelves that Advanced opened from the Team room", "▸ Join a Central Office by hand", "▾ Host a Central Office", "▾ Keys and authority"); err != nil {
+			return err
+		}
+		C.board_room(3)
+		grid = p.settle()
 	}
 	// The cord leaves the side of one stage and enters the next, twice.
 	if stage := row(grid, "● PBX running"); strings.Count(stage, "╞══") != 2 || strings.Count(stage, "══╡") != 2 || strings.Contains(stage, "╌") {

@@ -507,7 +507,8 @@ const WindowSpec windows[] = {
      "values it holds; Copy command puts that line on your clipboard. A form that only reads runs at once. Any other "
      "shows its values once more under Review before Apply runs it. A review is for the Line that was on the board "
      "when it was made: with another Line there it has no Apply. A form in which a dialog holds a job is named with "
-     "that job, and a button leads to it. Esc leads from the form back to the list, and from the list back to the Board."},
+     "that job, and a button leads to it. Esc leads from the form back to the list, and from the list back to the Board. "
+     "Advanced, the last entry of the Line, Extension, Call and Team menus, opens this room with the shelves of that thing."},
     {"Exchange", 0, 0,
      "The Line on the board as an exchange: each workstation is a cabinet, each Extension a jack in it, each open call "
      "a numbered cord between two jacks. A lamp says whether an Extension was in contact in the last three minutes, "
@@ -2801,7 +2802,8 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     if (ImGui::BeginMainMenuBar()) {
         // Menus are named after the thing you act on. An entry that ends in
-        // an ellipsis opens a form.
+        // an ellipsis opens a form. The last entry of a menu leads to the
+        // Frame room, to every single command for that thing.
         ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_yellow));
         const bool app_menu = ImGui::BeginMenu("☏ Yip");
         ImGui::PopStyleColor();
@@ -2818,12 +2820,14 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             if (ImGui::MenuItem("Workstation PBX…")) present(WorkstationPBX);
             if (ImGui::MenuItem("Workstation Bays")) board_toggle_view(WorkstationBays);
             if (ImGui::MenuItem("Line topology")) board_toggle_view(Topology);
+            advanced_entry(OfLines);
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Extension")) {
             if (ImGui::MenuItem("Add Extension…", "F8")) launch_form(AddAgent, windows[AddAgent].title);
             if (ImGui::MenuItem("Manage Agents…")) present(ManageAgents);
             if (ImGui::MenuItem("Extension settings…")) launch_form(WorkspaceSettings, "Extension settings");
+            advanced_entry(OfExtensions);
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Call")) {
@@ -2835,6 +2839,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             if (ImGui::MenuItem("Compose broadcast…", "b")) open_compose();
             if (ImGui::IsItemHovered()) hint("Broadcast — one message to several Extensions at once, outside any call.");
             if (ImGui::MenuItem("Broadcasts")) board_toggle_view(Broadcasts);
+            advanced_entry(OfCalls);
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Team")) {
@@ -2850,6 +2855,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             for (View v : {SetupRelay, InviteStation, JoinLine, Connect})
                 if (ImGui::MenuItem((std::string(windows[v].title) + "…").c_str())) present(v);
             if (ImGui::MenuItem("Relays")) board_toggle_view(Relays);
+            advanced_entry(OfTeam);
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {
