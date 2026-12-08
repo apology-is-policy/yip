@@ -72,7 +72,9 @@ func pairWorktreeStatus(root string, s pairSeat) pairWorktree {
 			w.Ahead, _ = strconv.Atoi(n)
 		}
 	}
-	if out, err := pairRun("git", "-C", s.Tree, "status", "--porcelain"); err == nil && out != "" {
+	// Looking takes no lock, so it never stands in the way of a command the
+	// assistant runs in the same worktree.
+	if out, err := pairRun("git", "--no-optional-locks", "-C", s.Tree, "status", "--porcelain"); err == nil && out != "" {
 		w.Changed = strings.Count(out, "\n") + 1
 	}
 	return w
@@ -97,28 +99,58 @@ func (p pairPlan) panes() map[string]string {
 	return panes
 }
 
-func (p pairPlan) status() pairStatus {
+// pairSources is where a status takes its parts from. yip pair status reads
+// each of them anew. The Switchboard asks once a second, and keeps what
+// changes rarely between two askings.
+type pairSources struct {
+	panes    func(p pairPlan) map[string]string
+	worktree func(root string, s pairSeat) pairWorktree
+	// What the seat's record says, and whether it has a record.
+	reading func(s pairSeat) (pairReading, bool)
+}
+
+// pairRecordPath finds the record of a seat's conversation.
+func pairRecordPath(s pairSeat) string {
+	if s.Ext == "codex" {
+		return pairCodexRollout(s.Tree)
+	}
+	return pairClaudeTranscript(s.Tree)
+}
+
+func pairReadRecord(s pairSeat, path string) pairReading {
+	if s.Ext == "codex" {
+		return readCodexRollout(path)
+	}
+	return readClaudeTranscript(path)
+}
+
+var pairFresh = pairSources{
+	panes:    pairPlan.panes,
+	worktree: pairWorktreeStatus,
+	reading: func(s pairSeat) (pairReading, bool) {
+		path := pairRecordPath(s)
+		if path == "" {
+			return pairReading{}, false
+		}
+		return pairReadRecord(s, path), true
+	},
+}
+
+func (p pairPlan) status() pairStatus { return p.statusFrom(pairFresh) }
+
+func (p pairPlan) statusFrom(from pairSources) pairStatus {
 	st := pairStatus{Pair: p.Name, Line: p.Line, Repository: p.Root,
 		TestedWith: map[string]string{"Claude Code": pairTestedClaude, "Codex": pairTestedCodex}}
-	panes := p.panes()
+	panes := from.panes(p)
 	st.Session = panes != nil
 	for _, s := range p.Seats {
-		seat := pairSeatStatus{Extension: s.Ext, Assistant: s.Label, Pane: panes[s.Ext], Running: panes[s.Ext] != "", Worktree: pairWorktreeStatus(p.Root, s)}
-		switch {
-		case seat.Worktree.Missing:
+		seat := pairSeatStatus{Extension: s.Ext, Assistant: s.Label, Pane: panes[s.Ext], Running: panes[s.Ext] != "", Worktree: from.worktree(p.Root, s)}
+		if seat.Worktree.Missing {
 			seat.Problem = "Its worktree is not there."
-		case s.Ext == "codex":
-			if path := pairCodexRollout(s.Tree); path != "" {
-				seat.pairReading = readCodexRollout(path)
-			} else {
-				seat.Problem = "Codex has kept no conversation for this worktree yet."
-			}
-		default:
-			if path := pairClaudeTranscript(s.Tree); path != "" {
-				seat.pairReading = readClaudeTranscript(path)
-			} else {
-				seat.Problem = "Claude Code has kept no conversation for this worktree yet."
-			}
+		} else if reading, kept := from.reading(s); kept {
+			seat.pairReading = reading
+		} else {
+			seat.Problem = s.Label + " has kept no conversation for this worktree yet."
 		}
 		st.Seats = append(st.Seats, seat)
 	}
@@ -154,6 +186,14 @@ func pairWindowName(minutes int64) string {
 	default:
 		return fmt.Sprintf("%d min", minutes)
 	}
+}
+
+// model names the model with the effort it runs at, where the record has one.
+func (r pairReading) model() string {
+	if r.Model != "" && r.Effort != "" {
+		return r.Model + " · " + r.Effort
+	}
+	return r.Model
 }
 
 // pairContext says how full the context is, with what the record holds.
@@ -212,11 +252,7 @@ func (st pairStatus) write(out io.Writer, now time.Time) {
 				fmt.Fprintf(out, "  %-9s %s\n", name, value)
 			}
 		}
-		model := s.Model
-		if model != "" && s.Effort != "" {
-			model += " · " + s.Effort
-		}
-		row("Model", model)
+		row("Model", s.model())
 		row("Context", s.context())
 		row("Limits", s.limits())
 		tree := s.Worktree.Path

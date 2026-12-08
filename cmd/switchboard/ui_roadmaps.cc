@@ -654,7 +654,7 @@ bool arc_now(const std::string &agent, ArcNow &out) {
 }
 
 // The arcs are read while the dock is open or a room that shows them is.
-bool roadmaps_wanted() { return room == RoomRoadmaps || room == RoomExchange || (room == RoomBoard && dock_open); }
+bool roadmaps_wanted() { return room == RoomRoadmaps || room == RoomExchange || room == RoomPair || (room == RoomBoard && dock_open); }
 
 void copy_text(const std::string &text) { clipboard = text; }
 

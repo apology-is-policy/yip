@@ -49,6 +49,8 @@ type switchboardSnapshot struct {
 	Office  *boardOffice   `json:",omitempty"`
 	BayData []boardBayData `json:",omitempty"`
 	Kept    *boardKept     `json:",omitempty"`
+	// The pair this PBX Line was made for by yip pair, for the Pair room.
+	Pair *boardPair `json:",omitempty"`
 }
 
 // An Extension as the Exchange room shows it: one jack in the cabinet of the
@@ -205,6 +207,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 	pbxName := os.Getenv("YIP_SWITCHBOARD_PBX")
 	var pbxReader pbxBoardReader
 	var kept keptReader
+	var pair pairWatch
 	loader := &sbLoader{}
 	state := sbState{}
 	var lastDir string
@@ -218,6 +221,8 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			RoadmapWidth int
 			// The Extension whose card is open in the Exchange room.
 			Kept string
+			// The Pair room is on screen.
+			Pair bool
 		}
 		if err := requests.Decode(&raw); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -251,6 +256,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 				snap = snap.withBayOverview(bayOverview(list, problem, pbxName, time.Now()))
 			}
 			snap.Kept = kept.read(ctx, req.Kept, snap.pbxFolder(req.Kept), time.Now())
+			snap.Pair = pair.read(pbxName, snap.PBXMembers, snap.Error == "", req.Pair, time.Now())
 			if err := responses.Encode(snap); err != nil {
 				return err
 			}

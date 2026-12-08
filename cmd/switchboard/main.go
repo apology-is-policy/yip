@@ -351,7 +351,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			switch e := e.(type) {
 			case *tcell.EventKey:
 				team.touch(time.Now())
-				// F2 to F6 are the rooms, in the order of their tabs.
+				// F2 to F7 are the rooms, in the order of their tabs.
 				switch e.Key() {
 				case tcell.KeyF2:
 					C.board_room(0)
@@ -369,7 +369,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					C.board_room(4)
 					continue
 				case tcell.KeyF7:
-					C.board_toggle_view(4) // Configuration
+					pressF7()
 					continue
 				case tcell.KeyF8:
 					if yip != "" {
@@ -437,6 +437,14 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				screen.Sync()
 			}
 		}
+	}
+}
+
+// F7 is the Pair room on the Line of a pair. On any other Line it opens
+// Configuration, which the View menu holds on every Line.
+func pressF7() {
+	if C.board_room(5); C.board_room_current() != 5 {
+		C.board_toggle_view(4)
 	}
 }
 
