@@ -20,6 +20,8 @@ import (
 )
 
 const pairHelp = `yip pair [NAME] [--detach]
+yip pair status [NAME] [--json]
+yip pair list [--json]
 
 Run it anywhere inside a Git repository. Claude Code and Codex get a worktree
 and a branch each, a PBX Line of their own, and a tmux session where they sit
@@ -41,6 +43,10 @@ Nothing is written into the repository. Each assistant receives its Yip
 settings when it starts. Put flags you always pass to an assistant in
 YIP_PAIR_CLAUDE_ARGS and YIP_PAIR_CODEX_ARGS. It needs git, tmux, claude and
 codex on the PATH.
+
+yip pair status says what each assistant of a pair is doing, from the record
+it keeps of its own conversation. yip pair list names the pairs of this
+repository. Neither starts anything: yip pair status --help.
 `
 
 // A resume that fails within this many seconds found no conversation to pick
@@ -77,6 +83,9 @@ func newPairPlan(root, name string) (pairPlan, error) {
 	p := pairPlan{Name: pairWord(name), Root: root}
 	if p.Name == "" {
 		return p, errors.New("choose a pair name with letters or digits")
+	}
+	if slices.Contains(pairCommands, p.Name) {
+		return p, fmt.Errorf("%s is kept for a command of yip pair. Choose another pair name", p.Name)
 	}
 	repo := pairWord(filepath.Base(root))
 	if repo == "" {
@@ -289,6 +298,9 @@ func pairPaneScript(s pairSeat, env map[string]string, resume, fresh []string, w
 }
 
 func pairCLI(args []string, out io.Writer) error {
+	if verb := first(args); verb == "status" || verb == "list" {
+		return pairObserveCLI(verb, args[1:], out)
+	}
 	detach := false
 	var names []string
 	for _, a := range args {

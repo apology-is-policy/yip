@@ -39,6 +39,53 @@ Without a name the pair is called `pair`. You can run `yip pair` in the main che
 
 **When an assistant ends.** Its pane closes. After an error the pane stays until you press Enter, so that you can read the reason.
 
+**See what each is doing.** `yip pair status login` says for each assistant whether its pane is up, where its worktree stands against the main checkout, which model it runs, how full its context is, whether it is working, and the last things it was given, did and said. `yip pair list` names the pairs of the repository. Neither command starts or changes anything.
+
+```text
+Pair login · PBX Line shop-login · tmux session up
+
+Claude Code · working for 2 min
+  Model     claude-sonnet-5-5 · high
+  Context   118k tokens
+  Worktree  /home/kim/src/shop-login-claude · login/claude · 3 ahead · 2 changed
+  14:02  prompt             Add a retry with backoff to the client
+  14:03  Edit               client/http.go
+  14:04  Bash             ✗ go test ./client
+  14:05  yip.say            Please review the retry loop
+
+Codex · idle for 1 min
+  Model     gpt-5-codex · high
+  Context   80k of 258k tokens (30%)
+  Limits    5 h 42% used · week 18% used
+  Worktree  /home/kim/src/shop-login-codex · login/codex · 0 ahead · 0 changed
+  14:06  shell            ✗ go test ./client
+  14:07  says               It also retries on a 4xx.
+```
+
+The status comes from the record each assistant keeps of its own conversation: Claude Code's transcript and Codex's rollout. Yip shows only what a record holds. Codex records the size of the context window and how much of the plan's limits is used. Claude Code records neither, so its context is a number of tokens without a percentage. The status does not show that an assistant is waiting for your approval: the records the readers were written against do not say it. `ahead` counts the commits a worktree has that the main checkout does not, and `changed` counts its files with changes that are not committed.
+
+A record holds everything that was typed. Yip reads the end of it on this workstation when you ask, keeps nothing and puts nothing on the Line. Both formats belong to their programs and can change with an update. The readers were written for Claude Code 2.1.339 and Codex 0.174.0. A line they do not know is skipped, and a record that gives them nothing is reported as such.
+
+`yip pair status login --json` prints the same as one object, for a script or an agent.
+
+| Field | Meaning |
+|---|---|
+| `pair`, `line`, `repository` | the pair's name, its PBX Line and tmux session, and the main checkout |
+| `session` | whether the tmux session is up |
+| `seats[].extension`, `assistant` | `claude` or `codex`, and the program's name |
+| `seats[].running`, `pane` | whether its tmux pane is there, and the pane's id |
+| `seats[].worktree` | `path`, `branch`, `ahead`, `changed`, and `missing` when the folder is gone |
+| `seats[].state`, `since` | `working` or `idle`, and since when |
+| `seats[].model`, `effort`, `assistant_version` | as the record names them |
+| `seats[].context_tokens`, `context_window` | the tokens of the last request and its reply, and the size of the window where the record holds it |
+| `seats[].limits[]` | `window_minutes`, `used_percent` and `resets_at` of each window of the plan, where the record holds them |
+| `seats[].events[]` | the last lines: `at`, `kind` (`prompt`, `tool`, `says` or `compacted`), `name` of a tool, `text`, and `failed` |
+| `seats[].last` | the time of the record's newest line |
+| `seats[].transcript`, `problem` | the file that was read, and a sentence when it gave nothing |
+| `readers_tested_with` | the versions of Claude Code and Codex the readers were written for |
+
+A field that a record does not hold is left out.
+
 **Remove a pair.** Close both assistants. Remove the worktrees with `git worktree remove ../shop-login-claude` and `git worktree remove ../shop-login-codex`, and delete the branches once you have merged what you want to keep. The PBX Line and its calls stay.
 
 `yip pair login --detach` sets everything up and starts both assistants without attaching.
