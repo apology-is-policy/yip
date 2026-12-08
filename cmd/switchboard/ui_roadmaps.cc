@@ -680,8 +680,8 @@ void draw_dock(ImVec2 position, ImVec2 size) {
     if (fold_dock) ImGui::SetNextWindowCollapsed(dock_open);
     else if (reset_layout) ImGui::SetNextWindowCollapsed(false);
     fold_dock = false;
-    const bool expanded = begin_pane(" Where everyone is", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const bool expanded = begin_pane(" Where everyone is", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar |
+                                                               ImGuiWindowFlags_NoScrollWithMouse | under_book());
     pane_frame("Where everyone is", expanded);
     dock_open = expanded;
     if (expanded) {

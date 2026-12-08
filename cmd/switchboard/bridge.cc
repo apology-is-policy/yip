@@ -161,7 +161,7 @@ void place_pane(PaneLayout &previous, ImVec2 position, ImVec2 size, bool toggle,
 
 // Add the frame to the pane's own draw list so overlap and menus follow
 // ImGui's window order. The native title still handles mouse input.
-void pane_frame(const char *title, bool expanded, bool closable) {
+void pane_frame(const char *title, bool expanded, bool closable, bool foldable) {
     const auto pos = ImGui::GetWindowPos();
     const auto size = ImGui::GetWindowSize();
     const int width = static_cast<int>(size.x);
@@ -178,16 +178,24 @@ void pane_frame(const char *title, bool expanded, bool closable) {
         draw->AddText(ImVec2(pos.x + x, pos.y + y), color, text);
     };
     glyph(0, 0, expanded ? "╔" : "╶");
-    glyph(1, 0, expanded ? "═╡" : "─┤");
-    const ImGuiID collapse = ImGui::GetCurrentWindow()->GetID("#COLLAPSE");
     const auto &g = *ImGui::GetCurrentContext();
-    const bool hovered = g.HoveredId == collapse;
-    ImU32 button_color = minimizer_idle;
-    if (hovered)
-        button_color = g.ActiveId == collapse ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
-                                              : static_cast<ImU32>(minimizer_hover);
-    draw->AddText(ImVec2(pos.x + 3, pos.y), button_color, "█");
-    std::string top = expanded ? "╞══╡" : "├──┤";
+    std::string top;
+    if (foldable) {
+        glyph(1, 0, expanded ? "═╡" : "─┤");
+        const ImGuiID collapse = ImGui::GetCurrentWindow()->GetID("#COLLAPSE");
+        const bool hovered = g.HoveredId == collapse;
+        ImU32 button_color = minimizer_idle;
+        if (hovered)
+            button_color = g.ActiveId == collapse ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
+                                                  : static_cast<ImU32>(minimizer_hover);
+        draw->AddText(ImVec2(pos.x + 3, pos.y), button_color, "█");
+        top = expanded ? "╞══╡" : "├──┤";
+    } else {
+        // A pane that does not fold has no minimizer; its title stands in
+        // the same column as any other.
+        glyph(1, 0, "═══");
+        top = "═══╡";
+    }
     // The title is cut by cells: a character may take several bytes.
     const std::string full = title;
     const int limit = std::max(0, width - (closable ? 17 : 11));
@@ -370,6 +378,7 @@ enum View {
     Note,
     Frames,
     Exchange,
+    BoardRoom,
     ViewCount
 };
 struct WindowSpec {
@@ -437,7 +446,7 @@ const WindowSpec windows[] = {
      "Choose the broadcast kind and recipients. Enter the message across as many lines as you need. Review "
      "shows the full draft. Apply sends it with the selected attribution. For a relay broadcast use an "
      "authorized operator key."},
-    {"Help", 76, 24, ""},
+    {"Phrase book", 66, 0, ""},
     {"Set up a relay", 96, 38,
      "Start on the relay host. Enter its public HTTPS URL. Select the tunnel option for a WebSocket route. "
      "Send host.yip to the administrator through a trusted channel. On the operator workstation prepare the keys. "
@@ -483,17 +492,26 @@ const WindowSpec windows[] = {
      "shows its values once more under Review before Apply runs it. Esc leads from the form back to the list, and "
      "from the list back to the Board."},
     {"Exchange", 0, 0,
-     "The workstations of the Line on the board stand here as cabinets, and each Extension as a jack in the cabinet "
-     "of the workstation it works on. A lamp says whether an Extension was in contact in the last three minutes; the "
-     "numbers beside its name are the open calls it is in, and a diamond says it holds a Bay or a shared machine. A "
-     "Line on a Trunk names its Central Office above the cabinets, and the Trunk is the bar they hang from: whole "
-     "while it is connected, broken while it is not. Under the cabinets each open call is a cord between two "
-     "Extensions, with the one that owes the next turn marked. Below them are the Lines kept on this workstation. "
-     "Select anything with the arrow keys or the pointer: its card at the right says what is known about it and "
-     "holds what you can do to it. For an Extension on this workstation the card also lists what it holds and waits "
-     "for, and the files in its folder that carry something of Yip's, with what Git makes of each. Enter opens a "
-     "cord on the Board and brings another Line onto the board. F8 adds an Extension, n makes a new Line. Esc leads "
-     "back to the Board."}};
+     "The Line on the board as an exchange: each workstation is a cabinet, each Extension a jack in it, each open call "
+     "a numbered cord between two jacks. A lamp says whether an Extension was in contact in the last three minutes, "
+     "the numbers beside its name are the open calls it is in, and a diamond says it holds a Bay or a shared machine. "
+     "A Line on a Trunk names its Central Office above the cabinets; the Trunk is the bar they hang from, whole while "
+     "it is connected and broken while it is not. Below are the Lines kept on this workstation. Select anything with "
+     "the arrow keys or the pointer: its card at the right says what is known about it and holds what you can do to "
+     "it. Enter opens a cord on the Board and brings another Line onto the board. F8 adds an Extension, n makes a new "
+     "Line, Esc leads back to the Board."},
+    {"Board", 0, 0,
+     "The calls of the Line on the board stand at the left, its broadcasts among them. Select one with n and p or the "
+     "pointer, and the Transcript shows it. A call is a conversation between two Extensions; its floor says whose turn "
+     "it is. Follow keeps the newest entry in view, and scrolling up pauses it. On a project Line r adds a note as "
+     "operator to the selected call: your own words, and the floor stays where it is. b composes a broadcast, one "
+     "message to several Extensions at once. Line status holds an overview of the Line, or its topology. Under the "
+     "Transcript, Where everyone is shows each Extension's place on its arc; a click on a lane opens it in Roadmaps. "
+     "The digits 1 and 2 fold Calls and the Transcript."}};
+// What F1 says of the Board that has no Line behind it.
+const char *const demo_help =
+    "A demonstration board: three sample calls and no Line behind them. Started as yip switchboard, the board shows "
+    "the calls of a Line.";
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0, footer_rows = 1;
@@ -509,6 +527,17 @@ void present(View v) {
     desk[v].open = true;
     desk[v].focus = true;
 }
+// The phrase book is kept with the dialogs: F1 and the ? of a dialog open it
+// on a topic. It is drawn in ui_words.cc.
+bool help_open() { return desk[Help].open; }
+void help_close() { desk[Help].open = false; }
+bool help_take_focus() {
+    const bool asked = desk[Help].focus;
+    desk[Help].focus = false;
+    return asked;
+}
+// The text of the room on screen.
+View room_topic() { return room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : BoardRoom; }
 bool section(View v, const std::string &group) {
     switch (v) {
     case Configuration:
@@ -1633,6 +1662,36 @@ void note_form(DialogFooter &footer) {
     }
 }
 
+// The head of the phrase book: what F1 was pressed on. The text of a room
+// follows the room on screen; that of a dialog stays until F1 is pressed again.
+void help_about() {
+    if (help_topic == BoardRoom || help_topic == Roadmaps || help_topic == Frames || help_topic == Exchange) help_topic = room_topic();
+    ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
+    divider();
+    const bool relay_help = help_topic == Connect || help_topic == Relays ||
+                            help_topic == ClientTools || help_topic == Operator;
+    if (relay_help) {
+        guide_section("WHAT A RELAY DOES",
+                      "A local line links agents on one machine. Attaching it to a relay lets enrolled "
+                      "workstations exchange calls, broadcasts and roadmaps. Delivery into each agent "
+                      "session still runs on its own machine.");
+        guide_section("JOIN AN EXISTING LINE", windows[Connect].help);
+        guide_section(
+            "HOST A LINE",
+            "On the relay machine, open Relays, then Relay operator. Use Host a line to generate the "
+            "certificate. Use Line administration to create the root keys and sign a descriptor for "
+            "the reachable origin. Provision and serve the line, initialize it, and authorize an "
+            "operator. Give invitees the signed descriptor and verify its fingerprint separately. The "
+            "LDR quickstart covers the complete ceremony and tunnel settings.");
+        guide_section("CHECK OR REMOVE A CONNECTION",
+                      "Select the attachment in Relays and read its authentication stage and last "
+                      "verified checkpoint. Detach this line restores local routing. A workstation "
+                      "credential remains enrolled until the operator revokes it.");
+    } else {
+        ImGui::TextWrapped("%s", help_topic == BoardRoom && !live ? demo_help : windows[help_topic].help);
+    }
+}
+
 void pane_body(View v, DialogFooter &footer) {
     if (v == Team) { team_form(footer); return; }
     if (v == Note) { note_form(footer); return; }
@@ -1641,33 +1700,6 @@ void pane_body(View v, DialogFooter &footer) {
         else status_lines(extra_text[4], extra_inks[4], true);
         divider();
         if (fold("Manage Bays")) config_form(v, footer);
-        return;
-    }
-    if (v == Help) {
-        ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
-        divider();
-        const bool relay_help = help_topic == Connect || help_topic == Relays ||
-                                help_topic == ClientTools || help_topic == Operator;
-        if (relay_help) {
-            guide_section("WHAT A RELAY DOES",
-                          "A local line links agents on one machine. Attaching it to a relay lets enrolled "
-                          "workstations exchange calls, broadcasts and roadmaps. Delivery into each agent "
-                          "session still runs on its own machine.");
-            guide_section("JOIN AN EXISTING LINE", windows[Connect].help);
-            guide_section(
-                "HOST A LINE",
-                "On the relay machine, open Relays, then Relay operator. Use Host a line to generate the "
-                "certificate. Use Line administration to create the root keys and sign a descriptor for "
-                "the reachable origin. Provision and serve the line, initialize it, and authorize an "
-                "operator. Give invitees the signed descriptor and verify its fingerprint separately. The "
-                "LDR quickstart covers the complete ceremony and tunnel settings.");
-            guide_section("CHECK OR REMOVE A CONNECTION",
-                          "Select the attachment in Relays and read its authentication stage and last "
-                          "verified checkpoint. Detach this line restores local routing. A workstation "
-                          "credential remains enrolled until the operator revokes it.");
-        } else {
-            ImGui::TextWrapped("%s", windows[help_topic].help);
-        }
         return;
     }
     if (v == Relays) {
@@ -1765,7 +1797,8 @@ void draw_views(int width, int height) {
     for (int index = 0; index < ViewCount; ++index) {
         View v = static_cast<View>(index);
         auto &w = desk[v];
-        if (!w.open || v == Roadmaps || v == Frames || v == Exchange)
+        // The rooms and the phrase book are drawn by their own code.
+        if (!w.open || v == Roadmaps || v == Frames || v == Exchange || v == Help)
             continue;
         const auto &spec = windows[v];
         std::string name = std::string(" ") + spec.title;
@@ -1788,7 +1821,7 @@ void draw_views(int width, int height) {
             DialogFooter footer;
             // Leave a blank row on each side of the navigation strip.
             const int footer_rows = std::min(w.footer_rows, std::max(1, (int(bounds.y) - 6) / 3));
-            const int bottom = v == Help ? 1 : 2 + 2 * footer_rows;
+            const int bottom = 2 + 2 * footer_rows;
             const float inner_width = std::max(1.f, bounds.x - 7);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(1, 0));
             if (ImGui::BeginChild(
@@ -1796,27 +1829,23 @@ void draw_views(int width, int height) {
                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_AlwaysUseWindowPadding)) {
                 ImGui::Indent(1);
                 ImGui::PushTextWrapPos(inner_width - 2);
-                if (w.focus && v == Help)
-                    ImGui::SetScrollY(0);
                 pane_body(v, footer);
                 ImGui::PopTextWrapPos();
                 ImGui::Unindent(1);
             }
             ImGui::EndChild();
             ImGui::PopStyleVar();
-            if (v != Help) {
-                const float y = origin.y + bounds.y - 3;
-                const float x = origin.x + 2;
-                const float help_x = origin.x + bounds.x - 8;
-                w.footer_rows = footer.draw(x, y, help_x - x - 1, footer_rows);
-                ImGui::SetCursorScreenPos(ImVec2(help_x, y));
-                if (ImGui::Button("?")) {
-                    help_topic = v;
-                    present(Help);
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Help for %s", spec.title);
+            const float y = origin.y + bounds.y - 3;
+            const float x = origin.x + 2;
+            const float help_x = origin.x + bounds.x - 8;
+            w.footer_rows = footer.draw(x, y, help_x - x - 1, footer_rows);
+            ImGui::SetCursorScreenPos(ImVec2(help_x, y));
+            if (ImGui::Button("?")) {
+                help_topic = v;
+                present(Help);
             }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Help for %s", spec.title);
         }
         w.focus = false;
         ImGui::End();
@@ -1981,10 +2010,14 @@ extern "C" void board_help() {
             present(Help);
             return;
         }
-    if (!desk[Help].open) {
-        help_topic = room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : ManageLines;
-        present(Help);
+    // On the book itself F1 closes it. Anywhere else it opens the book on
+    // the room on screen.
+    if (phrase_has_keys()) {
+        help_close();
+        return;
     }
+    help_topic = room_topic();
+    present(Help);
 }
 extern "C" int board_dismiss() {
     auto &g = *ImGui::GetCurrentContext();
@@ -2000,6 +2033,11 @@ extern "C" int board_dismiss() {
             desk[i].open = false;
             return true;
         }
+    // An open phrase book closes before Esc leads anywhere.
+    if (help_open()) {
+        help_close();
+        return true;
+    }
     // In the Frame room Esc leads from the form to the list first.
     if (room == RoomFrames && frames_escape()) return true;
     // With no dialog to close, Esc leads back to the Board.
@@ -2177,7 +2215,7 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
     const float status_width = status_right ? 38 : left;
     const float calls_height = status_below ? std::max(7.0f, pane_height / 2) : pane_height;
     place_pane(calls_layout, ImVec2(0, 2), ImVec2(left, calls_height), toggle_calls, " Calls");
-    const bool calls_expanded = begin_pane(" Calls");
+    const bool calls_expanded = begin_pane(" Calls", under_book());
     pane_frame("Calls", calls_expanded);
     if (calls_expanded) {
         clip_pane_content();
@@ -2231,7 +2269,7 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
     const float dock_taken = dock_rows ? (dock_open ? dock_rows : 1) : 0;
     place_pane(transcript_layout, ImVec2(left, 2), ImVec2(transcript_width, pane_height - dock_taken),
                toggle_chat, " Transcript");
-    const bool transcript_expanded = begin_pane(" Transcript", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const bool transcript_expanded = begin_pane(" Transcript", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | under_book());
     pane_frame("Transcript", transcript_expanded);
     if (transcript_expanded) {
         clip_pane_content();
@@ -2330,7 +2368,7 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
                                                : ImVec2(0, 2 + calls_height);
         const ImVec2 status_size(status_width, status_right ? pane_height : pane_height - calls_height);
         place_pane(status_layout, status_pos, status_size, false, " Line status");
-        const bool expanded = begin_pane(" Line status");
+        const bool expanded = begin_pane(" Line status", under_book());
         pane_frame("Line status", expanded);
         if (expanded) {
             clip_pane_content();
@@ -2437,7 +2475,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             reset_layout |= ImGui::MenuItem("  Reset layout");
             ImGui::EndMenu();
         }
-        if (live && ImGui::MenuItem("Help", "F1"))
+        if (ImGui::MenuItem("Help", "F1"))
             board_help();
         header_status(width);
         ImGui::EndMainMenuBar();
@@ -2449,11 +2487,15 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     // line that explains what the pointer is on, when there is height for
     // it, and the key bar.
     const float pane_height = std::max(5, height - 2 - rows_below(height));
-    if (room == RoomRoadmaps) draw_roadmaps_room(width, 2, static_cast<int>(pane_height));
-    if (room == RoomBoard) draw_board_room(width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
-    if (room == RoomFrames) draw_frame_room(width, 2, static_cast<int>(pane_height));
-    if (room == RoomExchange) draw_exchange_room(width, 2, static_cast<int>(pane_height));
-    if (live) draw_views(width,height);
+    // An open phrase book stands at the right. On a wide terminal the room
+    // and its dialogs keep to the columns left of it.
+    const int room_width = width - phrase_book_width(width);
+    if (room == RoomRoadmaps) draw_roadmaps_room(room_width, 2, static_cast<int>(pane_height));
+    if (room == RoomBoard) draw_board_room(room_width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
+    if (room == RoomFrames) draw_frame_room(room_width, 2, static_cast<int>(pane_height));
+    if (room == RoomExchange) draw_exchange_room(room_width, 2, static_cast<int>(pane_height));
+    if (live) draw_views(room_width, height);
+    draw_phrase_book(width, 2, static_cast<int>(pane_height));
     // A key no form took in this frame is not kept for a later one.
     shortcut_view = ViewCount;
     bottom_rows(width, height);
