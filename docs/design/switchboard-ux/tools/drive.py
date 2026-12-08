@@ -197,3 +197,6 @@ with tempfile.TemporaryDirectory(prefix='yip-ux-', dir='/tmp') as tmp:
                 child.kill()
         os.close(master)
         os.close(slave)
+        # A form may have started the fixture's own PBX. It must not outlive the fixture.
+        if (root / 'v2').exists():
+            cli('pbx', 'stop', ok=False)

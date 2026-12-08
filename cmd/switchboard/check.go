@@ -44,6 +44,10 @@ func check() error {
 		}
 	}
 	rows := strings.Split(initial, "\n")
+	// The Frame room runs commands. The demonstration board has no Line to run them on.
+	if C.board_room(4); C.board_room_current() != 0 || strings.Contains(rows[1], "Frame room") {
+		return fmt.Errorf("the demonstration board offers the Frame room\n%s", initial)
+	}
 	const leftEdge, leftEnd, rightEdge, rightEnd = 1, 29, 31, 88
 	// The room has the rows between the tabs and the two rows at the bottom.
 	for y := 3; y < 22; y++ {
@@ -409,6 +413,9 @@ func check() error {
 		}
 	}
 	if err := checkRoadmaps(screen, live, draw, click); err != nil {
+		return err
+	}
+	if err := checkFrames(screen, draw, click); err != nil {
 		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
@@ -884,5 +891,234 @@ func checkRoadmaps(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	live.Roadmaps = []string{"Station one"}
 	applySnapshot(live, selected)
 	draw(idle)
+	return nil
+}
+
+// The Frame room lists every form on its shelves, finds one by a word, shows
+// the command line the chosen form would run, and stops a form that still
+// needs a value.
+func checkFrames(screen tcell.SimulationScreen, draw func(input) string, click func(int, int) string) error {
+	idle := input{x: -1, y: -1}
+	settle := func() string {
+		draw(idle)
+		return draw(idle)
+	}
+	// A key goes where the board's loop sends it.
+	key := func(code int, r rune) {
+		switch {
+		case C.board_editing() != 0 && code == 27:
+			C.board_leave_field()
+		case C.board_editing() != 0:
+			C.board_key(C.int(code), C.uint(r))
+		case code == 27 && C.board_dismiss() != 0:
+		case C.board_room_key(C.int(code), C.uint(r)) == 0:
+			C.board_key(C.int(code), C.uint(r))
+		}
+		draw(idle)
+	}
+	typeText := func(text string) {
+		for _, r := range text {
+			key(0, r)
+		}
+	}
+	at := func(grid, label string) (int, int) {
+		for y, row := range strings.Split(grid, "\n") {
+			if i := strings.Index(row, label); i >= 0 {
+				return utf8.RuneCountInString(row[:i]), y
+			}
+		}
+		return -1, -1
+	}
+	form := func(label string) int {
+		for i, a := range actions {
+			if a.label == label {
+				return i
+			}
+		}
+		return -1
+	}
+
+	screen.SetSize(160, 44)
+	C.board_room(4)
+	grid := settle()
+	rows := strings.Split(grid, "\n")
+	all := fmt.Sprintf("%d of %d", len(actions), len(actions))
+	if C.board_room_current() != 4 || !strings.Contains(grid, "╡Frame room · every command ╞") || !strings.Contains(grid, "╡Command ╞") ||
+		!strings.Contains(grid, all) || !strings.Contains(rows[1], "Frame room") || !strings.Contains(rows[43], "F6 Frame room") || !strings.Contains(rows[43], "/ Find") {
+		return fmt.Errorf("the Frame room did not open\n%s", grid)
+	}
+	// Each pane's corner stands over its side, also under a title that is not ASCII.
+	corners := 0
+	for x, r := range []rune(rows[2]) {
+		if r == '╗' {
+			corners++
+			if []rune(rows[3])[x] != '║' {
+				return fmt.Errorf("a pane's corner is off its side at column %d\n%s", x, grid)
+			}
+		}
+	}
+	if corners != 2 {
+		return fmt.Errorf("the Frame room has %d panes, want 2\n%s", corners, grid)
+	}
+	for _, name := range shelves {
+		if !strings.Contains(grid, "▸ "+name) {
+			return fmt.Errorf("the shelf %q is not listed\n%s", name, grid)
+		}
+	}
+	// The keyboard is in the list: Enter opens the first shelf, the left arrow closes it.
+	key(13, 0)
+	if grid = settle(); !strings.Contains(grid, "▾ "+shelves[0]) || !strings.Contains(grid, "List PBX Lines") || !strings.Contains(grid, "yip pbx line list") {
+		return fmt.Errorf("Enter did not open the first shelf\n%s", grid)
+	}
+	key(256, 0)
+	if grid = settle(); !strings.Contains(grid, "▸ "+shelves[0]) || strings.Contains(grid, "List PBX Lines") {
+		return fmt.Errorf("the left arrow did not close the shelf\n%s", grid)
+	}
+	// A slash leads to Find. What is found stands under the name of its shelf.
+	key(0, '/')
+	settle()
+	if C.board_editing() == 0 {
+		return fmt.Errorf("a slash did not lead to the Find field")
+	}
+	typeText("validate conf")
+	if grid = settle(); !strings.Contains(grid, fmt.Sprintf("1 of %d", len(actions))) || !strings.Contains(grid, "BAYS") ||
+		!strings.Contains(grid, "Validate configuration") || strings.Contains(grid, "▸ "+shelves[0]) {
+		return fmt.Errorf("Find did not narrow the list\n%s", grid)
+	}
+	// The down arrow leaves the field for the first form found.
+	key(262, 0)
+	grid = settle()
+	x, y := at(grid, "<Configuration file>")
+	if C.board_editing() != 0 || !strings.Contains(grid, "╡Validate configuration ╞") || !strings.Contains(grid, "─ This runs ─") ||
+		!strings.Contains(grid, "yip config validate <Configuration file>") || !strings.Contains(grid, "[ Run ▸  F10 ]") ||
+		!strings.Contains(grid, "› Validate configuration") || strings.Contains(grid, "Copy command") || x < 0 {
+		return fmt.Errorf("the first form found is not shown with its command line\n%s", grid)
+	}
+	// A value that is missing is in the accent ink, and the form does not run without it.
+	if _, _, style, _ := screen.GetContent(x, y); func() bool { fg, _, _ := style.Decompose(); return fg != tcell.NewHexColor(0xffff97) }() {
+		return fmt.Errorf("the missing value is not marked at (%d,%d)", x, y)
+	}
+	C.board_extension_shortcut(10)
+	if grid = settle(); !strings.Contains(grid, "Still needed: Configuration file") || C.board_take_action() >= 0 {
+		return fmt.Errorf("a form ran without its value\n%s", grid)
+	}
+	// Enter leads into the form. The command line follows what is typed, quoted for a shell.
+	key(13, 0)
+	settle()
+	if C.board_editing() == 0 {
+		return fmt.Errorf("Enter did not lead into the form's first field")
+	}
+	typeText("~/my rules.json")
+	const line = "yip config validate ~/'my rules.json'"
+	if grid = settle(); !strings.Contains(grid, line) || strings.Contains(grid, "Still needed") {
+		return fmt.Errorf("the command line does not follow the field\n%s", grid)
+	}
+	x, y = at(grid, "Copy command")
+	if x < 0 {
+		return fmt.Errorf("a complete command line cannot be copied\n%s", grid)
+	}
+	click(x+2, y)
+	// The button says so from the next frame on.
+	grid = settle()
+	if copied := C.GoString(C.board_take_clipboard()); copied != line || !strings.Contains(grid, "Copied ✓") {
+		return fmt.Errorf("copied %q, want %q\n%s", copied, line, grid)
+	}
+	// Esc leads from the form to the list, and from the list to the Board.
+	key(27, 0)
+	settle()
+	if C.board_room_current() != 4 || C.board_room_key(262, 0) == 0 {
+		return fmt.Errorf("Esc did not lead from the form back to the list")
+	}
+	key(27, 0)
+	if settle(); C.board_room_current() != 0 {
+		return fmt.Errorf("Esc did not lead from the list back to the Board")
+	}
+
+	// A form that changes something is reviewed first. Coming back to Find replaces what it held.
+	C.board_room(4)
+	settle()
+	key(0, '/')
+	settle()
+	typeText("record dispute")
+	key(262, 0)
+	grid = settle()
+	if !strings.Contains(grid, "╡Record dispute ╞") || !strings.Contains(grid, "[ Review ▸  F9 ]") || strings.Contains(grid, "validate conf") {
+		return fmt.Errorf("the second search did not replace the first\n%s", grid)
+	}
+	C.board_extension_shortcut(9)
+	if grid = settle(); !strings.Contains(grid, "Still needed: Client directory, Sending actor, Call ID, Claim") || strings.Contains(grid, "Check the values") {
+		return fmt.Errorf("an empty form reached its review\n%s", grid)
+	}
+	key(13, 0)
+	settle()
+	for i, value := range []string{"/c", "mira", "0007", "it stalls"} {
+		if i > 0 {
+			key(9, 0)
+			settle()
+		}
+		typeText(value)
+	}
+	C.board_extension_shortcut(9)
+	grid = settle()
+	const dispute = "yip ldr call dispute --dir /c --from mira --call 0007 --claim 'it stalls'"
+	if !strings.Contains(grid, "Check the values. Apply runs the command below.") || !strings.Contains(grid, "Claim: it stalls") ||
+		!strings.Contains(grid, dispute) || !strings.Contains(grid, "[ Back ]") || !strings.Contains(grid, "[ Apply ▸  F10 ]") {
+		return fmt.Errorf("the review does not show the values and the command\n%s", grid)
+	}
+	C.board_extension_shortcut(10)
+	settle()
+	index := int(C.board_take_action())
+	if index != form("Record dispute") || C.GoString(C.board_value(3)) != "it stalls" {
+		return fmt.Errorf("Apply submitted form %d", index)
+	}
+	actionStatus("Recorded for the check.", false, false)
+	if grid = settle(); !strings.Contains(grid, "RESULT") || !strings.Contains(grid, "Recorded for the check.") || strings.Contains(grid, "Check the values") {
+		return fmt.Errorf("the result is not shown\n%s", grid)
+	}
+	// A form found by its name comes first, though sixteen mention both words.
+	// A word is found at the start of a word: "pair" is not in "repair".
+	key(27, 0)
+	settle()
+	key(0, '/')
+	settle()
+	typeText("sign line")
+	key(262, 0)
+	if grid = settle(); !strings.Contains(grid, "╡Sign line descriptor ╞") {
+		return fmt.Errorf("the form named as typed is not the first found\n%s", grid)
+	}
+	key(0, '/')
+	settle()
+	typeText("pair")
+	if grid = settle(); !strings.Contains(grid, "Pair through relay") || strings.Contains(grid, "Run Doctor") {
+		return fmt.Errorf("a word was found inside another word\n%s", grid)
+	}
+	// A job is opened from its card; it has a dialog of its own.
+	key(27, 0)
+	settle()
+	key(0, '/')
+	settle()
+	typeText("wakeup job")
+	key(262, 0)
+	if grid = settle(); !strings.Contains(grid, "[ Open the job ▸ ]") || !strings.Contains(grid, "A job in several steps") {
+		return fmt.Errorf("a job has no card\n%s", grid)
+	}
+	// A narrow terminal shows the list or the form. Esc and the button lead back.
+	key(13, 0)
+	screen.SetSize(80, 24)
+	grid = settle()
+	if !strings.Contains(grid, "╡Add Extension ╞") || strings.Contains(grid, "every command") || !strings.Contains(grid, "[ ‹ Forms ]") {
+		return fmt.Errorf("a narrow Frame room does not show the form alone\n%s", grid)
+	}
+	key(27, 0)
+	if grid = settle(); !strings.Contains(grid, "╡Frame room · every command ╞") || strings.Contains(grid, "╡Add Extension ╞") {
+		return fmt.Errorf("Esc did not lead back to the list on a narrow terminal\n%s", grid)
+	}
+	screen.SetSize(40, 10)
+	if grid = settle(); !strings.Contains(grid, "Find") {
+		return fmt.Errorf("the Frame room broke at 40 by 10\n%s", grid)
+	}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	settle()
 	return nil
 }

@@ -81,6 +81,6 @@ For Claude Code, choose **Worktree**, install in Bob’s own checkout, and attac
 
 ## 6. Both colleagues — verify a real call
 
-Have both agents run **Yip ring** and leave Bob’s session idle. Ask Alice’s agent to call `bob-claude` with a short phrase and ask Bob to reply. Check **Line topology (F3)** for both actors under their respective workstations, **Relays (F4)** for a verified checkpoint, and the call transcript for Bob’s reply. This exercises enrollment, routing, and delivery into the intended session.
+Have both agents run **Yip ring** and leave Bob’s session idle. Ask Alice’s agent to call `bob-claude` with a short phrase and ask Bob to reply. Check **Line topology (F3)** for both actors under their respective workstations, **Relays** (in the **Team** menu) for a verified checkpoint, and the call transcript for Bob’s reply. This exercises enrollment, routing, and delivery into the intended session.
 
 When a colleague leaves, the operator revokes the workstation credential and activates a fresh reader epoch. **Detach** changes local routing only. The [operator quickstart](LDR-QUICKSTART.md) includes the revocation commands.

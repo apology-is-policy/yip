@@ -25,7 +25,7 @@ const char *const room_hints[RoomCount] = {
     "Exchange — the Lines on this workstation and the Extensions on each.",
     "Arc — the road an assistant posted for its work. Stations are its stops; ◉ marks where it says it is now.",
     "Team — the workstations that share this Line through a Central Office.",
-    "Frame room — every single command, as a form.",
+    "Frame room — where every wire of the exchange ends: each single command as a form, for repair and unusual setups.",
 };
 
 const ImVec4 clear_ink(0, 0, 0, 0);
@@ -101,7 +101,8 @@ std::string span_text(long long seconds) {
     return std::to_string(seconds / 86400) + " d";
 }
 
-bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps; }
+// The Frame room runs commands, so it needs a Line to be on.
+bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || (r == RoomFrames && live); }
 
 void enter_room(Room r) {
     if (r >= 0 && r < RoomCount && room_built(r)) room = r;
@@ -261,8 +262,9 @@ void bottom_rows(int width, int height) {
         };
         static const Key board_keys[] = {{"n p", "Call"}, {"1 2", "Fold panes"}, {"F8", "Add Extension"}};
         static const Key roadmap_keys[] = {{"↑↓", "Station"}, {"n p", "Lane"}, {"Enter", "Fold"}, {"c", "Open its call"}};
-        const Key *list = room == RoomRoadmaps ? roadmap_keys : board_keys;
-        const int count = room == RoomRoadmaps ? 4 : 3;
+        static const Key frame_keys[] = {{"/", "Find"}, {"↑↓", "Form"}, {"Enter", "Open"}, {"F9", "Review"}, {"F10", "Apply"}};
+        const Key *list = room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : board_keys;
+        const int count = room == RoomRoadmaps ? 4 : room == RoomFrames ? 5 : 3;
         for (int i = 0; i < count; ++i) {
             const float need = static_cast<float>(cells(list[i].key) + 1 + cells(list[i].label) + 2);
             ImGui::SameLine(0, 2);
@@ -286,6 +288,11 @@ extern "C" void board_lamps(const char *pbx, const char *trunk, const char *text
     trunk_text = text;
 }
 extern "C" void board_room(int index) { enter_room(static_cast<Room>(index)); }
+// Keys the room on screen takes for itself. The answer says whether it did.
+extern "C" int board_room_key(int code, unsigned int rune) {
+    if (board_editing()) return 0;
+    return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ? 1 : 0;
+}
 extern "C" int board_room_current() { return room; }
 extern "C" int board_take_quit() {
     const bool asked = quit_asked;

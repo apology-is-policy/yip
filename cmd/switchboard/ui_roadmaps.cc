@@ -837,21 +837,20 @@ extern "C" const char *board_take_clipboard() {
     clipboard.clear();
     return taken.c_str();
 }
-// Keys the Roadmaps room takes for itself. The answer says whether it did.
-extern "C" int board_room_key(int code, unsigned int rune) {
+bool sb::roadmaps_key(int code, unsigned int rune) {
     const auto &g = *ImGui::GetCurrentContext();
-    if (room != RoomRoadmaps || ImGui::GetIO().WantTextInput || g.OpenPopupStack.Size) return 0;
+    if (room != RoomRoadmaps || g.OpenPopupStack.Size) return false;
     // A dialog over the room keeps the keyboard.
     if (g.NavWindow && g.NavWindow->RootWindow != ImGui::FindWindowByName(" Roadmaps") &&
         g.NavWindow->RootWindow != ImGui::FindWindowByName(" Station"))
-        return 0;
+        return false;
     if (code == 261 || code == 262 || code == 13 || code == 256 || code == 257) {
         keys.push_back(code);
-        return 1;
+        return true;
     }
     if (rune == 'n' || rune == 'p' || rune == 'c') {
         keys.push_back(static_cast<int>(rune));
-        return 1;
+        return true;
     }
-    return 0;
+    return false;
 }
