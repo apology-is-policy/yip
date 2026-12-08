@@ -72,8 +72,9 @@ int cells(const std::string &text);
 // "16 s", "3 min", "2 h", "5 d".
 std::string span_text(long long seconds);
 
-// Rooms. A tab appears once its room exists.
-enum Room { RoomBoard, RoomExchange, RoomRoadmaps, RoomTeam, RoomFrames, RoomCount };
+// Rooms. A tab appears once its room exists. The Pair room exists on the Line
+// of a pair only, so it comes last: no other room changes its place or key.
+enum Room { RoomBoard, RoomExchange, RoomRoadmaps, RoomTeam, RoomFrames, RoomPair, RoomCount };
 extern Room room;
 bool room_built(Room r);
 void enter_room(Room r);
@@ -110,6 +111,11 @@ bool exchange_key(int code, unsigned int rune);
 // The Exchange: the Extensions of this Line as jacks in the cabinet of their
 // workstation, its open calls as numbered cords, and the Lines kept here.
 void draw_exchange_room(int width, int top, int height);
+// The Pair room: the two assistants that yip pair set up on this Line, each
+// with what its own record of the conversation says it is doing.
+void draw_pair_room(int width, int top, int height);
+// Whether the Line on the board is a pair's.
+bool pair_known();
 // The Line as the Team room draws it. A workstation of the Line with the
 // Extensions it brings, each as the Line calls it; the first is this
 // workstation and has no name.

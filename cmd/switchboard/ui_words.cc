@@ -43,6 +43,10 @@ const Word words[] = {
     {"Admin vault", "what a team's administrator keeps locked on this workstation; a master password opens it, to install a relay and "
                     "manage who can join",
      RoomTeam},
+    {"Pair", "Claude Code and Codex on a Line of their own, each in its own worktree, set up by yip pair", RoomPair},
+    {"Context", "what an assistant holds of the conversation at once; a full window is compacted, summed up to make room", RoomPair},
+    {"Record", "what an assistant keeps of its own conversation on this workstation; the Pair room reads it, and it goes nowhere else",
+     RoomPair},
     {"Job", "work you began and left unfinished, in a dialog or on a page of the Team room that waits; it stands in a row under the "
             "room until you open it again",
      RoomCount},

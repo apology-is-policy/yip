@@ -56,6 +56,35 @@ type boardLineCard struct {
 	Paused     bool
 }
 
+// The pair a PBX Line was made for by yip pair, and its two assistants as
+// their own records of the conversation show them.
+type boardPairSeat struct {
+	Extension, Assistant, Pane, Model, TokensText, WindowText, Tree, Branch, State, Problem string
+	Running, Missing                                                                        bool
+	Tokens, Window, Since, Last                                                             int64
+	Ahead, Changed                                                                          int
+	Limits                                                                                  []boardPairLimit
+	Events                                                                                  []boardPairEvent
+}
+
+type boardPairLimit struct {
+	Name   string
+	Used   int
+	Resets int64
+}
+
+type boardPairEvent struct {
+	At               int64
+	Kind, Name, Text string
+	Failed           bool
+}
+
+type boardPair struct {
+	Name, Repository string
+	Session, Read    bool
+	Seats            []boardPairSeat
+}
+
 type boardSnapshot struct {
 	Bays                                                                       []string
 	BayInks                                                                    string
@@ -73,6 +102,7 @@ type boardSnapshot struct {
 	Office                                                                     *boardOffice
 	BayData                                                                    []boardBayData
 	Kept                                                                       *boardKept
+	Pair                                                                       *boardPair
 }
 
 type boardStation struct {
@@ -123,6 +153,22 @@ func snapshots(ctx context.Context, yip, dir string, selected, kept *atomic.Valu
 	return updates
 }
 
+// What the board asks of the snapshot stream once a second: the call on
+// screen, and the things that are read only while something shows them.
+type snapshotRequest struct {
+	Selected                                 string
+	Broadcasts, Roadmaps, Health, Bays, Pair bool
+	RoadmapWidth                             int
+	Kept                                     string
+}
+
+// views is what board_views answers: a bit for each thing on screen, and the
+// width for drawn roadmap rows above them.
+func snapshotRequestFor(selected string, views uint32, kept string) snapshotRequest {
+	return snapshotRequest{Selected: selected, Broadcasts: views&1 != 0, Roadmaps: views&2 != 0, Health: views&4 != 0, Bays: views&8 != 0,
+		Pair: views&16 != 0, RoadmapWidth: int(views >> 8), Kept: kept}
+}
+
 func readSnapshots(ctx context.Context, yip, dir string, selected, kept *atomic.Value, views *atomic.Uint32, updates chan<- boardSnapshot, tick <-chan time.Time) error {
 	cmd := exec.CommandContext(ctx, yip, "switchboard", "--snapshot-stream")
 	cmd.Dir = dir
@@ -148,12 +194,7 @@ func readSnapshots(ctx context.Context, yip, dir string, selected, kept *atomic.
 	for {
 		var next boardSnapshot
 		v := views.Load()
-		err = send.Encode(struct {
-			Selected                           string
-			Broadcasts, Roadmaps, Health, Bays bool
-			RoadmapWidth                       int
-			Kept                               string
-		}{selected.Load().(string), v&1 != 0, v&2 != 0, v&4 != 0, v&8 != 0, int(v >> 8), kept.Load().(string)})
+		err = send.Encode(snapshotRequestFor(selected.Load().(string), v, kept.Load().(string)))
 		if err == nil {
 			err = receive.Decode(&next)
 		}
@@ -263,6 +304,26 @@ func applySnapshot(next boardSnapshot, selected string) string {
 		}
 	}
 	C.board_exchange_end()
+	if pair := next.Pair; pair != nil {
+		C.board_pair_begin(copyString(oneLine(pair.Name)), copyString(oneLine(pair.Repository)), flag(pair.Session), flag(pair.Read))
+		for _, s := range pair.Seats {
+			C.board_pair_seat(copyString(oneLine(s.Extension)), copyString(oneLine(s.Assistant)), copyString(oneLine(s.Pane)), copyString(oneLine(s.Model)),
+				copyString(oneLine(s.TokensText)), copyString(oneLine(s.WindowText)), C.longlong(s.Tokens), C.longlong(s.Window),
+				copyString(oneLine(s.Tree)), copyString(oneLine(s.Branch)), C.int(s.Ahead), C.int(s.Changed), flag(s.Missing), flag(s.Running),
+				copyString(s.State), C.longlong(s.Since), C.longlong(s.Last), copyString(oneLine(s.Problem)))
+			for _, l := range s.Limits {
+				C.board_pair_limit(copyString(oneLine(l.Name)), C.int(l.Used), C.longlong(l.Resets))
+			}
+			for _, e := range s.Events {
+				C.board_pair_event(C.longlong(e.At), copyString(e.Kind), copyString(oneLine(e.Name)), copyString(oneLine(e.Text)), flag(e.Failed))
+			}
+		}
+		C.board_pair_end()
+	} else if next.Error == "" {
+		// A snapshot that only reports a problem says nothing of the pair:
+		// the room keeps what it had for the Line.
+		C.board_pair_none()
+	}
 	index := 0
 	for i, call := range next.Calls {
 		if call.ID == selected {

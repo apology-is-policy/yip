@@ -24,7 +24,7 @@ void board_arc(const char *agent, const char *arc, const char *description, cons
 void board_station(const char *id, const char *name, const char *description, const char *status, int detour);
 void board_arcs_end(const char *recent);
 void board_lamps(const char *pbx, const char *trunk, const char *trunk_text);
-/* Rooms, in the order of the tabs: Board, Exchange, Roadmaps, Team, Frame room. */
+/* Rooms, in the order of the tabs: Board, Exchange, Roadmaps, Team, Frame room, Pair. */
 void board_room(int index);
 int board_room_current(void);
 int board_room_key(int code, unsigned int rune);
@@ -79,6 +79,17 @@ void board_bay_claim(const char *owner, const char *state);
 void board_kept(const char *extension);
 void board_kept_file(const char *name, const char *what, const char *git);
 void board_exchange_end(void);
+/* The Pair room: the pair of the Line on the board, then each of its assistants followed by the limits of its plan
+   and the last things it did, then end. Without a reading the snapshot only says that the Line is a pair's.
+   A snapshot of a Line that is no pair's says none. */
+void board_pair_begin(const char *name, const char *repository, int session, int read);
+void board_pair_seat(const char *extension, const char *assistant, const char *pane, const char *model, const char *tokens_text,
+                     const char *window_text, long long tokens, long long window, const char *tree, const char *branch, int ahead,
+                     int changed, int missing, int running, const char *state, long long since, long long last, const char *problem);
+void board_pair_limit(const char *name, int used, long long resets);
+void board_pair_event(long long at, const char *kind, const char *name, const char *text, int failed);
+void board_pair_end(void);
+void board_pair_none(void);
 /* The Extension whose folder the open card wants read; empty for none. */
 const char *board_kept_wanted(void);
 int board_selected(void);

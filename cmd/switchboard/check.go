@@ -448,6 +448,9 @@ func check() error {
 	if err := checkExchange(screen, live, draw, click); err != nil {
 		return err
 	}
+	if err := checkPair(screen, live, draw, click); err != nil {
+		return err
+	}
 	if err := checkPhraseBook(screen, live, draw, click); err != nil {
 		return err
 	}

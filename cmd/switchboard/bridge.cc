@@ -380,6 +380,7 @@ enum View {
     Frames,
     Exchange,
     BoardRoom,
+    PairRoom,
     ViewCount
 };
 struct WindowSpec {
@@ -525,7 +526,17 @@ const WindowSpec windows[] = {
      "operator to the selected call: your own words, and the floor stays where it is. b composes a broadcast, one "
      "message to several Extensions at once. Line status holds an overview of the Line, or its topology. Under the "
      "Transcript, Where everyone is shows each Extension's place on its arc; a click on a lane opens it in Roadmaps. "
-     "The digits 1 and 2 fold Calls and the Transcript."}};
+     "The digits 1 and 2 fold Calls and the Transcript."},
+    {"Pair", 0, 0,
+     "The Line on the board was made by yip pair: Claude Code and Codex, each in a worktree and on a branch of its own, "
+     "side by side in a tmux session. Above stand the two with the open call between them; the head of the cord "
+     "points at the one who has the floor, and a click on it opens the call on the Board. Below, each has a pane: "
+     "what it is doing now, its model, how full its context is, where its worktree stands against the main checkout, "
+     "its place on the arc it posted, and the last things it was given, did and said. All of that is read from the "
+     "record each assistant keeps of its own conversation, on this workstation, and goes nowhere else. Only what a "
+     "record holds is shown: Codex records the size of its context window and how much of the plan's limits is used, "
+     "Claude Code records neither, and neither records that it waits for an approval. The room only shows; the "
+     "assistants take their work in their own panes. yip pair status prints the same in a terminal."}};
 // What F1 says of the Board that has no Line behind it.
 const char *const demo_help =
     "A demonstration board: three sample calls and no Line behind them. Started as yip switchboard, the board shows "
@@ -562,7 +573,7 @@ bool help_take_focus() {
 }
 // The text of the room on screen.
 View room_topic() {
-    return room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : room == RoomTeam ? Team : BoardRoom;
+    return room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : room == RoomTeam ? Team : room == RoomPair ? PairRoom : BoardRoom;
 }
 bool section(View v, const std::string &group) {
     switch (v) {
@@ -1844,7 +1855,8 @@ void note_form(DialogFooter &footer) {
 // The head of the phrase book: what F1 was pressed on. The text of a room
 // follows the room on screen; that of a dialog stays until F1 is pressed again.
 void help_about() {
-    if (help_topic == BoardRoom || help_topic == Roadmaps || help_topic == Frames || help_topic == Exchange || help_topic == Team)
+    if (help_topic == BoardRoom || help_topic == Roadmaps || help_topic == Frames || help_topic == Exchange || help_topic == Team ||
+        help_topic == PairRoom)
         help_topic = room_topic();
     ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
     divider();
@@ -1979,7 +1991,7 @@ void pane_body(View v, DialogFooter &footer) {
 bool job_of(View v, Job &job) {
     const auto &w = desk[v];
     // A room keeps its own work on its tab.
-    if (v == Help || v == Team || v == Roadmaps || v == Frames || v == Exchange || v == BoardRoom) return false;
+    if (v == Help || v == Team || v == Roadmaps || v == Frames || v == Exchange || v == BoardRoom || v == PairRoom) return false;
     if (w.action < 0 || w.action >= static_cast<int>(actions.size())) return false;
     const auto &action = actions[w.action];
     const auto &f = action.fields;
@@ -2369,8 +2381,9 @@ extern "C" void board_toggle_view(int i) {
 }
 extern "C" int board_views() {
     // The width is for the drawn rows an older PBX sends in place of data.
+    // The assistants of a pair are read while their room is on screen.
     return (desk[Broadcasts].open ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
-           (desk[WorkstationBays].open ? 8 : 0) | (100 << 8);
+           (desk[WorkstationBays].open ? 8 : 0) | (room == RoomPair ? 16 : 0) | (100 << 8);
 }
 extern "C" void board_help() {
     // In a dialog F1 explains the dialog, wherever the pointer rests.
@@ -2796,6 +2809,9 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     // What waits in the strip under the room is read once, before the room
     // is given its rows.
     jobs_refresh();
+    // A room that is no longer there, the Pair room on a Line that is no
+    // pair's, gives way to the Board.
+    if (!room_built(room)) enter_room(RoomBoard);
 
     bool quit = false;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1, 0));
@@ -2866,10 +2882,13 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             if (ImGui::MenuItem(mark(room == RoomRoadmaps, "Roadmaps").c_str(), "F4")) enter_room(RoomRoadmaps);
             if (live && ImGui::MenuItem(mark(room == RoomTeam, "Team").c_str(), "F5")) enter_room(RoomTeam);
             if (live && ImGui::MenuItem(mark(room == RoomFrames, "Frame room").c_str(), "F6")) enter_room(RoomFrames);
+            // On the Line of a pair F7 is the key of its room.
+            const bool paired = room_built(RoomPair);
+            if (paired && ImGui::MenuItem(mark(room == RoomPair, "Pair").c_str(), "F7")) enter_room(RoomPair);
             toggle_calls |= ImGui::MenuItem("  Fold Calls", "1");
             toggle_chat |= ImGui::MenuItem("  Fold Transcript", "2");
             if (live && ImGui::MenuItem(mark(dock_open, "Where everyone is").c_str())) toggle_dock();
-            if (live && ImGui::MenuItem("  Configuration", "F7")) board_toggle_view(Configuration);
+            if (live && ImGui::MenuItem("  Configuration", paired ? nullptr : "F7")) board_toggle_view(Configuration);
             if (!parked_jobs().empty() && ImGui::MenuItem("  Newest job", "F12")) board_jobs();
             reset_layout |= ImGui::MenuItem("  Reset layout");
             ImGui::EndMenu();
@@ -2894,6 +2913,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     if (room == RoomFrames) draw_frame_room(room_width, 2, static_cast<int>(pane_height));
     if (room == RoomExchange) draw_exchange_room(room_width, 2, static_cast<int>(pane_height));
     if (room == RoomTeam) draw_team_room(room_width, 2, static_cast<int>(pane_height));
+    if (room == RoomPair) draw_pair_room(room_width, 2, static_cast<int>(pane_height));
     if (live) draw_views(room_width, height);
     draw_phrase_book(width, 2, static_cast<int>(pane_height));
     // A key no form took in this frame is not kept for a later one.

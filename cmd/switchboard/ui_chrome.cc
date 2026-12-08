@@ -22,14 +22,15 @@ double said_until = 0;
 bool quit_asked = false;
 std::vector<bool> pane_stack;
 
-const char *const room_names[RoomCount] = {"Board", "Exchange", "Roadmaps", "Team", "Frame room"};
-const char *const room_keys[RoomCount] = {"F2", "F3", "F4", "F5", "F6"};
+const char *const room_names[RoomCount] = {"Board", "Exchange", "Roadmaps", "Team", "Frame room", "Pair"};
+const char *const room_keys[RoomCount] = {"F2", "F3", "F4", "F5", "F6", "F7"};
 const char *const room_hints[RoomCount] = {
     "Board — the calls on this Line, the conversation you selected, and who is on the Line.",
     "Exchange — the workstations of this Line with their Extensions, its open calls, and the Lines kept on this workstation.",
     "Arc — the road an assistant posted for its work. Stations are its stops; ◉ marks where it says it is now.",
     "Team — the workstations that share this Line through a Central Office.",
     "Frame room — where every wire of the exchange ends: each single command as a form, for repair and unusual setups.",
+    "Pair — Claude Code and Codex at work on this Line: what each is doing, as its own record of the conversation says.",
 };
 
 const ImVec4 clear_ink(0, 0, 0, 0);
@@ -107,8 +108,12 @@ std::string span_text(long long seconds) {
 }
 
 // The Exchange and the Team room show a Line and the Frame room runs
-// commands on one, so all three need a Line to be on.
-bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || ((r == RoomFrames || r == RoomExchange || r == RoomTeam) && live); }
+// commands on one, so all three need a Line to be on. The Pair room needs
+// the Line of a pair.
+bool room_built(Room r) {
+    if (r == RoomPair) return live && pair_known();
+    return r == RoomBoard || r == RoomRoadmaps || ((r == RoomFrames || r == RoomExchange || r == RoomTeam) && live);
+}
 
 void enter_room(Room r) {
     if (r >= 0 && r < RoomCount && room_built(r)) room = r;
@@ -329,8 +334,9 @@ void bottom_rows(int width, int height) {
                                         {"Enter", "Show it", "Phrase book — Enter leads to the room that shows the selected word.", phrase_show}};
         const bool book = phrase_has_keys();
         const Key *list = book ? book_keys : room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
-        // The Team room has no keys of its own: its page is a form.
-        const int count = book ? 3 : room == RoomTeam ? 0 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
+        // The Team room has no keys of its own: its page is a form. Nor has
+        // the Pair room, which only shows.
+        const int count = book ? 3 : room == RoomTeam || room == RoomPair ? 0 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
         for (int i = 0; i < count; ++i) {
             // A key is on the bar while it does something.
             if (list[i].press == open_note && !note_possible()) continue;
