@@ -88,6 +88,10 @@ int rows_below(int height);
 // The line above the key bar explains the thing under the pointer. A widget
 // calls hint() while it is hovered; the room's own line shows otherwise.
 void hint(const char *text);
+// What the keys selected in the room. The line says it while nothing is
+// under the pointer and nothing was just announced, and F1 leads to its
+// word as it does for the thing under the pointer.
+void hint_selected(const char *text);
 
 // Roadmaps: the dock on the Board and the room.
 extern bool dock_open;

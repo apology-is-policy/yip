@@ -15,7 +15,7 @@ std::string pbx_lamp, trunk_lamp, trunk_text;
 
 namespace {
 
-std::string hint_text, said;
+std::string hint_text, selected_text, said;
 // What the hint line named under the pointer in the last frame.
 std::string pointed;
 double said_until = 0;
@@ -115,6 +115,7 @@ void enter_room(Room r) {
 }
 
 void hint(const char *text) { hint_text = text; }
+void hint_selected(const char *text) { selected_text = text; }
 
 const std::string &pointed_term() { return pointed; }
 
@@ -244,19 +245,23 @@ void bottom_rows(int width, int height) {
     auto *top = ImGui::GetForegroundDrawList();
     const bool hint_row = height >= 20;
     if (jobs_row(height)) draw_jobs(width, height - (hint_row ? 3 : 2));
+    // The thing the line is about: the one under the pointer, or else, when
+    // nothing was just announced, the one the keys selected.
+    const bool told = ImGui::GetTime() < said_until;
+    const std::string about = !hint_text.empty() ? hint_text : told ? "" : selected_text;
     if (hint_row) {
-        // With nothing under the pointer the line says what the board has
-        // just told the operator, for a few seconds, and then what has the
+        // With nothing to be about the line says what the board has just
+        // told the operator, for a few seconds, and then what has the
         // keyboard: the phrase book, or the room.
-        const std::string whole = !hint_text.empty() ? hint_text : ImGui::GetTime() < said_until ? said : phrase_has_keys() ? phrase_hint() : room_hints[room];
+        const std::string whole = !about.empty() ? about : told ? said : phrase_has_keys() ? phrase_hint() : room_hints[room];
         const float y = static_cast<float>(height - 2);
-        // Where the thing under the pointer has a word in the phrase book,
+        // Where that thing has a word in the phrase book,
         // the end of the line says that F1 leads to it, unless F1 would do
         // something else: close the book, or explain the dialog that has
         // the keyboard. The explanation comes first: on a line without the
         // width for both, it stands alone.
-        const size_t named = hint_text.find(" — ");
-        const std::string word = named == std::string::npos ? "" : hint_text.substr(0, named);
+        const size_t named = about.find(" — ");
+        const std::string word = named == std::string::npos ? "" : about.substr(0, named);
         const int cue = !word.empty() && phrase_knows(word) && !phrase_has_keys() && !dialog_has_keys() ? 3 + cells(word) : 0;
         const bool with_cue = cue && cells(whole) + 2 + cue <= width - 5;
         if (with_cue) {
@@ -275,10 +280,11 @@ void bottom_rows(int width, int height) {
         }
     }
     {
-        const size_t named = hint_text.find(" — ");
-        pointed = named == std::string::npos ? "" : hint_text.substr(0, named);
+        const size_t named = about.find(" — ");
+        pointed = named == std::string::npos ? "" : about.substr(0, named);
     }
     hint_text.clear();
+    selected_text.clear();
     const float bar = static_cast<float>(height - 1);
     top->AddRectFilled(ImVec2(0, bar), ImVec2(static_cast<float>(width - 1), bar), back_bar);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));

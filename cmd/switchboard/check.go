@@ -2433,6 +2433,13 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if wanted := C.GoString(C.board_kept_wanted()); wanted != "mira" {
 		return fmt.Errorf("the card of mira asks for the folder of %q", wanted)
 	}
+	// What the keys selected is pointed at while nothing is under the
+	// pointer: the line above the key bar says what it is and what Enter
+	// does, and its end says that F1 leads to the word.
+	hintOf := func(grid string) string { return strings.TrimRight(strings.Split(grid, "\n")[42], " ") }
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Extension — one assistant's seat on a Line. Enter opens the roadmap it posted.") || !strings.HasSuffix(hint, "  F1 Extension") {
+		return fmt.Errorf("the hint line does not say what the keys selected: %q\n%s", hint, grid)
+	}
 	// A reading made for another Extension does not appear on this card.
 	stale := room
 	stale.Kept = &boardKept{Extension: "juno", Files: room.Kept.Files}
@@ -2451,8 +2458,25 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := shows(grid, "the card of a profile seat", "HOLDS", "WHAT YIP KEEPS"); err != nil {
 		return err
 	}
+	// It posted no roadmap, so Enter is not promised one.
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Extension — one assistant's seat on a Line. Its card says where it works and what it is in.") {
+		return fmt.Errorf("the hint line promises a roadmap of an Extension that posted none: %q", hint)
+	}
+	// F1 opens the book at the word. While the book has the keyboard the
+	// line is the book's; closed, the selection is pointed at again.
+	C.board_help()
+	if book := p.settle(); !strings.Contains(book, "╡Phrase book ╞") || !strings.Contains(book, "▸ Extension ") || strings.Contains(hintOf(book), "one assistant's seat") {
+		return fmt.Errorf("F1 on an Extension the keys selected did not open the book at its word\n%s", book)
+	}
+	C.board_help()
+	if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — ") || !strings.HasSuffix(hint, "  F1 Extension") {
+		return fmt.Errorf("the selection is not pointed at after the book closed: %q", hint)
+	}
 	p.key(262, 0)
 	grid = p.settle()
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Cord — an open call between two Extensions. Enter opens it on the Board.") || !strings.HasSuffix(hint, "  F1 Cord") {
+		return fmt.Errorf("the hint line does not say that a cord is selected: %q", hint)
+	}
 	if err := lacks(grid, "the card of a cord", "╡Cord ╞", "an open call between two Extensions", "otto owes the next turn", "Turns", "Last entry", "[ Open on the Board ]"); err != nil {
 		return err
 	}
@@ -2609,8 +2633,41 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	C.board_room(1)
 	p.settle()
-	if err := press("mira ①"); err != nil {
+	// A selection made with a click is not pointed at once the pointer has
+	// left it: the line is the room's again. One made with the keys is, but
+	// not under a dialog, which has the keyboard then.
+	if err := press("otto ①"); err != nil {
 		return err
+	}
+	if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Exchange — ") {
+		return fmt.Errorf("a clicked selection is still pointed at with the pointer away: %q", hint)
+	}
+	p.key(261, 0)
+	if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — ") {
+		return fmt.Errorf("the keys moved the selection and the line does not say so: %q", hint)
+	}
+	// When what was selected is gone, the card moves to the first Extension.
+	// Nobody selected that one, and it is not pointed at.
+	without := room
+	without.Extensions = []string{"juno", "otto"}
+	without.Jacks = []boardJack{room.Jacks[0], room.Jacks[2]}
+	applySnapshot(without, "0007-scheduler")
+	if moved := p.settle(); !strings.HasPrefix(hintOf(moved), " ▪ Exchange — ") || !strings.Contains(moved, "more than 3 minutes ago") {
+		return fmt.Errorf("the card moved by itself and the line points at where it went\n%s", moved)
+	}
+	applySnapshot(room, "0007-scheduler")
+	p.settle()
+	p.key(262, 0)
+	p.settle()
+	p.key(0, 'n')
+	if under := p.settle(); !strings.Contains(under, "╡Create a Line ╞") || strings.Contains(hintOf(under), "Extension — ") {
+		return fmt.Errorf("the selection is pointed at under a dialog\n%s", under)
+	}
+	p.key(27, 0)
+	p.key(27, 0)
+	// The keys left mira selected, and pointed at.
+	if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — one assistant's seat on a Line. Enter opens the roadmap it posted.") {
+		return fmt.Errorf("the selection is not pointed at after the dialog closed: %q", hint)
 	}
 	if err := press("[ Remove… ]"); err != nil {
 		return err
@@ -2632,6 +2689,10 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	C.board_toggle_view(8)
 	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Remove agent · reviewed · to apply") {
 		return fmt.Errorf("a reviewed removal is not on the row of jobs\n%s", grid)
+	}
+	// What the board has just said comes before what the keys selected.
+	if !strings.HasPrefix(hintRow(grid), " ▪ Parked — ") {
+		return fmt.Errorf("the selection hides what the board has just said: %q", hintRow(grid))
 	}
 	// The row of jobs takes a row from the room, and this card is longer than
 	// its pane. Its buttons stand under it and do not scroll away with it.
