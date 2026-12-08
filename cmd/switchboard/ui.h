@@ -146,6 +146,13 @@ bool phrase_key(int code, unsigned int rune);
 bool phrase_can_show();
 void phrase_show();
 const char *phrase_hint();
+// F1 on a single thing. The hint line names what the pointer is on; where
+// that name is a word of the book, the book opens at the word.
+bool phrase_knows(const std::string &term);
+void phrase_point(const std::string &term);
+// The name of the thing under the pointer when the hint line was last drawn.
+// Empty with nothing under it.
+const std::string &pointed_term();
 
 // Jobs: work that was begun in a dialog and left unfinished. The dialog keeps
 // it while it is closed, and it waits in a strip above the hint line. A

@@ -16,6 +16,8 @@ std::string pbx_lamp, trunk_lamp, trunk_text;
 namespace {
 
 std::string hint_text, said;
+// What the hint line named under the pointer in the last frame.
+std::string pointed;
 double said_until = 0;
 bool quit_asked = false;
 std::vector<bool> pane_stack;
@@ -113,6 +115,8 @@ void enter_room(Room r) {
 }
 
 void hint(const char *text) { hint_text = text; }
+
+const std::string &pointed_term() { return pointed; }
 
 void announce(const std::string &text) {
     said = text;
@@ -244,11 +248,21 @@ void bottom_rows(int width, int height) {
         // With nothing under the pointer the line says what the board has
         // just told the operator, for a few seconds, and then what has the
         // keyboard: the phrase book, or the room.
-        const std::string text =
-            fit(!hint_text.empty() ? hint_text : ImGui::GetTime() < said_until ? said : phrase_has_keys() ? phrase_hint() : room_hints[room],
-                width - 5);
-        const size_t dash = text.find(" — ");
+        const std::string whole = !hint_text.empty() ? hint_text : ImGui::GetTime() < said_until ? said : phrase_has_keys() ? phrase_hint() : room_hints[room];
         const float y = static_cast<float>(height - 2);
+        // Where the thing under the pointer has a word in the phrase book,
+        // the end of the line says that F1 leads to it. The explanation
+        // comes first: on a line without the width for both, it stands alone.
+        const size_t named = hint_text.find(" — ");
+        const std::string word = named == std::string::npos ? "" : hint_text.substr(0, named);
+        const int cue = !word.empty() && phrase_knows(word) && !phrase_has_keys() ? 3 + cells(word) : 0;
+        const bool with_cue = cue && cells(whole) + 2 + cue <= width - 5;
+        if (with_cue) {
+            top->AddText(ImVec2(static_cast<float>(width - 2 - cue), y), fore_yellow, "F1");
+            top->AddText(ImVec2(static_cast<float>(width - 2 - cue + 3), y), fore_muted, word.c_str());
+        }
+        const std::string text = fit(whole, width - 5);
+        const size_t dash = text.find(" — ");
         top->AddText(ImVec2(0, y), fore_muted, "▪");
         if (dash == std::string::npos) {
             top->AddText(ImVec2(2, y), fore_muted, text.c_str());
@@ -257,6 +271,10 @@ void bottom_rows(int width, int height) {
             top->AddText(ImVec2(2, y), fore_blue, term.c_str());
             top->AddText(ImVec2(2.f + cells(term), y), fore_muted, text.c_str() + dash);
         }
+    }
+    {
+        const size_t named = hint_text.find(" — ");
+        pointed = named == std::string::npos ? "" : hint_text.substr(0, named);
     }
     hint_text.clear();
     const float bar = static_cast<float>(height - 1);

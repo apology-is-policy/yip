@@ -2553,6 +2553,99 @@ func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw fun
 	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
 		return fmt.Errorf("the phrase book did not close\n%s", grid)
 	}
+
+	// F1 on a single thing. The hint line names what the pointer is on.
+	// Where that name is a word of the book, the end of the line says that
+	// F1 leads to it, and the book opens with the word chosen.
+	hover := func(x, y int) string {
+		draw(input{x: x, y: y})
+		return draw(input{x: x, y: y})
+	}
+	x, y = cellOf(grid, "Line test-live-line")
+	if x < 0 {
+		return fmt.Errorf("the header does not name the Line\n%s", grid)
+	}
+	grid = hover(x+7, y)
+	if hint := strings.TrimRight(row(grid, 42), " "); !strings.HasPrefix(hint, " ▪ Line — a named meeting place for assistants.") || !strings.HasSuffix(hint, "  F1 Line") {
+		return fmt.Errorf("the hint line does not say that F1 leads to the word: %q\n%s", hint, grid)
+	}
+	C.board_help()
+	grid = p.settle()
+	if err := gridLacks(grid, "the phrase book after F1 on the Line", "╡Phrase book ╞", "The calls of the Line on the board", "▸ Line "); err != nil {
+		return err
+	}
+	if strings.Contains(grid, "▸ Call") {
+		return fmt.Errorf("F1 on the Line chose the first word of the book\n%s", grid)
+	}
+	// While the book has the keyboard F1 closes it, so the line promises
+	// nothing, whatever the pointer is on.
+	if hint := row(hover(x+7, y), 42); !strings.Contains(hint, "Line — a named meeting place") || strings.Contains(hint, "F1") {
+		return fmt.Errorf("the hint line promises a word while F1 would close the book: %q", hint)
+	}
+	C.board_help()
+	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
+		return fmt.Errorf("F1 on the book did not close it\n%s", grid)
+	}
+	// A thing without a word of its own: no promise, and the book opens at
+	// its first word.
+	x, y = cellOf(grid, "Board")
+	if hint := row(hover(x+2, y), 42); y != 1 || !strings.Contains(hint, "Board — the calls on this Line") || strings.Contains(hint, "F1") {
+		return fmt.Errorf("the hint line promises a word for the tab of the Board: %q", hint)
+	}
+	C.board_help()
+	if grid = p.settle(); !strings.Contains(grid, "▸ Call") {
+		return fmt.Errorf("F1 on a thing without a word did not open the book at its top\n%s", grid)
+	}
+	C.board_help()
+	p.settle()
+	// F1 in a dialog explains the dialog, and chooses the word all the same.
+	C.board_toggle_view(6)
+	grid = p.settle()
+	x, y = cellOf(grid, "Line test-live-line")
+	if y != 0 || !strings.Contains(grid, "╡Add Extension ╞") {
+		return fmt.Errorf("Add Extension did not open under the header\n%s", grid)
+	}
+	hover(x+7, y)
+	C.board_help()
+	if err := gridLacks(p.settle(), "the phrase book after F1 in a dialog", "╡Phrase book ╞", "Choose the assistant and the name"); err != nil {
+		return err
+	}
+	// The text of the dialog is long: the frames after the first scroll to
+	// the word.
+	if grid = p.settle(); !strings.Contains(grid, "▸ Line ") {
+		return fmt.Errorf("F1 in a dialog with the pointer on the Line did not bring the word into view\n%s", grid)
+	}
+	C.board_help()
+	for i := 0; i < 3 && strings.Contains(p.settle(), "╡Add Extension ╞"); i++ {
+		p.key(27, 0)
+	}
+	if grid = p.settle(); strings.Contains(grid, "╡Add Extension ╞") || strings.Contains(grid, "Phrase book") || strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("the dialog and the book did not close, or left a job\n%s", grid)
+	}
+	// On 80 columns the explanation has the line to itself, and the word is
+	// further down than the book shows at first: it is brought into view.
+	screen.SetSize(80, 24)
+	grid = p.settle()
+	x, y = cellOf(grid, "Line test-live-line")
+	if x < 0 {
+		return fmt.Errorf("80 columns: the header does not name the Line\n%s", grid)
+	}
+	grid = hover(x+7, y)
+	if hint := row(grid, 22); !strings.Contains(hint, "Line — a named meeting place") || strings.Contains(hint, "F1") {
+		return fmt.Errorf("80 columns: the hint line gives its width to the promise: %q\n%s", hint, grid)
+	}
+	// The book comes up at its top; the frames after that scroll to the word.
+	C.board_help()
+	p.settle()
+	if grid = p.settle(); !strings.Contains(grid, "▸ Line ") || strings.Contains(grid, "The calls of the Line on the board") {
+		return fmt.Errorf("80 columns: the word F1 was pressed on is not in view\n%s", grid)
+	}
+	p.key(27, 0)
+	screen.SetSize(160, 44)
+	draw(input{x: 80, y: 20})
+	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
+		return fmt.Errorf("the phrase book did not close\n%s", grid)
+	}
 	return nil
 }
 
