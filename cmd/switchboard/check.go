@@ -5,6 +5,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,7 +13,14 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+const checkOperator = "check-operator"
+
 func check() error {
+	// The board is started with a name for whoever sits at it. The check gives
+	// one of its own, so that what it reads does not depend on who runs it.
+	if err := os.Setenv("YIP_SWITCHBOARD_BY", checkOperator); err != nil {
+		return err
+	}
 	screen := tcell.NewSimulationScreen("UTF-8")
 	if err := screen.Init(); err != nil {
 		return err
@@ -1223,7 +1231,7 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 	p.key(0, 'r')
 	grid = p.settle()
 	for _, want := range []string{"╡Note as operator ╞", "First live call", "test-peer ⇄ another-peer", "─ What will happen ─",
-		"a note in call first, marked as from operator", "the floor stays where it is", "[ Review ▸  F9 ]"} {
+		"a note in call first, marked as from " + checkOperator, "the floor stays where it is", "[ Review ▸  F9 ]"} {
 		if !strings.Contains(grid, want) {
 			return fmt.Errorf("the note dialog lacks %q\n%s", want, grid)
 		}
@@ -1267,7 +1275,7 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 		return fmt.Errorf("Apply submitted form %d with %q, %q, %q", index, C.GoString(C.board_value(0)), C.GoString(C.board_value(1)), C.GoString(C.board_value(3)))
 	}
 	if args, body, err := actions[note].arguments([]string{"test-live-line", "first", "", "bring quiet rebar"}); err != nil || body != "bring quiet rebar" ||
-		strings.Join(args, " ") != "switchboard --note --line test-live-line --call first" {
+		strings.Join(args, " ") != "switchboard --note --line test-live-line --call first --by "+checkOperator {
 		return fmt.Errorf("the note runs %q with %q: %v", args, body, err)
 	}
 	// A note that was added does not stay in the field to be added twice.
@@ -1369,7 +1377,8 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 	_, happen := cellOf(grid, "─ What will happen ─")
 	_, runs := cellOf(grid, "─ This runs ─")
 	if happen < 0 || runs <= happen || !strings.Contains(grid, "yip switchboard --note --line test-live-line --call first") ||
-		!strings.Contains(grid, "a note in call first, marked as from operator") || !strings.Contains(grid, "Call › Note as operator… (r)") {
+		!strings.Contains(grid, "--by "+checkOperator) || !strings.Contains(grid, "a note in call first, marked as from "+checkOperator) ||
+		!strings.Contains(grid, "Call › Note as operator… (r)") {
 		return fmt.Errorf("the Frame room does not show what a note will do\n%s", grid)
 	}
 	p.key(27, 0)
