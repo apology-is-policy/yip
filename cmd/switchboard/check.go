@@ -1835,6 +1835,22 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if err = noStrip(grid, "after the plan was cancelled"); err != nil {
 		return err
 	}
+
+	// Line status stands at the right once the Transcript keeps 56 columns
+	// beside it. One column short of that it stands under Calls.
+	screen.SetSize(131, 44)
+	grid = p.settle()
+	if top := rowsOf(grid)[2]; !strings.Contains(top, "╡Calls ╞") || !strings.Contains(top, "╡Transcript ╞") || strings.Contains(top, "╡Line status ╞") ||
+		!strings.Contains(grid, " ╔═╡█╞══╡Line status ╞") {
+		return fmt.Errorf("131 columns do not put Line status under Calls\n%s", grid)
+	}
+	screen.SetSize(132, 44)
+	grid = p.settle()
+	if top := rowsOf(grid)[2]; !strings.Contains(top, "╡Calls ╞") || !strings.Contains(top, "╡Transcript ╞") || !strings.Contains(top, "╡Line status ╞") {
+		return fmt.Errorf("132 columns do not put Line status at the right\n%s", grid)
+	}
+	screen.SetSize(160, 44)
+	p.settle()
 	return nil
 }
 
@@ -1908,6 +1924,18 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := shows(grid, "the Exchange", "An old matter", "ROUTE", "PBX · quay", "CENTRAL OFFICE", "RELAY", "TRUNK", "╤"); err != nil {
 		return err
 	}
+	// A narrower terminal has no width for the name of the third button: it
+	// says Trunk there, and the frame cuts no button.
+	screen.SetSize(108, 44)
+	narrow := p.settle()
+	if err := lacks(narrow, "the Exchange at 108 columns", "[ + Add Extension  F8 ]  [ + New Line  n ]  [ Trunk…  t ]  "); err != nil {
+		return err
+	}
+	if err := shows(narrow, "the Exchange at 108 columns", "Bring this Line onto a Trunk…  t"); err != nil {
+		return err
+	}
+	screen.SetSize(160, 44)
+	grid = p.settle()
 	// The card begins with the first Extension. It leaves out what the Line does not say.
 	if err := lacks(grid, "the card of an Extension the Line knows little of", "╡Extension ╞", "one assistant's seat on a Line", "Workstation", "this one",
 		"more than 3 minutes ago", "[ Settings… ]", "[ Remove… ]"); err != nil {

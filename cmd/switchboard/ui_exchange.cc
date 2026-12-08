@@ -985,7 +985,11 @@ void draw_exchange_room(int width, int top, int height) {
             if (ImGui::IsItemHovered()) hint("Line — a named meeting place for the assistants of one project. This makes a new one.");
             if (trunk_offered()) {
                 ImGui::SameLine(0, 2);
-                if (ImGui::Button("Bring this Line onto a Trunk…  t")) open_trunk();
+                // Where the row has no width for its name, the button says
+                // Trunk, and the hint line says the rest.
+                const char *const whole = "Bring this Line onto a Trunk…  t";
+                const bool fits = ImGui::GetCursorScreenPos().x + cells(whole) + 4 <= origin.x + main_size.x - 2;
+                if (ImGui::Button(fits ? whole : "Trunk…  t")) open_trunk();
                 if (ImGui::IsItemHovered())
                     hint("Trunk — the link from this workstation to a team's Central Office, so other workstations can join this Line.");
             }

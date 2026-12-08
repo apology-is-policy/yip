@@ -2388,7 +2388,9 @@ extern "C" void board_close() {
 // under it, and the Line's status.
 static void draw_board_room(int width, float pane_height, bool toggle_calls, bool toggle_chat, float wheel) {
     const float left = std::min(36, std::max(18, width / 3));
-    const bool status_right = live && width >= 112;
+    // Line status stands at the right once the Transcript keeps 56 columns
+    // beside it; on a narrower terminal it stands under Calls.
+    const bool status_right = live && width >= 132;
     const bool status_below = live && !status_right && pane_height >= 14;
     const float status_width = status_right ? 38 : left;
     // Whole rows: a pane of nine and a half rows is drawn with nine, and one
