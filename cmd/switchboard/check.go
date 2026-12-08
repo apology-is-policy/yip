@@ -161,6 +161,9 @@ func check() error {
 	if err := checkInk(menuX, 0, 0xffff97); err != nil {
 		return err
 	}
+	if err := checkDemoBook(draw); err != nil {
+		return err
+	}
 	opened := click(menuX+1, 0)
 	if menuX < 0 || !strings.Contains(opened, "Quit") {
 		return fmt.Errorf("Switchboard menu did not open\n%s", opened)
@@ -438,6 +441,9 @@ func check() error {
 		return err
 	}
 	if err := checkExchange(screen, live, draw, click); err != nil {
+		return err
+	}
+	if err := checkPhraseBook(screen, live, draw, click); err != nil {
 		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
@@ -1758,5 +1764,286 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	applySnapshot(live, "first")
 	p.settle()
+	return nil
+}
+
+// The cell where a text begins at or right of a column, or -1, -1.
+func cellFrom(grid, label string, from int) (int, int) {
+	for y, row := range strings.Split(grid, "\n") {
+		cells := []rune(row)
+		if len(cells) <= from {
+			continue
+		}
+		if i := strings.Index(string(cells[from:]), label); i >= 0 {
+			return from + utf8.RuneCountInString(string(cells[from:])[:i]), y
+		}
+	}
+	return -1, -1
+}
+
+func gridLacks(grid, what string, wants ...string) error {
+	for _, want := range wants {
+		if !strings.Contains(grid, want) {
+			return fmt.Errorf("%s lacks %q\n%s", what, want, grid)
+		}
+	}
+	return nil
+}
+
+func gridShows(grid, what string, nots ...string) error {
+	for _, not := range nots {
+		if strings.Contains(grid, not) {
+			return fmt.Errorf("%s shows %q\n%s", what, not, grid)
+		}
+	}
+	return nil
+}
+
+// F1 on the board that has no Line: the phrase book lies over the room, says
+// what this board is, and leads to no room that the board does not have.
+func checkDemoBook(draw func(input) string) error {
+	p := boardProbe{draw}
+	before := p.settle()
+	C.board_help()
+	grid := p.settle()
+	if err := gridLacks(grid, "the phrase book of the demonstration board", "╡Phrase book ╞", "A demonstration board: three sample calls",
+		"WORDS USED HERE", "▸ Call", "Esc Close", "Phrase book — the words of this board"); err != nil {
+		return err
+	}
+	// 90 columns are too few for the room and the book side by side.
+	if x, y := cellOf(grid, "╡Phrase book ╞"); x != 31 || y != 2 {
+		return fmt.Errorf("the phrase book of a narrow board begins at (%d,%d), want (31,2)\n%s", x, y, grid)
+	}
+	for i := 0; i < 4; i++ {
+		p.key(262, 0)
+	}
+	grid = p.settle()
+	if err := gridLacks(grid, "the fifth word of the demonstration board", "▸ Line"); err != nil {
+		return err
+	}
+	// The Exchange is the room of that word, and this board has none.
+	if err := gridShows(grid, "the key bar of a board without the Exchange", "Enter Show"); err != nil {
+		return err
+	}
+	p.key(13, 0)
+	if grid = p.settle(); C.board_room_current() != 0 || !strings.Contains(grid, "╡Phrase book ╞") {
+		return fmt.Errorf("Enter on a word without a room did something\n%s", grid)
+	}
+	p.key(27, 0)
+	if grid = p.settle(); grid != before {
+		return fmt.Errorf("Esc did not put the demonstration board back as it was\n%s", grid)
+	}
+	return nil
+}
+
+// The phrase book on a Line: beside the room on a wide terminal and over it on
+// a narrower one, with the keys it takes and the ones it leaves alone.
+func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	applySnapshot(live, "first")
+	closed := p.settle()
+	statusAt, _ := cellOf(closed, "╡Line status ╞")
+	if statusAt < 108 || strings.Contains(closed, "╡Phrase book ╞") {
+		return fmt.Errorf("the Board before F1: Line status at column %d\n%s", statusAt, closed)
+	}
+	row := func(grid string, y int) string { return strings.Split(grid, "\n")[y] }
+
+	// F1 on the Board. The book takes 52 columns and the room keeps 108.
+	C.board_help()
+	grid := p.settle()
+	if err := gridLacks(grid, "the phrase book on the Board", "╡Phrase book ╞", "The calls of the Line on the board", "WORDS USED HERE", "▸ Call",
+		"Note as operator", "OTHER WORDS ON THIS BOARD"); err != nil {
+		return err
+	}
+	if x, y := cellOf(grid, "╡Phrase book ╞"); x != 115 || y != 2 {
+		return fmt.Errorf("the phrase book begins at (%d,%d), want (115,2)\n%s", x, y, grid)
+	}
+	for y := 2; y < 42; y++ {
+		if cells := []rune(row(grid, y)); cells[107] != ' ' || cells[108] == ' ' {
+			return fmt.Errorf("row %d: the room and the book are not one column apart\n%s", y, grid)
+		}
+	}
+	if x, _ := cellOf(grid, "╡Line status ╞"); x < 0 || x >= 107 {
+		return fmt.Errorf("the Board did not make room for the phrase book: Line status at column %d\n%s", x, grid)
+	}
+	if err := gridLacks(row(grid, 43), "the key bar under the phrase book", "Esc Close", "↑↓ Word"); err != nil {
+		return err
+	}
+	// Call is a word of the room on screen, and the book does not hide the room.
+	if err := gridShows(row(grid, 43), "the key bar under the phrase book", "n p Call", "Enter Show"); err != nil {
+		return err
+	}
+	if !strings.Contains(row(grid, 42), "Phrase book — the words of this board and their meaning. Esc closes it.") {
+		return fmt.Errorf("the line above the key bar is not about the phrase book\n%s", grid)
+	}
+	// The letters of the room rest while the book has the keyboard.
+	p.key(0, 'r')
+	p.key(0, 'b')
+	if err := gridShows(p.settle(), "the Board under the phrase book", "╡Note as operator ╞", "╡Compose broadcast ╞"); err != nil {
+		return err
+	}
+	// A click selects a word, the arrows move on from it.
+	x, y := cellFrom(grid, "Floor", 108)
+	if x < 0 {
+		return fmt.Errorf("the phrase book lacks the word Floor\n%s", grid)
+	}
+	click(x+1, y)
+	if err := gridLacks(p.settle(), "a click on a word", "▸ Floor"); err != nil {
+		return err
+	}
+	for i := 0; i < 3; i++ {
+		p.key(262, 0)
+	}
+	grid = p.settle()
+	if err := gridLacks(grid, "three words further", "▸ Line", "Enter Show it on the board"); err != nil {
+		return err
+	}
+	// Enter leads to the room of the word. Beside the room the book stays,
+	// keeps the keyboard and the word, and says what the new room is.
+	p.key(13, 0)
+	grid = p.settle()
+	if C.board_room_current() != 1 {
+		return fmt.Errorf("Enter on Line did not lead to the Exchange\n%s", grid)
+	}
+	if err := gridLacks(grid, "the phrase book beside the Exchange", "╡Phrase book ╞", "The Line on the board as an exchange", "WORDS USED HERE", "▸ Line",
+		"Esc Close"); err != nil {
+		return err
+	}
+	if err := gridShows(row(grid, 43), "the key bar after Enter in the phrase book", "n New Line", "Enter Show"); err != nil {
+		return err
+	}
+	// Another room by its own key: the room takes the keyboard, and the book
+	// starts again at its top with the words of that room.
+	C.board_room(0)
+	grid = p.settle()
+	if err := gridLacks(grid, "the phrase book after F2", "╡Phrase book ╞", "The calls of the Line on the board", "▸ Call", "n p Call"); err != nil {
+		return err
+	}
+	if err := gridShows(row(grid, 43), "the key bar after F2", "Esc Close"); err != nil {
+		return err
+	}
+	// F1 gives the keyboard back to the book; F1 on the book closes it.
+	C.board_help()
+	if err := gridLacks(row(p.settle(), 43), "the key bar after F1 beside an open book", "Esc Close"); err != nil {
+		return err
+	}
+	C.board_help()
+	grid = p.settle()
+	if x, _ := cellOf(grid, "╡Line status ╞"); x != statusAt || strings.Contains(grid, "╡Phrase book ╞") {
+		return fmt.Errorf("F1 on the phrase book did not close it and give the room its columns back\n%s", grid)
+	}
+
+	// Esc closes the book and leads nowhere, whoever has the keyboard.
+	C.board_room(1)
+	p.settle()
+	C.board_help()
+	p.settle()
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 1 || strings.Contains(grid, "╡Phrase book ╞") {
+		return fmt.Errorf("Esc on the phrase book: room %d\n%s", int(C.board_room_current()), grid)
+	}
+	C.board_help()
+	p.settle()
+	C.board_room(2)
+	p.settle()
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 2 || strings.Contains(grid, "╡Phrase book ╞") {
+		return fmt.Errorf("Esc with the keyboard in the room did not close the phrase book first: room %d\n%s", int(C.board_room_current()), grid)
+	}
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 0 {
+		return fmt.Errorf("a second Esc did not lead back to the Board\n%s", grid)
+	}
+
+	// F1 on a dialog: the book is about the dialog, which moves left of it.
+	// Esc closes the book, then the dialog.
+	C.board_toggle_view(4)
+	grid = p.settle()
+	dialogAt, _ := cellOf(grid, "╡Configuration ╞")
+	C.board_help()
+	grid = p.settle()
+	if err := gridLacks(grid, "the phrase book on a dialog", "╡Phrase book ╞", "Manage local lines and agents", "WORDS USED HERE"); err != nil {
+		return err
+	}
+	if x, _ := cellOf(grid, "╡Configuration ╞"); dialogAt < 0 || x < 0 || x >= dialogAt || x+70 > 107 {
+		return fmt.Errorf("the dialog did not move left of the phrase book: column %d, before %d\n%s", x, dialogAt, grid)
+	}
+	p.key(27, 0)
+	if grid = p.settle(); strings.Contains(grid, "╡Phrase book ╞") || !strings.Contains(grid, "╡Configuration ╞") {
+		return fmt.Errorf("Esc on the phrase book of a dialog\n%s", grid)
+	}
+	p.key(27, 0)
+	if grid = p.settle(); strings.Contains(grid, "╡Configuration ╞") {
+		return fmt.Errorf("a second Esc did not close the dialog\n%s", grid)
+	}
+
+	// The end of the book: how the words fit together.
+	C.board_help()
+	p.settle()
+	for i := 0; i < 5; i++ {
+		p.key(264, 0)
+	}
+	if err := gridLacks(p.settle(), "the end of the phrase book", "▸ Switchboard", "HOW THEY FIT", "Extension ─┴─ PBX  this workstation", "║ Trunk", "Central Office  a team's server",
+		"Extension ─┬─ PBX  another workstation"); err != nil {
+		return err
+	}
+	// The book closes and does not fold: its frame has no minimizer, and a
+	// click where one would be changes nothing.
+	click(111, 2)
+	grid = p.settle()
+	if frame := string([]rune(row(grid, 2))[108:]); !strings.HasPrefix(frame, "╔══════╡Phrase book ╞═") || !strings.Contains(grid, "HOW THEY FIT") {
+		return fmt.Errorf("the frame of the phrase book\n%s", grid)
+	}
+	// The mark at the right end of its frame closes it.
+	closeAt, _ := cellFrom(grid, "╡●╞", 108)
+	click(closeAt+1, 2)
+	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
+		return fmt.Errorf("the phrase book did not close\n%s", grid)
+	}
+
+	// 120 columns: the book lies over the right of the room, which keeps its
+	// columns. A click on a pane under it does not bring the pane above it.
+	screen.SetSize(120, 36)
+	narrow := p.settle()
+	narrowStatus, _ := cellOf(narrow, "╡Line status ╞")
+	C.board_help()
+	grid = p.settle()
+	if x, y := cellOf(grid, "╡Phrase book ╞"); x != 61 || y != 2 {
+		return fmt.Errorf("the phrase book over the room begins at (%d,%d), want (61,2)\n%s", x, y, grid)
+	}
+	if !strings.HasPrefix(row(grid, 2), row(narrow, 2)[:len(string([]rune(row(narrow, 2))[:54]))]) {
+		return fmt.Errorf("the room moved under the phrase book\n%s", grid)
+	}
+	click(45, 20)
+	grid = p.settle()
+	if x, y := cellOf(grid, "╡Phrase book ╞"); x != 61 || y != 2 || []rune(row(grid, 20))[54] != '║' || !strings.Contains(row(grid, 35), "n p Call") {
+		return fmt.Errorf("a click on the Transcript under the phrase book\n%s", grid)
+	}
+	// Enter there closes the book to show the room, also for a word of this room.
+	C.board_help()
+	grid = p.settle()
+	if err := gridLacks(row(grid, 35), "the key bar of a phrase book over the room", "Esc Close", "Enter Show it on the board"); err != nil {
+		return err
+	}
+	p.key(13, 0)
+	grid = p.settle()
+	if x, _ := cellOf(grid, "╡Line status ╞"); C.board_room_current() != 0 || strings.Contains(grid, "╡Phrase book ╞") || x != narrowStatus {
+		return fmt.Errorf("Enter in a phrase book over the room did not close it\n%s", grid)
+	}
+	// 80 columns: the line above the key bar still says how to close it.
+	screen.SetSize(80, 24)
+	p.settle()
+	C.board_help()
+	grid = p.settle()
+	if !strings.Contains(grid, "╡Phrase book ╞") || !strings.Contains(row(grid, 22), "Esc closes it.") {
+		return fmt.Errorf("the phrase book on 80 columns\n%s", grid)
+	}
+	p.key(27, 0)
+	screen.SetSize(160, 44)
+	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
+		return fmt.Errorf("the phrase book did not close\n%s", grid)
+	}
 	return nil
 }

@@ -192,6 +192,18 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 assert extension_text('.mcp.json') and extension_text('its connection to Yip') and not extension_text('AGENTS.md')
                 (evidence/'exchange-room.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
                 shutil.rmtree(folder)
+                # F1 opens the phrase book beside the room, with what the room
+                # is and its words first. The arrow keys then choose a word and
+                # leave the room alone. Esc closes the book and leads nowhere.
+                os.write(master, b'\x1bOP')
+                wait_for(lambda: extension_text('╡Phrase book ╞') and extension_text('WORDS USED HERE') and extension_text('▸ Line'), 'the phrase book')
+                assert extension_text('The Line on the board as an exchange') and extension_text('Esc Close') and extension_text('╡Extension ╞')
+                os.write(master, b'\x1b[B')
+                wait_for(lambda: extension_text('▸ Extension'), 'the second word of the phrase book')
+                assert not extension_text('╡Cord ╞')
+                (evidence/'phrase-book.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                os.write(master, b'\x1b')
+                wait_for(lambda: not extension_text('╡Phrase book ╞') and extension_text('╡Exchange · isolated-ui-fixture ╞'), 'the phrase book closed')
                 for _ in range(8):
                     if extension_text('╡Cord ╞'):
                         break

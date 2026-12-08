@@ -44,7 +44,7 @@ struct PaneLayout {
     ImVec2 position, size;
 };
 void place_pane(PaneLayout &previous, ImVec2 position, ImVec2 size, bool toggle, const char *name);
-void pane_frame(const char *title, bool expanded, bool closable = false);
+void pane_frame(const char *title, bool expanded, bool closable = false, bool foldable = true);
 bool begin_pane(const char *name, ImGuiWindowFlags flags = 0, bool *open = nullptr);
 void clip_pane_content();
 void divider();
@@ -113,6 +113,29 @@ void open_trunk();
 void open_extension_settings(const std::string &name);
 void open_remove_extension(const std::string &name);
 void open_launch(const std::string &name);
+
+// The phrase book (F1): what F1 was pressed on, then the words of this board.
+// Whether it is open, and its topic, are kept with the dialogs.
+bool help_open();
+void help_close();
+// True once after F1 asked for the book: it then takes the keyboard.
+bool help_take_focus();
+// The text on what F1 was pressed on: a room or a dialog.
+void help_about();
+void draw_phrase_book(int width, int top, int height);
+// The columns the book takes from the room: none while it is closed, and
+// none where it lies over the room on a narrower terminal.
+int phrase_book_width(int width);
+// A flag for the Board's panes: while the book lies over the room, a click
+// on a pane does not bring it above the book.
+ImGuiWindowFlags under_book();
+// While the book has the keyboard it takes every key.
+bool phrase_has_keys();
+bool phrase_key(int code, unsigned int rune);
+// Enter in the book: the room that shows the chosen word.
+bool phrase_can_show();
+void phrase_show();
+const char *phrase_hint();
 
 // Calls as the rooms name them. A cord is an open call; its number is its
 // place among the calls of the Line, the same in every room.

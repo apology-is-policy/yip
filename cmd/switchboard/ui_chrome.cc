@@ -227,7 +227,9 @@ void room_tabs(int width) {
 void bottom_rows(int width, int height) {
     auto *top = ImGui::GetForegroundDrawList();
     if (rows_below(height) == 2) {
-        const std::string text = fit(hint_text.empty() ? room_hints[room] : hint_text, width - 5);
+        // With nothing under the pointer the line is about what has the
+        // keyboard: the phrase book, or the room.
+        const std::string text = fit(!hint_text.empty() ? hint_text : phrase_has_keys() ? phrase_hint() : room_hints[room], width - 5);
         const size_t dash = text.find(" — ");
         const float y = static_cast<float>(height - 2);
         top->AddText(ImVec2(0, y), fore_muted, "▪");
@@ -276,12 +278,18 @@ void bottom_rows(int width, int height) {
         static const Key exchange_keys[] = {{"↑↓", "Select", nullptr, nullptr}, {"Enter", "Open", nullptr, nullptr},
                                             {"F8", "Add Extension", nullptr, nullptr},
                                             {"n", "New Line", "Line — a named meeting place for the assistants of one project. This makes a new one.", open_create_line}};
-        const Key *list = room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
-        const int count = room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
+        // While the phrase book has the keyboard the keys of the room rest,
+        // and the bar holds the book's own.
+        static const Key book_keys[] = {{"Esc", "Close", nullptr, help_close}, {"↑↓", "Word", nullptr, nullptr},
+                                        {"Enter", "Show it on the board", "Phrase book — Enter leads to the room that shows the selected word.", phrase_show}};
+        const bool book = phrase_has_keys();
+        const Key *list = book ? book_keys : room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
+        const int count = book ? 3 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
         for (int i = 0; i < count; ++i) {
             // A key is on the bar while it does something.
             if (list[i].press == open_note && !note_possible()) continue;
-            if (list[i].press && !live) continue;
+            if (list[i].press == phrase_show && !phrase_can_show()) continue;
+            if (list[i].press && !live && !book) continue;
             const float need = static_cast<float>(cells(list[i].key) + 1 + cells(list[i].label) + 2);
             ImGui::SameLine(0, 2);
             if (ImGui::GetCursorPosX() + need > quit_at) break;
@@ -307,6 +315,7 @@ extern "C" void board_room(int index) { enter_room(static_cast<Room>(index)); }
 // Keys the room on screen takes for itself. The answer says whether it did.
 extern "C" int board_room_key(int code, unsigned int rune) {
     if (board_editing()) return 0;
+    if (phrase_key(code, rune)) return 1;
     return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ||
                    (room == RoomExchange && exchange_key(code, rune)) || (room == RoomBoard && board_letter(code, rune))
                ? 1
