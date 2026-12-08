@@ -1022,7 +1022,9 @@ void draw_exchange_room(int width, int top, int height) {
             if (ImGui::IsItemHovered()) hint("Extension — one assistant's seat on a Line. This adds one to the Line on the board.");
             // A button the row has no width for is left out, so that the
             // frame cuts none. Its key and the menu lead there all the same.
-            const auto fits = [&](const char *label) { return ImGui::GetCursorScreenPos().x + cells(label) + 4 <= origin.x + main_size.x - 2; };
+            // The row ends two cells before the frame, as it begins two after it.
+            const float end = origin.x + main_size.x - 4;
+            const auto fits = [&](const char *label) { return ImGui::GetCursorScreenPos().x + cells(label) + 4 <= end; };
             ImGui::SameLine(0, 2);
             const bool second = fits("+ New Line  n");
             if (second) {
@@ -1038,6 +1040,14 @@ void draw_exchange_room(int width, int top, int height) {
                 if (ImGui::Button(trunk)) open_trunk();
                 if (ImGui::IsItemHovered())
                     hint("Trunk — the link from this workstation to a team's Central Office, so other workstations can join this Line.");
+                ImGui::SameLine(0, 2);
+            }
+            // At the right end, where the row has the width: every command
+            // for Lines and Extensions.
+            const float right = end - (cells(advanced_label) + 4);
+            if (ImGui::GetCursorScreenPos().x <= right) {
+                ImGui::SetCursorScreenPos(ImVec2(right, y));
+                advanced_button(OfLines);
             }
         }
     }

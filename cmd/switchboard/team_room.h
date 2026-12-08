@@ -220,7 +220,10 @@ void team_stations(float width) {
     ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_muted));
     ImGui::TextWrapped("%s", trunk_lamp.empty() ? "This Line has no Trunk, and so no other workstations."
                                                 : "Of another workstation the board knows the Extensions the Trunk brings, and nothing more.");
+    ImGui::Dummy(ImVec2(1, 1));
+    ImGui::TextWrapped("%s", "Every single step of joining, hosting and keys is also a form in the Frame room, for repair and unusual setups.");
     ImGui::PopStyleColor();
+    advanced_button(OfTeam);
 }
 
 // ---------------------------------------------------------------- the room
