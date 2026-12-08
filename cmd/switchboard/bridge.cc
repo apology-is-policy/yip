@@ -420,7 +420,8 @@ const WindowSpec windows[] = {
      "can launch from any checkout. For a PBX Line, choose Codex or Claude and a workspace. Apply saves its private session. Launch assistant opens it in this terminal. Review shows the registration, provider files and launch command. "
      "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection. "
      "The dialog goes in four steps: the assistant and its Line, its workspace, the review, installed. Each page says which step it is. "
-     "Closed after its first page with work still to do, it waits among the jobs under the room."},
+     "Closed after its first page with work still to do, it waits among the jobs under the room. It keeps the Line it was begun for, "
+     "whichever Line is on the board, and names that Line on its pages."},
     {"Manage Lines", 76, 28,
      "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
      "Workstation PBX Lines are listed separately, including when a project Line has the same name. The Calls and Transcript panes follow your selection."},
@@ -469,7 +470,8 @@ const WindowSpec windows[] = {
      "Choose a registered extension on the active line. Inspect shows its saved settings and checkout. "
      "Local instructions preserve tracked guidance. Team instructions can be committed. Copy gives you the text to place yourself. "
      "Git exclusions are shared by linked worktrees. Review shows every block before you apply it. "
-     "Global Codex profiles have no checkout. Inspect a profile to get its instructions."},
+     "Global Codex profiles have no checkout. Inspect a profile to get its instructions. The dialog is for the Line on the board: opened for another Line, "
+     "it names that Line and offers to begin anew."},
     {"Bring this Line onto a Trunk", 94, 36,
      "Pair this workstation in Join a line first. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
      "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
@@ -503,8 +505,9 @@ const WindowSpec windows[] = {
      "Every form of the board stands here, on nine shelves. Open a shelf, or press / and type a word to find a form "
      "by its name, its command or what it does. The form at the right shows the command line it would run with the "
      "values it holds; Copy command puts that line on your clipboard. A form that only reads runs at once. Any other "
-     "shows its values once more under Review before Apply runs it. Esc leads from the form back to the list, and "
-     "from the list back to the Board."},
+     "shows its values once more under Review before Apply runs it. A review is for the Line that was on the board "
+     "when it was made: with another Line there it has no Apply. A form in which a dialog holds a job is named with "
+     "that job, and a button leads to it. Esc leads from the form back to the list, and from the list back to the Board."},
     {"Exchange", 0, 0,
      "The Line on the board as an exchange: each workstation is a cabinet, each Extension a jack in it, each open call "
      "a numbered cord between two jacks. A lamp says whether an Extension was in contact in the last three minutes, "
@@ -533,6 +536,9 @@ struct WindowState {
     bool watched = false, unseen = false;
     int action = -1, result_state = 0, footer_rows = 1;
     std::string result, result_seen;
+    // The Line that was on the board when the form was reviewed. A review
+    // is for that Line: with another one on the board there is no Apply.
+    std::string line;
     PaneLayout layout{};
 };
 WindowState desk[ViewCount];
@@ -580,8 +586,29 @@ int extension_task = 0;
 bool focus_extension_name = false, advance_extension = false, created_worktree = false;
 int settings_shortcut = 0, trunk_shortcut = 0;
 bool trunk_pending = false;
+// On a PBX Line an installed Extension waits to be started. Once the Line on
+// the board has shown it with a session, it has been.
+bool extension_started = false;
 std::map<std::string, std::array<char, 160>> trunk_names;
 bool pbx_label(const std::string &line);
+bool holds_job(View v);
+// A form is one set of values, whichever dialog shows it; the Frame room
+// shows every form. While a dialog holds a job in a form, another place that
+// chooses the same form shows these values and does not move them to the
+// Line on the board.
+bool held_by_another(View v, int index) {
+    for (int u = 0; u < ViewCount; ++u)
+        if (u != v && desk[u].action == index && holds_job(static_cast<View>(u))) return true;
+    return false;
+}
+// The Line a dialog's form was begun for. Empty for a form that names none.
+std::string form_line(View v) {
+    const auto &w = desk[v];
+    if (w.action < 0 || w.action >= static_cast<int>(actions.size())) return "";
+    for (const auto &f : actions[w.action].fields)
+        if (f.label == "Local line") return f.value.data();
+    return "";
+}
 void choose_action(View v, int index) {
     auto &w = desk[v];
     if (busy && v == result_owner)
@@ -618,13 +645,19 @@ void choose_action(View v, int index) {
         focus_extension_name = true;
         advance_extension = false;
         created_worktree = false;
+        extension_started = false;
         for (auto &f : actions[index].fields) { f.value.fill(0); f.checked = false; f.touched = false; }
     }
     w.action = index;
     w.reviewing = false;
     w.result.clear();
     w.result_state = 0;
+    // What the Frame room had reviewed of this form is void once a dialog
+    // takes the form: its values may change.
+    if (v != Frames && desk[Frames].action == index) desk[Frames].reviewing = false;
+    const bool kept = held_by_another(v, index);
     for (auto &f : actions[index].fields) {
+        if (kept) break;
         if (!f.value[0] && f.label == "Private relay host folder")
             std::snprintf(f.value.data(), f.value.size(), "~/.yip-ldr/relay-host");
         if (!f.value[0] && f.label == "Private operator setup folder")
@@ -640,21 +673,51 @@ void choose_action(View v, int index) {
             std::snprintf(f.value.data(), f.value.size(), "%s", live_line.c_str());
     }
 }
-// A dialog that holds a job is shown as it was left: the keys and the menus
-// that open it lead back to the work in it. A caller that fills in values of
-// its own asks for a fresh form.
-bool holds_job(View v);
-void launch_form(View v, const char *label, bool fresh = false) {
-    if (!fresh && desk[v].action >= 0 && actions[desk[v].action].label == label && holds_job(v)) {
+// A dialog holds one job at most, and only its own buttons and the drop mark
+// of its job end that job. A dialog that holds a job is shown as it was
+// left: the keys and the menus that open it lead back to the work in it.
+// Asked for another form, or for a fresh one by a caller with values of its
+// own, it shows the job all the same, and the hint line says what is in the
+// way. The answer says whether the form was begun anew: only then may the
+// caller fill it in.
+bool job_of(View v, Job &job);
+// What the hint line was told is in the way, and the dialog that holds it.
+// The word is taken back once that dialog holds no job. A result that waited
+// to be read is no job once its dialog shows it: that word stands while the
+// dialog is open.
+std::string blocked_word;
+View blocked_view = ViewCount;
+bool blocked_by_result = false;
+void say_in_the_way(View v, const Job &job, const char *way_out) {
+    const std::string name = job_name(job);
+    if (job.mark == 1) blocked_word = "In the way — " + name + " is still working in this dialog. Ask again when it has ended.";
+    else if (job.mark >= 2) blocked_word = "In the way — " + name + " had a result that was not read. This dialog shows it now; ask again after it.";
+    else blocked_word = "In the way — " + name + " · " + job.state + " is still in this dialog. " + way_out;
+    blocked_view = v;
+    blocked_by_result = job.mark >= 2;
+    announce(blocked_word);
+}
+bool launch_form(View v, const char *label, bool fresh = false) {
+    Job job;
+    if (desk[v].action >= 0 && job_of(v, job)) {
+        const std::string line = form_line(v);
+        if (fresh || actions[desk[v].action].label != label)
+            say_in_the_way(v, job, "Finish it or drop it from the row first.");
+        // Extension settings and the Trunk say so themselves, in the dialog.
+        else if (v != WorkspaceSettings && v != Trunk && !line.empty() && line != live_line)
+            announce("Still here — " + job_name(job) + " was begun for another Line than the one on the board. Finish it or drop it from the row to begin one here.");
         present(v);
-        return;
+        return false;
     }
+    present(v);
+    // A task of the dialog that still runs keeps its form.
+    if (busy && result_owner == v) return false;
     for (int i = 0; i < (int)actions.size(); ++i)
         if (actions[i].label == label && section(v, actions[i].group)) {
             choose_action(v, i);
-            break;
+            return true;
         }
-    present(v);
+    return false;
 }
 const char *choice_label(const Field &f, const char *value) {
     if (f.label == "Assistant" || f.label == "Runtime") {
@@ -672,10 +735,13 @@ const char *choice_label(const Field &f, const char *value) {
     }
     return value;
 }
-void choice(Field &f, const std::vector<std::string> &items) {
+// A value that the list does not hold gives way to the first of the list. A
+// Line is kept: after every task the board knows for a moment only the Line
+// it shows, and a form must not move to that Line by being drawn.
+void choice(Field &f, const std::vector<std::string> &items, bool keep = false) {
     if (items.empty())
         return;
-    if (std::find(items.begin(), items.end(), std::string(f.value.data())) == items.end())
+    if (std::find(items.begin(), items.end(), std::string(f.value.data())) == items.end() && !(keep && f.value[0]))
         std::snprintf(f.value.data(), f.value.size(), "%s", items.front().c_str());
     label_open("##choice");
     if (ImGui::BeginCombo("##choice", choice_label(f, f.value.data()))) {
@@ -712,7 +778,7 @@ void field_warning(Field &f, int kind, ImVec2 position) {
 }
 
 void extension_control(Field &f, const char *label, const std::vector<std::string> &options = {},
-                       int name_kind = NAME_NONE) {
+                       int name_kind = NAME_NONE, bool keep = false) {
     const auto gap = field_gap();
     ImGui::PushID(label);
     form_label(label);
@@ -720,7 +786,7 @@ void extension_control(Field &f, const char *label, const std::vector<std::strin
         label_focus();
         ImGui::InputText("##value", f.value.data(), f.value.size());
     } else
-        choice(f, options);
+        choice(f, options, keep);
     field_warning(f, name_kind, gap);
     ImGui::PopID();
 }
@@ -855,6 +921,26 @@ struct DialogFooter {
 
 bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
 bool happen_box(int index, float width, bool gap_above = true);
+// A form in which another dialog holds a job is that dialog's while it does:
+// here it is named, with a way to the job, and its fields are not drawn. The
+// answer says whether that is so.
+bool held_elsewhere(View v, int index, DialogFooter &footer, bool shortcut) {
+    Job job;
+    for (int u = 0; u < ViewCount; ++u) {
+        if (u == v || desk[u].action != index || !job_of(static_cast<View>(u), job)) continue;
+        ImGui::Dummy(ImVec2(1, 1));
+        ImGui::TextWrapped("%s holds this form now: %s · %s. Open the job to go on with it, or drop it from the row under the room to use the form here.",
+                           windows[u].title, job_name(job).c_str(), job.state.c_str());
+        footer.add("Open the job ▸", [u] { resume_job(u); }, shortcut);
+        return true;
+    }
+    return false;
+}
+// A review is for the Line that was on the board when it was made. With
+// another Line on the board it is shown, and there is no Apply.
+void reviewed_elsewhere(const std::string &line) {
+    ImGui::TextWrapped("This was reviewed with the Line %s on the board. Put that Line on the board to apply it, or go back and review it for the Line you see.", line.c_str());
+}
 // Add Extension goes in four steps. A worktree that is created on the way
 // belongs to the review: it is made between the two reviews of that step.
 const int extension_steps = 4;
@@ -894,7 +980,7 @@ void extension_form(DialogFooter &footer) {
         begin_form({"Line", "Coding assistant", "Name others will call"});
         auto lines = known_lines;
         lines.insert(lines.end(), pbx_lines.begin(), pbx_lines.end());
-        extension_control(f[EXT_LINE], "Line", lines);
+        extension_control(f[EXT_LINE], "Line", lines, NAME_NONE, true);
         extension_control(f[EXT_ASSISTANT], "Coding assistant", {"claude", "codex", "agy"});
         if (focus_extension_name) {
             ImGui::SetKeyboardFocusHere();
@@ -913,7 +999,8 @@ void extension_form(DialogFooter &footer) {
         break;
     }
     case ExtensionPage::Workspace: {
-        extension_heading(std::string("Workspace for ") + f[EXT_NAME].value.data(), fore_yellow);
+        // The Line was chosen a page ago, and may not be the one on the board.
+        extension_heading(std::string("Workspace for ") + f[EXT_NAME].value.data() + " on " + f[EXT_LINE].value.data(), fore_yellow);
         divider();
         std::vector<std::string> places = {"This folder", "Another folder", "New worktree"};
         const std::string assistant = f[EXT_ASSISTANT].value.data();
@@ -965,7 +1052,7 @@ void extension_form(DialogFooter &footer) {
     }
     case ExtensionPage::WorktreeReady:
         extension_heading("Worktree created", fore_green);
-        ImGui::TextWrapped("Workspace for %s: %s", f[EXT_NAME].value.data(), f[EXT_FOLDER].value.data());
+        ImGui::TextWrapped("Workspace for %s on %s: %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data(), f[EXT_FOLDER].value.data());
         footer.add("Edit settings", [&w] {
             created_worktree = false;
             extension_page = ExtensionPage::Workspace;
@@ -975,6 +1062,7 @@ void extension_form(DialogFooter &footer) {
         break;
     case ExtensionPage::Review:
         extension_heading(new_tree ? "Review worktree" : "Review Extension", fore_yellow);
+        ImGui::TextColored(fore_blue, "%s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
         if (created_worktree)
             ImGui::TextColored(fore_green, "Worktree created: %s", f[EXT_FOLDER].value.data());
         divider();
@@ -993,11 +1081,7 @@ void extension_form(DialogFooter &footer) {
             footer.task("Launch assistant", EXT_LAUNCH, AddAgent);
         else footer.task("Run Doctor", EXT_DOCTOR, AddAgent);
         if (!pbx_label(live_line) && live_line == f[EXT_LINE].value.data()) {
-            footer.add("Extension settings", [&f] {
-                launch_form(WorkspaceSettings, "Extension settings", true);
-                auto &name = actions[desk[WorkspaceSettings].action].fields[1].value;
-                std::snprintf(name.data(), name.size(), "%s", f[EXT_NAME].value.data());
-            });
+            footer.add("Extension settings", [&f] { open_extension_settings(f[EXT_NAME].value.data()); });
         }
         footer.add("Add another Extension", [&w] { choose_action(AddAgent, w.action); });
         // Esc keeps the dialog as it is, for the assistant to be started
@@ -1019,6 +1103,17 @@ void extension_form(DialogFooter &footer) {
         ImGui::PopStyleColor();
     }
 }
+// Extension settings and the Trunk are for the Line on the board. A dialog
+// that was opened for another Line does nothing until that Line is back, or
+// until the operator begins anew: its values, and a review of them, belong
+// to the other Line. The answer says whether that is so.
+bool other_line(View v, DialogFooter &footer) {
+    const std::string line = form_line(v);
+    if (line == live_line) return false;
+    ImGui::TextWrapped("This dialog was opened for the Line %s, which is not on the board now. Put that Line on the board to go on, or begin anew for the Line you see.", line.c_str());
+    footer.add("Begin for this Line", [v] { choose_action(v, desk[v].action); });
+    return true;
+}
 void workspace_settings_form(DialogFooter &footer) {
     auto &w = desk[WorkspaceSettings];
     auto &f = actions[w.action].fields;
@@ -1028,16 +1123,15 @@ void workspace_settings_form(DialogFooter &footer) {
         ImGui::TextWrapped("%s", w.result.c_str());
         return;
     }
+    // The Line comes before the review: what was reviewed for one Line is
+    // not offered while another is on the board.
+    if (other_line(WorkspaceSettings, footer)) return;
     if (w.reviewing) {
         ImGui::TextColored(fore_yellow, "Review settings for %s", f[1].value.data());
         divider();
         ImGui::TextWrapped("%s", w.result.c_str());
         footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
         footer.task("Apply settings (F10)", EXT_APPLY, WorkspaceSettings, shortcut == 10);
-        return;
-    }
-    if (live_line != f[0].value.data()) {
-        ImGui::TextWrapped("The active line has changed. Open Extension settings from Manage Agents on the desired line.");
         return;
     }
     ImGui::TextColored(fore_yellow, "Local line · %s", f[0].value.data());
@@ -1072,11 +1166,7 @@ void trunk_form(DialogFooter &footer) {
     auto &f = actions[w.action].fields;
     const int shortcut = trunk_shortcut;
     trunk_shortcut = 0;
-    if (live_line != f[0].value.data()) {
-        ImGui::TextWrapped("The active Line changed. Reopen this window from Manage Lines for the new Line.");
-        footer.add("Use active Line", [&w] { choose_action(Trunk, w.action); });
-        return;
-    }
+    if (other_line(Trunk, footer)) return;
     ImGui::TextColored(fore_yellow, "Local Line · %s", f[0].value.data());
     divider();
     if (busy && result_owner == Trunk) { ImGui::TextWrapped("%s", w.result.c_str()); return; }
@@ -1344,7 +1434,7 @@ Field *form_fields(View v, Action &action, bool summary) {
             else if (field.label == "Registered Extension" && !launchable_extensions.empty())
                 choice(field, launchable_extensions);
             else if (field.label == "Local line" && !known_lines.empty())
-                choice(field, known_lines);
+                choice(field, known_lines, true);
             else
                 ImGui::InputTextWithHint("##value", hint, field.value.data(), field.value.size());
             ImGui::PopStyleColor();
@@ -1384,6 +1474,8 @@ void config_form(View v, DialogFooter &footer) {
                 if (label != (attached_dir.empty() ? "Send PBX broadcast" : "Send Trunk broadcast")) continue;
             } else if (label == "Send PBX broadcast" || label == "Send Trunk broadcast") continue;
         }
+        // A note as operator has a dialog of its own, which alone holds its form.
+        if (v == Configuration && (actions[i].label == "Note as operator" || actions[i].label == "Signed note as operator")) continue;
         if (section(v, actions[i].group) &&
             (v != ManageAgents || (actions[i].label == "Launch PBX Extension") == pbx_label(live_line))) {
             options.push_back(i);
@@ -1393,7 +1485,9 @@ void config_form(View v, DialogFooter &footer) {
     }
     if (options.empty())
         return;
-    if (std::find(options.begin(), options.end(), w.action) == options.end())
+    // A job that the dialog holds stays, also where the Line on the board
+    // does not offer its form: its review names the Line it is for.
+    if (std::find(options.begin(), options.end(), w.action) == options.end() && !holds_job(v))
         choose_action(v, options.front());
     if (v == AddAgent) { extension_form(footer); return; }
     if (v == WorkspaceSettings) { workspace_settings_form(footer); return; }
@@ -1442,6 +1536,8 @@ void config_form(View v, DialogFooter &footer) {
         ImGui::TextColored(fore_yellow, "%s", action.label.c_str());
         divider();
     }
+    const bool elsewhere = reviewing && w.line != live_line;
+    if (elsewhere) reviewed_elsewhere(w.line);
     action_guide(action);
     // A dialog with one thing to type has the keyboard in that field at once.
     if (v == CreateLine && w.focus) focus_first_field = true;
@@ -1470,11 +1566,15 @@ void config_form(View v, DialogFooter &footer) {
             }, shortcut != 0);
         } else if (reviewing) {
             footer.add("Back", [&w] { w.reviewing = false; });
-            footer.add("Apply (F10)", run, shortcut == 10);
+            if (!elsewhere) footer.add("Apply (F10)", run, shortcut == 10);
         } else {
             footer.add("Review (F9)", [&w, invalid_name] {
-                if (invalid_name) invalid_name->touched = true;
-                else w.reviewing = true;
+                if (invalid_name) {
+                    invalid_name->touched = true;
+                    return;
+                }
+                w.reviewing = true;
+                w.line = live_line;
             }, shortcut == 9);
         }
     }
@@ -1530,7 +1630,8 @@ void config_form(View v, DialogFooter &footer) {
                 else if (action.label == "Declare workstation actor")
                     next_label = "Connect local seat";
             }
-            if (next_label) footer.form("Next step", v, next_label);
+            // A review of the step on screen comes before the next step.
+            if (next_label && !reviewing) footer.form("Next step", v, next_label);
         }
     }
 }
@@ -1573,6 +1674,8 @@ void guide_section(const char *title, const char *body) {
 // Line takes it as it is. One that runs through a relay wants it signed with
 // the operator's key. A PBX Line has no command for it.
 LiveCall note_call;
+// The Line of that call. Only the unsigned form has a field for it.
+std::string note_line;
 std::string note_needed;
 // A broadcast is a row among the calls. The snapshot names it in its route.
 bool is_broadcast(const LiveCall &call) { return call.route.rfind("Broadcast · ", 0) == 0; }
@@ -1586,7 +1689,16 @@ void open_note() {
     for (int i = 0; i < static_cast<int>(actions.size()); ++i) {
         if (actions[i].group != "Calls" || actions[i].label != label) continue;
         const auto &call = live_calls[selected_call];
-        const bool same = desk[Note].action == i && note_call.id == call.id;
+        // Two Lines may number their calls alike.
+        const bool same = desk[Note].action == i && note_call.id == call.id && note_line == live_line;
+        Job job;
+        if (!same && job_of(Note, job)) {
+            // A note that is written and not added is not thrown away for
+            // the sake of another call.
+            say_in_the_way(Note, job, "Add it or drop it from the row first.");
+            present(Note);
+            return;
+        }
         if (!same) choose_action(Note, i);
         for (auto &field : actions[i].fields) {
             // What was typed for another call does not follow to this one.
@@ -1595,6 +1707,7 @@ void open_note() {
             if (field.label == "Local line") std::snprintf(field.value.data(), field.value.size(), "%s", live_line.c_str());
         }
         note_call = call;
+        note_line = live_line;
         note_needed.clear();
         focus_field = "Message";
         present(Note);
@@ -1619,13 +1732,15 @@ void open_form_for(View v, const char *form, const char *field, const std::strin
     if (!live || (busy && result_owner == v)) return;
     const auto &w = desk[v];
     // A job that the dialog holds for the same thing is shown as it was left.
+    // The same name on another Line is another thing.
     bool same = w.action >= 0 && actions[w.action].label == form && holds_job(v);
     if (same) {
         same = false;
         for (const auto &f : actions[w.action].fields) same = same || (f.label == field && value == f.value.data());
+        const std::string line = form_line(v);
+        same = same && (line.empty() || line == live_line);
     }
-    launch_form(v, form, !same);
-    if (same || w.action < 0 || actions[w.action].label != form) return;
+    if (!launch_form(v, form, !same)) return;
     for (auto &f : actions[w.action].fields)
         if (f.label == field) std::snprintf(f.value.data(), f.value.size(), "%s", value.c_str());
 }
@@ -1670,11 +1785,14 @@ void note_form(DialogFooter &footer) {
     ImGui::SameLine(0, 0);
     ImGui::TextColored(state_color(note_call), " · %s", call_state(note_call).c_str());
     divider();
-    for (const auto &field : action.fields)
-        if (field.label == "Local line" && live_line != field.value.data()) {
-            ImGui::TextWrapped("The Line on the board changed. Close this dialog, select a call of the Line you see now and press r.");
-            return;
-        }
+    if (!running && note_line != live_line) {
+        ImGui::TextWrapped("This note is for a call of the Line %s, which is not on the board now. Put that Line on the board to add it, or drop the note.", note_line.c_str());
+        footer.add("Drop this note", [&w] {
+            drop_job(Note);
+            w.open = false;
+        });
+        return;
+    }
     if (w.reviewing) ImGui::TextColored(fore_yellow, "%s", "Read it once more. Apply adds it to the call.");
     std::vector<std::string> labels;
     for (const auto &field : action.fields)
@@ -1833,7 +1951,7 @@ void pane_body(View v, DialogFooter &footer) {
         footer.form("Add Extension", AddAgent, "Add Extension");
         if (pbx_label(live_line)) {
             status_lines(live_topology, topology_colors, true);
-            if (!launchable_extensions.empty()) { divider(); config_form(v, footer); }
+            if (!launchable_extensions.empty() || holds_job(v)) { divider(); config_form(v, footer); }
             return;
         }
         footer.form("Extension settings", WorkspaceSettings, "Extension settings");
@@ -1843,7 +1961,7 @@ void pane_body(View v, DialogFooter &footer) {
         // The Exchange opens this dialog on the removal it asked for.
         if (unfold_removal) ImGui::SetNextItemOpen(true);
         unfold_removal = false;
-        if (!fold("Remove a local agent"))
+        if (!holds_job(v) && !fold("Remove a local agent"))
             return;
     }
     config_form(v, footer);
@@ -1884,7 +2002,7 @@ bool job_of(View v, Job &job) {
         case ExtensionPage::Installed:
             // On a PBX Line the assistant is started from here. The jack of
             // the Line on the board says when it has been.
-            if (pbx_label(line) && (line != live_line || extension_unstarted(name))) job.state = "installed · to start";
+            if (pbx_label(line) && !extension_started) job.state = "installed · to start";
             break;
         }
     } else if (v == Trunk) {
@@ -1909,7 +2027,14 @@ bool job_of(View v, Job &job) {
     } else if (w.reviewing) {
         job.state = "reviewed · to apply";
     }
-    if (busy && result_owner == v && w.watched) {
+    // A job that was begun for another Line than the one on the board says
+    // so. The Trunk names its Line as it is. A form without a Line of its
+    // own was reviewed for the Line that was on the board then.
+    std::string line = v == Note ? note_line : form_line(v);
+    if (line.empty() && w.reviewing) line = w.line;
+    if (v != Trunk && line != live_line) job.on = line;
+    // A task that was asked for and not yet taken up is as good as running.
+    if ((busy || submitted >= 0) && result_owner == v && w.watched) {
         job.state = "working";
         job.step.clear();
         job.mark = 1;
@@ -1918,7 +2043,8 @@ bool job_of(View v, Job &job) {
         job.state = w.result_state == 2 ? "failed · reason to read" : "done · result to read";
         job.step.clear();
         job.mark = w.result_state == 2 ? 3 : 2;
-        job.droppable = true;
+        // The PBX keeps a prepared plan whatever the board has read of it.
+        job.droppable = !(v == Trunk && trunk_pending);
     }
     return !job.state.empty();
 }
@@ -1959,7 +2085,23 @@ bool team_job(Job &job) {
     return true;
 }
 
+// After every task the board is given a Line without its jacks for a moment,
+// and an Extension that is not listed counts as not started. What the Line
+// has once shown is therefore kept.
+void watch_extension_start() {
+    const auto &w = desk[AddAgent];
+    if (extension_started || extension_page != ExtensionPage::Installed || w.action < 0) return;
+    const auto &f = actions[w.action].fields;
+    const std::string line = f[EXT_LINE].value.data();
+    extension_started = pbx_label(line) && line == live_line && !extension_unstarted(f[EXT_NAME].value.data());
+}
+
 std::vector<Job> jobs_now() {
+    watch_extension_start();
+    if (blocked_view != ViewCount && (blocked_by_result ? !desk[blocked_view].open : !holds_job(blocked_view))) {
+        withdraw(blocked_word);
+        blocked_view = ViewCount;
+    }
     std::vector<Job> all;
     Job job;
     for (int i = 0; live && i < ViewCount; ++i)
@@ -1991,6 +2133,16 @@ void drop_job(int view) {
     w.unseen = false;
     choose_action(v, w.action);
 }
+
+// The dialog that has the keyboard, or ViewCount.
+View focused_dialog() {
+    const auto *window = ImGui::GetCurrentContext()->NavWindow;
+    for (int i = 0; window && i < ViewCount; ++i)
+        if (i != Help && desk[i].open && window->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str()))
+            return static_cast<View>(i);
+    return ViewCount;
+}
+bool dialog_has_keys() { return focused_dialog() != ViewCount; }
 
 void draw_views(int width, int height) {
     for (int index = 0; index < ViewCount; ++index) {
@@ -2127,6 +2279,7 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
+    const bool was_watched = w.watched;
     if (busy) {
         w.watched = w.watched || w.open;
     } else {
@@ -2138,8 +2291,13 @@ extern "C" void board_result(const char *text, int state) {
         for (auto &field : actions[w.action].fields)
             if (field.label == "Message") field.value.fill(0);
     }
-    if (result_owner == Trunk && !busy)
-        trunk_pending = state == 0 && extension_task == EXT_INSPECT && w.result.find("\nPending plan ") != std::string::npos;
+    // Status says whether the PBX keeps a prepared plan. Resuming it,
+    // cancelling it or connecting ends it. Anything else, the local archive
+    // or a review, leaves what Status said.
+    if (result_owner == Trunk && !busy && state == 0) {
+        if (extension_task == EXT_INSPECT) trunk_pending = w.result.find("\nPending plan ") != std::string::npos;
+        else if (extension_task == TRUNK_RESUME || extension_task == TRUNK_CANCEL || extension_task == EXT_APPLY) trunk_pending = false;
+    }
     if ((result_owner == WorkspaceSettings || result_owner == Trunk) && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
     if (result_owner == AddAgent && !busy) {
         if (extension_task == EXT_NEXT) {
@@ -2156,6 +2314,11 @@ extern "C" void board_result(const char *text, int state) {
                     created_worktree = true;
                     extension_page = ExtensionPage::WorktreeReady;
                     w.result.clear();
+                    // The review that follows is one more task of the same
+                    // work: a dialog that was closed over the first is told
+                    // of the second, not of the worktree in between.
+                    w.unseen = false;
+                    w.watched = was_watched;
                     extension_submit(EXT_REVIEW);
                 } else extension_page = ExtensionPage::Installed;
             }
@@ -2209,15 +2372,13 @@ extern "C" int board_views() {
            (desk[WorkstationBays].open ? 8 : 0) | (100 << 8);
 }
 extern "C" void board_help() {
-    auto *window = ImGui::GetCurrentContext()->NavWindow;
-    for (int i = 0; window && i < ViewCount; ++i)
-        if (i != Help && desk[i].open &&
-            window->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
-            help_topic = static_cast<View>(i);
-            present(Help);
-            phrase_point(pointed_term());
-            return;
-        }
+    // In a dialog F1 explains the dialog, wherever the pointer rests.
+    const View dialog = focused_dialog();
+    if (dialog != ViewCount) {
+        help_topic = dialog;
+        present(Help);
+        return;
+    }
     // On the book itself F1 closes it. Anywhere else it opens the book on
     // the room on screen, and at the word of the thing under the pointer
     // where the hint line names one.
@@ -2384,14 +2545,20 @@ extern "C" void board_snapshot(const char *line, const char *error, const char *
     }
     if (live_line != line && desk[Compose].action >= 0) {
         auto &composer = desk[Compose];
-        // A reviewed draft belongs to the Line that was on screen.
+        // A reviewed draft belongs to the Line that was on screen. It does
+        // not follow to another Line, and the hint line says that it went.
+        if (composer.reviewing)
+            announce("Dropped — a broadcast that was reviewed for the Line " + live_line + " and not sent. A draft does not follow to another Line; compose it again here.");
         for (auto &field : actions[composer.action].fields) {
             field.value.fill(0);
             field.touched = false;
         }
-        composer.action = -1;
         composer.reviewing = false;
-        composer.result.clear();
+        // A result that was not read yet stays to be read.
+        if (!composer.unseen) {
+            composer.action = -1;
+            composer.result.clear();
+        }
     }
     live_line = line;
     live_error = error;
@@ -2739,12 +2906,23 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
 }
 
 extern "C" void board_team_assistant(const char *line, const char *name) {
-    if (!*line || !*name || (busy && result_owner == AddAgent)) return;
-    launch_form(AddAgent, "Add Extension", true);
+    if (!*line || !*name) return;
+    const std::string label = std::string("PBX · ") + line;
+    // A job that the dialog holds for this Extension is shown as it was
+    // left. One for another Extension is shown too, and is in the way: the
+    // Team room stays, so that its page can ask again.
+    bool same = false;
+    if (desk[AddAgent].action >= 0 && holds_job(AddAgent)) {
+        const auto &held = actions[desk[AddAgent].action].fields;
+        same = label == held[EXT_LINE].value.data() && std::string(name) == held[EXT_NAME].value.data();
+    }
+    if (!launch_form(AddAgent, "Add Extension", !same)) {
+        if (same && room == RoomTeam) enter_room(RoomBoard);
+        return;
+    }
     const int index = desk[AddAgent].action;
     if (index < 0) return;
     auto &fields = actions[index].fields;
-    const std::string label = std::string("PBX · ") + line;
     if (std::find(pbx_lines.begin(), pbx_lines.end(), label) == pbx_lines.end())
         pbx_lines.push_back(label);
     std::snprintf(fields[EXT_LINE].value.data(), fields[EXT_LINE].value.size(), "%s", label.c_str());

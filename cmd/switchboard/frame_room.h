@@ -246,13 +246,22 @@ void frame_form(float width, DialogFooter &footer) {
         focus_first_field = false;
         return;
     }
+    // A form in which a dialog holds a job is that dialog's while it does.
+    if (held_elsewhere(Frames, w.action, footer, shortcut != 0)) {
+        w.reviewing = false;
+        focus_first_field = false;
+        return;
+    }
     const bool summary = w.reviewing || running;
+    // A review is for the Line that was on the board when it was made.
+    const bool elsewhere = w.reviewing && w.line != live_line;
 
     ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_muted));
     action_guide(action, false);
     ImGui::PopStyleColor();
     divider();
-    if (w.reviewing) ImGui::TextColored(fore_yellow, "%s", "Check the values. Apply runs the command below.");
+    if (elsewhere) reviewed_elsewhere(w.line);
+    else if (w.reviewing) ImGui::TextColored(fore_yellow, "%s", "Check the values. Apply runs the command below.");
     std::vector<std::string> labels;
     for (const auto &field : action.fields)
         if (!field.checkbox) labels.push_back(field.label);
@@ -290,9 +299,13 @@ void frame_form(float width, DialogFooter &footer) {
         footer.add("Run (F10)", [ready, run] { if (ready()) run(); }, shortcut != 0);
     } else if (w.reviewing) {
         footer.add("Back", [&w] { w.reviewing = false; });
-        footer.add("Apply (F10)", run, shortcut == 10);
+        if (!elsewhere) footer.add("Apply (F10)", run, shortcut == 10);
     } else {
-        footer.add("Review (F9)", [&w, ready] { if (ready()) w.reviewing = true; }, shortcut == 9);
+        footer.add("Review (F9)", [&w, ready] {
+            if (!ready()) return;
+            w.reviewing = true;
+            w.line = live_line;
+        }, shortcut == 9);
     }
 
     ImGui::Dummy(ImVec2(1, 1));

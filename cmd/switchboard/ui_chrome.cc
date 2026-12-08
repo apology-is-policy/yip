@@ -251,11 +251,13 @@ void bottom_rows(int width, int height) {
         const std::string whole = !hint_text.empty() ? hint_text : ImGui::GetTime() < said_until ? said : phrase_has_keys() ? phrase_hint() : room_hints[room];
         const float y = static_cast<float>(height - 2);
         // Where the thing under the pointer has a word in the phrase book,
-        // the end of the line says that F1 leads to it. The explanation
-        // comes first: on a line without the width for both, it stands alone.
+        // the end of the line says that F1 leads to it, unless F1 would do
+        // something else: close the book, or explain the dialog that has
+        // the keyboard. The explanation comes first: on a line without the
+        // width for both, it stands alone.
         const size_t named = hint_text.find(" — ");
         const std::string word = named == std::string::npos ? "" : hint_text.substr(0, named);
-        const int cue = !word.empty() && phrase_knows(word) && !phrase_has_keys() ? 3 + cells(word) : 0;
+        const int cue = !word.empty() && phrase_knows(word) && !phrase_has_keys() && !dialog_has_keys() ? 3 + cells(word) : 0;
         const bool with_cue = cue && cells(whole) + 2 + cue <= width - 5;
         if (with_cue) {
             top->AddText(ImVec2(static_cast<float>(width - 2 - cue), y), fore_yellow, "F1");
