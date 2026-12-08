@@ -89,19 +89,22 @@ type Resource struct {
 	Disabled   bool    `json:"disabled,omitempty"`
 }
 
+// The resources of a line without a resources.json. Their descriptions say what
+// the names stand for and nothing about any one deployment: a line that needs
+// more says it in its own resources.json.
 var legacyResources = []Resource{
 	{
 		Name: "mac", Machine: "legacy-mac",
-		Desc: "the 8-core dev Mac -- ONE class covering builds, TLC, sanitizers, " +
-			"QEMU/HVF guests and the SMP gate. Includes the `thyla-gl` Parallels VM, " +
-			"whose 4 vCPUs are carved out of these same 8 cores rather than being " +
-			"separate hardware.",
+		Desc: "the development Mac -- ONE class covering everything that loads its " +
+			"cores: builds, test and sanitizer runs, emulators and virtual machines. " +
+			"A virtual machine on this Mac runs on these same cores, so it is part " +
+			"of this resource rather than separate hardware.",
 	},
 	{
 		Name: "pi", Machine: "legacy-pi",
-		Desc: "thyla-pi -- ARM64/KVM/V3D. Exclusive by necessity as well as by " +
-			"protocol: 4 GB RAM means one 2048 MiB guest at a time, and QEMU there " +
-			"is single-flight.",
+		Desc: "a second, smaller machine such as a Raspberry Pi. Exclusive by " +
+			"necessity as well as by protocol: it has the memory for one heavy job " +
+			"at a time.",
 	},
 }
 
