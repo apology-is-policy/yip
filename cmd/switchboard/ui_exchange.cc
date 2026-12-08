@@ -906,6 +906,12 @@ std::vector<Station> line_stations() {
     return all;
 }
 
+bool extension_unstarted(const std::string &name) {
+    for (const auto &j : jacks)
+        if (j.workstation.empty() && j.name == name) return j.state == "unset";
+    return true;
+}
+
 void line_office(std::string &address, long long &entry) {
     address = office.address;
     entry = office.entry;

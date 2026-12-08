@@ -12,6 +12,12 @@ std::vector<TeamField> team_fields;
 std::vector<std::pair<std::string, std::string>> team_buttons;
 std::string team_title, team_detail, team_error, team_copy, team_request;
 bool team_waiting = false, team_unlocked = false;
+// What the Go side says of the helper while the room is off screen: 0 it
+// does not run for a page that waits, 1 its page waits and it polls, 2 a
+// poll brought a page that no longer waits, 3 it was stopped while its page
+// waited. The title is that of the page that waited.
+int team_parked = 0;
+std::string team_parked_title;
 void team_wipe(std::string &s) {
     for (size_t i = 0; i < s.size(); ++i) s[i] = 0;
     s.clear();

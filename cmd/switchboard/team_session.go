@@ -39,6 +39,54 @@ type boardTeamSession struct {
 	lastInput  time.Time
 	nextPoll   time.Time
 	current    nativeTeamPage
+	// What the row of jobs says of the helper while its room is off screen.
+	parked int
+}
+
+// A page that names an action to poll is waiting for something outside the
+// board: a request, an approval. Its helper outlives the room, so that the
+// wait goes on while the operator works elsewhere; the row of jobs says so.
+const (
+	teamNotParked = iota
+	// The page waits and its helper polls. What was unlocked stays unlocked.
+	teamWaits
+	// A poll brought a page that no longer waits, or an error.
+	teamWaitOver
+	// The helper was stopped after ten minutes without input, or closed,
+	// while its page waited.
+	teamLockedWaiting
+)
+
+const teamIdle = 10 * time.Minute
+
+// What becomes of the helper while its room is off screen: whether it is
+// stopped, and what the row of jobs says then. A helper whose page does not
+// wait stops when the room is left, as it did when its window was closed.
+func teamAway(running, waits bool, parked int, idle, lock bool) (stop bool, next int) {
+	switch {
+	case lock:
+		return true, teamNotParked
+	case !running:
+		// Nothing runs: a lock that was noted stays noted until it is dropped.
+		if parked == teamLockedWaiting {
+			return false, teamLockedWaiting
+		}
+		return false, teamNotParked
+	case !waits && parked != teamWaitOver:
+		return true, teamNotParked
+	case idle:
+		return true, teamLockedWaiting
+	case parked == teamWaitOver:
+		return false, teamWaitOver
+	}
+	return false, teamWaits
+}
+
+func (t *boardTeamSession) park(state int) {
+	if t.parked != state {
+		t.parked = state
+		C.board_team_parked(C.int(state))
+	}
 }
 
 func (t *boardTeamSession) start() error {
@@ -84,9 +132,10 @@ func (t *boardTeamSession) stop() {
 	t.stdin = nil
 }
 func (t *boardTeamSession) touch(now time.Time) {
-	if t.stopHelper != nil && now.Sub(t.lastInput) >= 10*time.Minute {
-		t.stop()
-		showTeamPage(nativeTeamPage{})
+	// The next frame stops a helper that was idle for too long; this input
+	// comes after the fact and does not save it.
+	if t.stopHelper != nil && now.Sub(t.lastInput) >= teamIdle {
+		t.frame(nil, now)
 	}
 	t.lastInput = now
 }
@@ -115,20 +164,42 @@ func showTeamPage(p nativeTeamPage) {
 }
 func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 	action := C.GoString(C.board_team_command())
-	if C.board_team_visible() == 0 || action == "@lock" || t.stopHelper != nil && now.Sub(t.lastInput) >= 10*time.Minute {
-		if t.stopHelper != nil || action == "@lock" {
+	running := t.stopHelper != nil
+	idle := running && now.Sub(t.lastInput) >= teamIdle
+	if C.board_team_visible() != 0 {
+		t.park(teamNotParked)
+		if action == "@lock" || idle {
+			t.stop()
+			showTeamPage(nativeTeamPage{})
+			return
+		}
+	} else {
+		// A page with an error is not polled, so it does not wait.
+		waits := t.current.Poll != "" && t.current.Error == ""
+		stop, parked := teamAway(running, waits, t.parked, idle, action == "@lock")
+		if stop || action == "@lock" {
 			t.stop()
 			showTeamPage(nativeTeamPage{})
 		}
-		return
+		t.park(parked)
+		if stop || !running {
+			return
+		}
 	}
 	if t.reply != nil {
 		select {
 		case result := <-t.reply:
 			t.reply = nil
+			away := C.board_team_visible() == 0
 			if result.err != nil {
 				t.stop()
 				result.page = nativeTeamPage{Title: "Team administration", Error: "The private Team session closed. Reopen Team to unlock and resume."}
+				if away {
+					t.park(teamLockedWaiting)
+				}
+			} else if away && (result.page.Poll == "" || result.page.Error != "") {
+				// The wait is over, or stuck: the row of jobs asks for the operator.
+				t.park(teamWaitOver)
 			}
 			t.nextPoll = now.Add(5 * time.Second)
 			t.current = result.page
@@ -152,7 +223,9 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 		return
 	}
 	if action == "@copy" {
-		screen.SetClipboard([]byte(t.current.Copy))
+		if screen != nil {
+			screen.SetClipboard([]byte(t.current.Copy))
+		}
 		C.board_team_sent(0)
 		return
 	}

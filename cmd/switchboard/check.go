@@ -4,8 +4,10 @@ package main
 import "C"
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -440,6 +442,9 @@ func check() error {
 	if err := checkDialogs(screen, live, draw, click); err != nil {
 		return err
 	}
+	if err := checkJobs(screen, live, draw, click); err != nil {
+		return err
+	}
 	if err := checkExchange(screen, live, draw, click); err != nil {
 		return err
 	}
@@ -447,6 +452,9 @@ func check() error {
 		return err
 	}
 	if err := checkTeam(screen, live, draw, click); err != nil {
+		return err
+	}
+	if err := checkTeamWait(screen, live, draw, click); err != nil {
 		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
@@ -1403,6 +1411,433 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 	return nil
 }
 
+// Work that was begun in a dialog and left unfinished waits in a row under
+// the room. The check before this one left a note that was written and not
+// added: the row is there when this one begins.
+func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	applySnapshot(live, "first")
+	rowsOf := func(grid string) []string { return strings.Split(grid, "\n") }
+	// Esc leaves a text field first and closes the dialog then.
+	closeDialog := func(title string) (string, error) {
+		for i := 0; i < 3; i++ {
+			p.key(27, 0)
+			if grid := p.settle(); !strings.Contains(grid, "╡"+title+" ╞") {
+				return grid, nil
+			}
+		}
+		return "", fmt.Errorf("Esc did not close %s\n%s", title, p.settle())
+	}
+	// The row with the jobs is the third from the bottom, and the room ends
+	// above it. Without a job the room has that row.
+	stripOf := func(grid, want string) error {
+		rows := rowsOf(grid)
+		if !strings.HasPrefix(rows[41], " F12 Jobs  ") || !strings.Contains(rows[41], want) {
+			return fmt.Errorf("the row under the room lacks %q\n%s", want, grid)
+		}
+		if !strings.HasPrefix(rows[40], " ╚") || !strings.HasPrefix(rows[42], " ▪ ") || !strings.HasPrefix(rows[43], " F1 Help") {
+			return fmt.Errorf("the room, the hint line and the key bar are not around the jobs\n%s", grid)
+		}
+		return nil
+	}
+	noStrip := func(grid, when string) error {
+		rows := rowsOf(grid)
+		if strings.Contains(grid, "F12 Jobs") || !strings.HasPrefix(rows[41], " ╚") {
+			return fmt.Errorf("%s: a row of jobs is on screen, or the room did not take its row back\n%s", when, grid)
+		}
+		return nil
+	}
+	// The drop mark of the first job: the second cell after its text.
+	dropCell := func(grid string) (int, int) {
+		row := []rune(rowsOf(grid)[41])
+		for x := 11; x+2 < len(row); x++ {
+			if row[x] == ' ' && row[x+1] == ' ' {
+				return x + 1, 41
+			}
+		}
+		return -1, -1
+	}
+	hover := func(x, y int) string {
+		draw(input{x: x, y: y})
+		return draw(input{x: x, y: y})
+	}
+
+	const note = "① Note in First live call · written · not added"
+	grid := p.settle()
+	if err := stripOf(grid, note); err != nil {
+		return err
+	}
+	// F12 opens it as it was left, and the room has its row again.
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || !strings.Contains(grid, "again") {
+		return fmt.Errorf("F12 did not open the note that was left\n%s", grid)
+	}
+	if err := noStrip(grid, "with the note open"); err != nil {
+		return err
+	}
+	grid, err := closeDialog("Note as operator")
+	if err != nil {
+		return err
+	}
+	if err = stripOf(grid, note); err != nil {
+		return err
+	}
+	if hintRow := rowsOf(grid)[42]; !strings.Contains(hintRow, "Parked — Note in First live call waits in the row under the room. F12 or a click on it opens it again.") {
+		return fmt.Errorf("the hint line does not say where the note went\n%s", grid)
+	}
+	// Under the pointer a job says what it is and shows its drop mark.
+	x, y := cellOf(grid, "① Note in")
+	if grid = hover(x+3, y); !strings.Contains(rowsOf(grid)[42], "Job — Note in First live call: written · not added. A click opens it where you left it.") ||
+		!strings.Contains(rowsOf(grid)[41], "added ×") {
+		return fmt.Errorf("a job under the pointer does not explain itself\n%s", grid)
+	}
+	click(x+3, y)
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || !strings.Contains(grid, "again") {
+		return fmt.Errorf("a click on the job did not open it\n%s", grid)
+	}
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	// The drop mark forgets the job and what was typed for it.
+	dx, dy := dropCell(grid)
+	if grid = hover(dx, dy); !strings.Contains(rowsOf(grid)[42], "Drop — a click forgets Note in First live call and what was entered for it.") {
+		return fmt.Errorf("the drop mark at %d,%d does not explain itself\n%s", dx, dy, grid)
+	}
+	click(dx, dy)
+	grid = p.settle()
+	if err = noStrip(grid, "after the drop mark"); err != nil {
+		return err
+	}
+	if strings.Contains(rowsOf(grid)[42], "Parked") {
+		return fmt.Errorf("the hint line still speaks of a job that was dropped\n%s", grid)
+	}
+	p.key(0, 'r')
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || strings.Contains(grid, "again") {
+		return fmt.Errorf("a dropped note is still in its dialog\n%s", grid)
+	}
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	if err = noStrip(grid, "after an empty note"); err != nil {
+		return err
+	}
+
+	// Add Extension past its first page is a job. F8 leads back into it.
+	submit := func(key, task int, what string) error {
+		C.board_extension_shortcut(C.int(key))
+		p.settle()
+		if index := int(C.board_take_action()); index < 0 || actions[index].command != "@agent" || int(C.board_extension_task()) != task {
+			return fmt.Errorf("%s was not submitted", what)
+		}
+		return nil
+	}
+	C.board_toggle_view(6)
+	p.settle()
+	p.typeText("sable")
+	if err = submit(9, int(C.EXT_NEXT), "the name of the Extension"); err != nil {
+		return err
+	}
+	actionStatus("", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Workspace for sable") {
+		return fmt.Errorf("the Extension did not reach its workspace\n%s", grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, "① Add Extension sable · workspace to choose"); err != nil {
+		return err
+	}
+	C.board_toggle_view(6)
+	if grid = p.settle(); !strings.Contains(grid, "Workspace for sable") || strings.Contains(grid, "Name others will call") {
+		return fmt.Errorf("F8 did not lead back into the job\n%s", grid)
+	}
+	if err = submit(9, int(C.EXT_REVIEW), "the review"); err != nil {
+		return err
+	}
+	actionStatus("Create .mcp.json\nLaunch: claude", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Review Extension") {
+		return fmt.Errorf("the Extension did not reach its review\n%s", grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, "① Add Extension sable · reviewed · to apply"); err != nil {
+		return err
+	}
+	// A task goes on with its dialog closed. The row says so, and says when
+	// it ended; such a job cannot be dropped while it works.
+	C.board_jobs()
+	p.settle()
+	if err = submit(10, int(C.EXT_APPLY), "Apply"); err != nil {
+		return err
+	}
+	actionStatus("Add Extension…", true, false)
+	p.settle()
+	C.board_toggle_view(6)
+	grid = p.settle()
+	if err = stripOf(grid, "① Add Extension sable · "); err != nil {
+		return err
+	}
+	if !strings.Contains(rowsOf(grid)[41], "working") || !strings.Contains(rowsOf(grid)[42], "Still working — Add Extension sable goes on with its dialog closed.") {
+		return fmt.Errorf("a task behind a closed dialog is not on the row\n%s", grid)
+	}
+	dx, dy = dropCell(grid)
+	if grid = hover(dx, dy); strings.Contains(rowsOf(grid)[41], "×") || strings.Contains(rowsOf(grid)[42], "Drop —") {
+		return fmt.Errorf("a working job offers to be dropped\n%s", grid)
+	}
+	actionStatus("Launch: claude", false, false)
+	grid = p.settle()
+	if err = stripOf(grid, "① Add Extension sable · done · result to read"); err != nil {
+		return err
+	}
+	if !strings.Contains(rowsOf(grid)[42], "Done — Add Extension sable ended with its dialog closed. F12 or a click on it shows the result.") {
+		return fmt.Errorf("the hint line does not say that the task ended\n%s", grid)
+	}
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "Installed: sable on test-live-line") || !strings.Contains(grid, "[ Done ]") {
+		return fmt.Errorf("the job did not open on its result\n%s", grid)
+	}
+	// On a project Line nothing is left to do here: closed, it is no job,
+	// and F8 begins a new Extension.
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	if err = noStrip(grid, "after an Extension was installed on a project Line"); err != nil {
+		return err
+	}
+	C.board_toggle_view(6)
+	if grid = p.settle(); !strings.Contains(grid, "Name others will call") || strings.Contains(grid, "sable") {
+		return fmt.Errorf("F8 did not begin a new Extension\n%s", grid)
+	}
+	// A task that failed behind its closed dialog says so.
+	p.typeText("tern")
+	if err = submit(9, int(C.EXT_NEXT), "the second name"); err != nil {
+		return err
+	}
+	actionStatus("", false, false)
+	p.settle()
+	if err = submit(9, int(C.EXT_REVIEW), "the second review"); err != nil {
+		return err
+	}
+	actionStatus("Review…", true, false)
+	p.settle()
+	C.board_toggle_view(6)
+	p.settle()
+	actionStatus("no such folder", false, true)
+	grid = p.settle()
+	if err = stripOf(grid, "① Add Extension tern · failed · reason to read"); err != nil {
+		return err
+	}
+	if !strings.Contains(rowsOf(grid)[42], "Failed — Add Extension tern ended with its dialog closed.") {
+		return fmt.Errorf("the hint line does not say that the task failed\n%s", grid)
+	}
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "no such folder") || !strings.Contains(grid, "Workspace for tern") {
+		return fmt.Errorf("the failed job did not open on its reason\n%s", grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, "① Add Extension tern · workspace to choose"); err != nil {
+		return err
+	}
+	dx, dy = dropCell(grid)
+	click(dx, dy)
+	if err = noStrip(p.settle(), "after dropping the second Extension"); err != nil {
+		return err
+	}
+	C.board_toggle_view(6)
+	if grid = p.settle(); !strings.Contains(grid, "Name others will call") || strings.Contains(grid, "tern") {
+		return fmt.Errorf("a dropped Extension is still in its dialog\n%s", grid)
+	}
+	if _, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+
+	// On a PBX Line an installed Extension waits to be started, until the
+	// Line on the board says that it has a session. Done ends the job too.
+	names, free := cstrings("quay", "otto")
+	C.board_team_assistant(names[0], names[1])
+	free()
+	if grid = p.settle(); !strings.Contains(grid, "╡Add Extension ╞") || !strings.Contains(grid, "otto") {
+		return fmt.Errorf("the Extension of a PBX Line did not open\n%s", grid)
+	}
+	if C.board_editing() != 0 {
+		p.key(27, 0)
+	}
+	for _, step := range []struct {
+		key, task int
+		result    string
+	}{{9, int(C.EXT_NEXT), ""}, {9, int(C.EXT_REVIEW), "Register otto on quay"}, {10, int(C.EXT_APPLY), "Launch: claude"}} {
+		if err = submit(step.key, step.task, "a step of the PBX Extension"); err != nil {
+			return err
+		}
+		actionStatus(step.result, false, false)
+		p.settle()
+	}
+	if grid = p.settle(); !strings.Contains(grid, "Installed: otto on PBX · quay") || !strings.Contains(grid, "Launch assistant") || !strings.Contains(grid, "[ Done ]") {
+		return fmt.Errorf("the PBX Extension is not installed\n%s", grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	const start = "① Add Extension otto · installed · to start"
+	if err = stripOf(grid, start); err != nil {
+		return err
+	}
+	hosted := live
+	hosted.Line = pbxLabel + "quay"
+	hosted.Jacks = []boardJack{{Name: "otto", State: "unset"}}
+	applySnapshot(hosted, "first")
+	if err = stripOf(p.settle(), start); err != nil {
+		return fmt.Errorf("an Extension without a session: %w", err)
+	}
+	hosted.Jacks = []boardJack{{Name: "otto", State: "contact"}}
+	applySnapshot(hosted, "first")
+	if err = noStrip(p.settle(), "once the Extension has a session"); err != nil {
+		return err
+	}
+	hosted.Jacks = []boardJack{{Name: "otto", State: "unset"}}
+	applySnapshot(hosted, "first")
+	if err = stripOf(p.settle(), start); err != nil {
+		return err
+	}
+	C.board_jobs()
+	grid = p.settle()
+	x, y = cellOf(grid, "[ Done ]")
+	click(x+2, y)
+	grid = p.settle()
+	if strings.Contains(grid, "╡Add Extension ╞") {
+		return fmt.Errorf("Done left the dialog open\n%s", grid)
+	}
+	if err = noStrip(grid, "after Done"); err != nil {
+		return err
+	}
+	applySnapshot(live, "first")
+	p.settle()
+
+	// Two jobs keep the order they came in, and F12 opens the newest. A
+	// form that was reviewed and not applied is a job under its own name.
+	p.key(0, 'b')
+	p.settle()
+	if C.board_editing() != 0 {
+		p.key(27, 0)
+	}
+	C.board_extension_shortcut(9)
+	if grid = p.settle(); !strings.Contains(grid, "[ Apply ▸  F10 ]") {
+		return fmt.Errorf("the broadcast did not reach its review\n%s", grid)
+	}
+	if grid, err = closeDialog("Compose broadcast"); err != nil {
+		return err
+	}
+	const briefing = "① Send local briefing · reviewed · to apply"
+	if err = stripOf(grid, briefing); err != nil {
+		return err
+	}
+	p.key(0, 'r')
+	p.settle()
+	p.typeText("later")
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, briefing); err != nil {
+		return err
+	}
+	second := "② Note in First live call · written · not added"
+	if row := rowsOf(grid)[41]; !strings.Contains(row, second) || strings.Index(row, second) < strings.Index(row, briefing) {
+		return fmt.Errorf("the second job is not after the first\n%s", grid)
+	}
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || strings.Contains(grid, "╡Compose broadcast ╞") {
+		return fmt.Errorf("F12 did not open the newest job\n%s", grid)
+	}
+	if _, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	// A narrower terminal cuts the jobs, and a still narrower one counts
+	// those it has no width for. Under twelve rows there is no row for them.
+	screen.SetSize(80, 24)
+	grid = p.settle()
+	if row := rowsOf(grid)[21]; !strings.Contains(row, "① Send local briefi… · review…") || !strings.Contains(row, "② Note in First liv… · writte…") {
+		return fmt.Errorf("80 columns do not show both jobs, cut\n%s", grid)
+	}
+	// The Board keeps its panes where a very small terminal pushed them, so
+	// the smallest sizes are tried in a room whose panes are always placed.
+	screen.SetSize(160, 44)
+	C.board_room(1)
+	p.settle()
+	screen.SetSize(44, 16)
+	grid = p.settle()
+	if row := rowsOf(grid)[14]; !strings.Contains(row, "① Send local brief…  ") || !strings.Contains(row, "+1 more") || strings.Contains(row, "②") {
+		return fmt.Errorf("44 columns do not count the job they have no width for\n%s", grid)
+	}
+	screen.SetSize(80, 11)
+	if grid = p.settle(); strings.Contains(grid, "Jobs") {
+		return fmt.Errorf("eleven rows spend one on the jobs\n%s", grid)
+	}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	grid = p.settle()
+	for i := 0; i < 2; i++ {
+		dx, dy = dropCell(grid)
+		click(dx, dy)
+		grid = p.settle()
+	}
+	if err = noStrip(grid, "after dropping both jobs"); err != nil {
+		return err
+	}
+
+	// A plan for a Trunk that the PBX keeps is a job the board cannot drop.
+	C.board_toggle_view(18)
+	grid = p.settle()
+	x, y = cellOf(grid, "[ Status ]")
+	if !strings.Contains(grid, "╡Bring this Line onto a Trunk ╞") || x < 0 {
+		return fmt.Errorf("the Trunk dialog did not open\n%s", grid)
+	}
+	click(x+2, y)
+	p.settle()
+	if index := int(C.board_take_action()); index < 0 || actions[index].command != "@trunk" || C.board_extension_task() != C.EXT_INSPECT {
+		return fmt.Errorf("Status was not submitted")
+	}
+	actionStatus("Local routing\nPending plan 7f3a", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Resume pending plan") {
+		return fmt.Errorf("the Trunk dialog does not offer the pending plan\n%s", grid)
+	}
+	if grid, err = closeDialog("Bring this Line onto a Trunk"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, "① Trunk for test-live-line · plan prepared · to resume or cancel"); err != nil {
+		return err
+	}
+	dx, dy = dropCell(grid)
+	if grid = hover(dx, dy); strings.Contains(rowsOf(grid)[41], "×") {
+		return fmt.Errorf("a plan that the PBX keeps offers to be dropped\n%s", grid)
+	}
+	x, y = cellOf(grid, "① Trunk for")
+	click(x+3, y)
+	grid = p.settle()
+	x, y = cellOf(grid, "[ Cancel preparation ]")
+	if x < 0 {
+		return fmt.Errorf("the job did not open the Trunk dialog on its plan\n%s", grid)
+	}
+	click(x+2, y)
+	p.settle()
+	if index := int(C.board_take_action()); index < 0 || C.board_extension_task() != C.TRUNK_CANCEL {
+		return fmt.Errorf("Cancel preparation was not submitted")
+	}
+	actionStatus("Preparation ended. Local routing stays.", false, false)
+	p.settle()
+	if grid, err = closeDialog("Bring this Line onto a Trunk"); err != nil {
+		return err
+	}
+	if err = noStrip(grid, "after the plan was cancelled"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // The Exchange shows the Extensions of the Line as jacks in the cabinet of
 // their workstation, its open calls as cords, and the Lines kept on this
 // workstation. What is selected has a card at the right, and the buttons of
@@ -2229,5 +2664,218 @@ func checkTeam(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	showTeamPage(nativeTeamPage{})
 	C.board_team_sent(0)
 	p.settle()
+	return nil
+}
+
+// A page of the Team room that waits keeps its helper while the room is off
+// screen, and the row of jobs says so. The helper here is a script that
+// answers as the real one does: two pages that wait for a request, then one
+// that asks for the operator. The loop that the board runs is run by hand,
+// with a clock of its own.
+func checkTeamWait(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	applySnapshot(live, "first")
+	dir, err := os.MkdirTemp("", "yip-team-wait-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	helper := filepath.Join(dir, "helper")
+	const waiting = `{"Title":"Red card · spare-laptop","Detail":"Status  Issued","Poll":"refresh-card","Buttons":[{"ID":"refresh-card","Label":"Check for request"}],"Unlocked":true}`
+	const received = `{"Title":"Red card · spare-laptop","Detail":"Status  Request received","Buttons":[{"ID":"approve-card","Label":"Codes match"}],"Unlocked":true}`
+	script := "#!/bin/sh\nn=0\nwhile read -r line; do\n  n=$((n+1))\n  if [ \"$n\" -le 2 ]; then echo '" + waiting + "'; else echo '" + received + "'; fi\ndone\n"
+	if err = os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Now()
+	team := boardTeamSession{ctx: ctx, bin: helper, dir: dir, lastInput: now}
+	defer func() {
+		team.stop()
+		team.park(teamNotParked)
+		showTeamPage(nativeTeamPage{})
+		C.board_team_sent(0)
+		C.board_room(0)
+		p.settle()
+	}()
+	turn := func() string {
+		p.settle()
+		team.frame(screen, now)
+		return p.settle()
+	}
+	await := func(what string, done func() bool) error {
+		for i := 0; i < 500; i++ {
+			turn()
+			if team.reply == nil && done() {
+				return nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return fmt.Errorf("the helper did not answer: %s\n%s", what, p.settle())
+	}
+	rowsOf := func(grid string) []string { return strings.Split(grid, "\n") }
+	job := func(grid, state, said string) error {
+		rows := rowsOf(grid)
+		if !strings.HasPrefix(rows[41], " F12 Jobs  ① Red card · spare-laptop · ") || !strings.Contains(rows[41], state) {
+			return fmt.Errorf("the row under the room lacks the Team room's page with %q\n%s", state, grid)
+		}
+		if said != "" && !strings.Contains(rows[42], said) {
+			return fmt.Errorf("the hint line lacks %q\n%s", said, grid)
+		}
+		return nil
+	}
+	dropCell := func(grid string) int {
+		row := []rune(rowsOf(grid)[41])
+		for x := 11; x+2 < len(row); x++ {
+			if row[x] == ' ' && row[x+1] == ' ' {
+				return x + 1
+			}
+		}
+		return -1
+	}
+	hover := func(x, y int) string {
+		draw(input{x: x, y: y})
+		return draw(input{x: x, y: y})
+	}
+	// The room asks its helper for a page, and the page waits.
+	enter := func() error {
+		C.board_room(3)
+		if err := await("the page of the room", func() bool { return team.current.Poll == "refresh-card" }); err != nil {
+			return err
+		}
+		if grid := p.settle(); !strings.Contains(grid, "Red card · spare-laptop") || !strings.Contains(grid, "Check for request") || strings.Contains(grid, "F12 Jobs") {
+			return fmt.Errorf("the Team room does not show the page that waits, or lists it as a job\n%s", grid)
+		}
+		return nil
+	}
+	leave := func() (string, error) {
+		C.board_room(0)
+		grid := turn()
+		if team.stopHelper == nil {
+			return grid, fmt.Errorf("the helper of a page that waits was stopped when the room was left\n%s", grid)
+		}
+		return grid, job(grid, "waiting · stays unlocked", "")
+	}
+
+	if err = enter(); err != nil {
+		return err
+	}
+	grid, err := leave()
+	if err != nil {
+		return err
+	}
+	if err = job(grid, "waiting", "Still waiting — Red card · spare-laptop waits on while you are in another room, and what the Team room unlocked stays unlocked."); err != nil {
+		return err
+	}
+	// The helper is polled as it is in the room: after five seconds.
+	polled := team.nextPoll
+	if turn(); team.reply != nil || team.nextPoll != polled {
+		return fmt.Errorf("the page was polled before its five seconds had passed")
+	}
+	now = now.Add(6 * time.Second)
+	team.lastInput = now
+	if err = await("the second page that waits", func() bool { return team.nextPoll != polled }); err != nil {
+		return err
+	}
+	if err = job(p.settle(), "waiting · stays unlocked", ""); err != nil {
+		return err
+	}
+	// A poll that brings a page which no longer waits calls the operator,
+	// and the helper stays for the page to be acted on.
+	now = now.Add(6 * time.Second)
+	team.lastInput = now
+	if err = await("the page that asks for the operator", func() bool { return team.current.Poll == "" && team.current.Title != "" }); err != nil {
+		return err
+	}
+	grid = turn()
+	if err = job(grid, "no longer waiting · to look at", "Look — Red card · spare-laptop is no longer waiting. F12 or a click on it leads to the Team room."); err != nil {
+		return err
+	}
+	if team.stopHelper == nil {
+		return fmt.Errorf("the helper was stopped when its wait was over")
+	}
+	x, y := cellOf(grid, "① Red card")
+	if grid = hover(x+3, y); !strings.Contains(rowsOf(grid)[42], "Job — Red card · spare-laptop is no longer waiting; the Team room is still unlocked. A click leads to it.") {
+		return fmt.Errorf("the job of the Team room does not explain itself\n%s", grid)
+	}
+	click(x+3, y)
+	grid = turn()
+	if C.board_room_current() != 3 || !strings.Contains(grid, "Status  Request received") || !strings.Contains(grid, "Codes match") || strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("a click on the job did not lead to the page in the Team room\n%s", grid)
+	}
+	// That page does not wait: leaving the room stops its helper, as before.
+	C.board_room(0)
+	if grid = turn(); team.stopHelper != nil || strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("a page that does not wait kept its helper, or a job, when the room was left\n%s", grid)
+	}
+
+	// Ten minutes without input stop a helper that waits, and the row says
+	// that the room was locked. Input after that does not bring it back.
+	if err = enter(); err != nil {
+		return err
+	}
+	if _, err = leave(); err != nil {
+		return err
+	}
+	now = now.Add(11 * time.Minute)
+	grid = turn()
+	const locked = "Locked — the Team room was locked while Red card · spare-laptop waited: ten minutes passed without a key or a click, or its helper closed."
+	if err = job(grid, "locked while it waited · to unlock", locked); err != nil {
+		return err
+	}
+	if team.stopHelper != nil {
+		return fmt.Errorf("the helper outlived ten minutes without input")
+	}
+	team.touch(now)
+	if grid = turn(); team.stopHelper != nil {
+		return fmt.Errorf("input brought a stopped helper back")
+	}
+	if err = job(grid, "locked while it waited · to unlock", ""); err != nil {
+		return err
+	}
+	dx := dropCell(grid)
+	if grid = hover(dx, 41); !strings.Contains(rowsOf(grid)[42], "Drop — a click takes this reminder off the row. The Team room stays locked.") {
+		return fmt.Errorf("the drop mark of a locked wait at %d does not explain itself\n%s", dx, grid)
+	}
+	click(dx, 41)
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") || team.stopHelper != nil {
+		return fmt.Errorf("the reminder of a locked wait was not dropped\n%s", grid)
+	}
+
+	// The drop mark of a page that waits locks the room at once.
+	if err = enter(); err != nil {
+		return err
+	}
+	if grid, err = leave(); err != nil {
+		return err
+	}
+	dx = dropCell(grid)
+	if grid = hover(dx, 41); !strings.Contains(rowsOf(grid)[42], "Lock — a click locks the Team room now and ends the wait of Red card · spare-laptop.") {
+		return fmt.Errorf("the drop mark of a page that waits at %d does not explain itself\n%s", dx, grid)
+	}
+	click(dx, 41)
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") || team.stopHelper != nil {
+		return fmt.Errorf("the drop mark did not lock the Team room\n%s", grid)
+	}
+
+	// A key that comes after ten idle minutes, before the next frame, does
+	// not save the helper: a board that slept does not wake up unlocked.
+	if err = enter(); err != nil {
+		return err
+	}
+	if _, err = leave(); err != nil {
+		return err
+	}
+	now = now.Add(11 * time.Minute)
+	team.touch(now)
+	if team.stopHelper != nil {
+		return fmt.Errorf("a key after ten idle minutes saved the helper")
+	}
+	if err = job(turn(), "locked while it waited · to unlock", ""); err != nil {
+		return err
+	}
 	return nil
 }

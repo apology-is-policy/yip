@@ -43,6 +43,9 @@ const Word words[] = {
     {"Admin vault", "what a team's administrator keeps locked on this workstation; a master password opens it, to install a relay and "
                     "manage who can join",
      RoomTeam},
+    {"Job", "work you began and left unfinished, in a dialog or on a page of the Team room that waits; it stands in a row under the "
+            "room until you open it again",
+     RoomCount},
     {"Switchboard", "this board: you watch the calls and step in when needed", RoomCount},
 };
 const int word_count = sizeof(words) / sizeof(words[0]);
