@@ -359,6 +359,7 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 				b.snapshot.addPBXRoster()
 				b.snapshot.setPBXLamps()
 				b.snapshot.setPBXJacks()
+				b.snapshot.setPBXOffice()
 			case rep.Tag == "" || rep.Tag != b.tag:
 				err = errors.New("PBX did not return an observation. Start the matching build")
 			}

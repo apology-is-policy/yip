@@ -43,12 +43,20 @@ type switchboardSnapshot struct {
 	// workstation, as data.
 	Jacks     []boardJack     `json:",omitempty"`
 	LineCards []boardLineCard `json:",omitempty"`
+	// The server this Line reaches other workstations through, the Bays of
+	// the workstation or the shared machines of a project Line, and what Yip
+	// keeps in the folder of the Extension whose card is open.
+	Office  *boardOffice   `json:",omitempty"`
+	BayData []boardBayData `json:",omitempty"`
+	Kept    *boardKept     `json:",omitempty"`
 }
 
 // An Extension as the Exchange room shows it: one jack in the cabinet of the
 // workstation it works on. A field the Line does not record stays empty.
 type boardJack struct {
 	Name string
+	// Its name on the relay of a project Line, where that is another one.
+	Actor string `json:",omitempty"`
 	// Empty on this workstation. For an Extension that reaches the Line over
 	// the Trunk, the name its workstation joined under.
 	Workstation string `json:",omitempty"`
@@ -196,6 +204,7 @@ type switchboardCall struct {
 func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer) error {
 	pbxName := os.Getenv("YIP_SWITCHBOARD_PBX")
 	var pbxReader pbxBoardReader
+	var kept keptReader
 	loader := &sbLoader{}
 	state := sbState{}
 	var lastDir string
@@ -207,6 +216,8 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			ldrclient.ObservationViews
 			Health, Bays bool
 			RoadmapWidth int
+			// The Extension whose card is open in the Exchange room.
+			Kept string
 		}
 		if err := requests.Decode(&raw); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -232,9 +243,14 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 			if req.Bays {
 				snap.setBays(bays, problem)
 			}
-			if snap.Error == "" {
-				snap = snap.withBayOverview(bayOverview(parseBayList(bays), problem, pbxName, time.Now()))
+			list := parseBayList(bays)
+			if problem == "" {
+				snap.BayData = bayData(list, pbxName)
 			}
+			if snap.Error == "" {
+				snap = snap.withBayOverview(bayOverview(list, problem, pbxName, time.Now()))
+			}
+			snap.Kept = kept.read(ctx, req.Kept, snap.pbxFolder(req.Kept), time.Now())
 			if err := responses.Encode(snap); err != nil {
 				return err
 			}
@@ -282,11 +298,17 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 		}
 		snap.Jacks = projectJacks(state, loader)
 		if remote {
-			snap.TrunkLamp, snap.TrunkText = "on", "relay"
+			// The Central Office answered this reading, or it did not.
+			snap.TrunkLamp, snap.TrunkText = "on", "reached"
 			if err != nil || state.err != "" {
-				snap.TrunkLamp = "warn"
+				snap.TrunkLamp, snap.TrunkText = "warn", "not reached"
 			}
+			snap.Jacks = relayJacks(snap.Jacks, att, state.relay)
+			snap.Office = relayOffice(att, state.relay)
+		} else {
+			snap.BayData = machineData(state.resources)
 		}
+		snap.Kept = kept.read(ctx, req.Kept, projectFolder(req.Kept), time.Now())
 		if req.Bays {
 			fillBoardBays(ctx, &snap)
 		}

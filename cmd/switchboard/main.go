@@ -104,8 +104,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 	defer cancel()
 	team := boardTeamSession{ctx: ctx, bin: yip, dir: dir}
 	defer team.stop()
-	var selected atomic.Value
+	var selected, kept atomic.Value
 	selected.Store("")
+	kept.Store("")
 	var updates <-chan boardSnapshot
 	var current boardSnapshot
 	var views atomic.Uint32
@@ -116,7 +117,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		}
 		var observeCtx context.Context
 		observeCtx, stopObserver = context.WithCancel(ctx)
-		updates = snapshots(observeCtx, yip, dir, &selected, &views)
+		updates = snapshots(observeCtx, yip, dir, &selected, &kept, &views)
 	}
 	if yip != "" {
 		applySnapshot(boardSnapshot{Error: "Connecting to Yip..."}, "")
@@ -172,6 +173,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			selected.Store(current.Calls[index].ID)
 		}
 		views.Store(uint32(C.board_views()))
+		kept.Store(C.GoString(C.board_kept_wanted()))
 		if index := int(C.board_take_action()); index >= 0 && index < len(actions) {
 			a := actions[index]
 			values := make([]string, len(a.fields))

@@ -1422,6 +1422,10 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		},
 		RoadmapData: []boardRoadmap{{Agent: "mira", Arc: "Scheduler stall", Note: "second variant is compiling", Stations: []boardStation{
 			{ID: "find", Name: "Find it", Status: "passed"}, {ID: "fix", Name: "Fix the lost wakeup", Status: "active"}, {ID: "land", Name: "Land it"}}}},
+		BayData: []boardBayData{{Name: "mac", State: "held", Holder: "mira", Reason: "kernel suite", Expires: now + 2*3600 + 600,
+			Queue: []struct{ Owner, State string }{{"otto", "queued"}}}, {Name: "bench", State: "free"}},
+		Kept: &boardKept{Extension: "mira", Files: []struct{ Name, What, Git string }{{".mcp.json", "its connection to Yip", "hidden"},
+			{".claude/settings.local.json", "its hooks", "hidden"}, {"CLAUDE.local.md", "its instructions", "hidden"}}},
 	}
 	applySnapshot(room, "0007-scheduler")
 	C.board_room(1)
@@ -1449,14 +1453,15 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	// One cabinet for a Line on one workstation, a jack for each Extension
 	// with its lamp and the cords in it, the open calls, the Lines.
 	if err := lacks(grid, "the Exchange", "╡Exchange · harbour ╞", "WORKSTATIONS", "this Line is on one workstation", "┌─ this workstation ─", "3 Extensions",
-		"○ juno", "mira ①", "otto ①", "Claude Code", "in contact", "quiet 2 h", "CORDS", "BETWEEN", "TURNS", "LAST", "mira ⇄ otto", "otto ◀", "2 min",
+		"○ juno", "mira ① ◆", "otto ①", "◆ holds a machine", "Claude Code", "in contact", "quiet 2 h", "CORDS", "BETWEEN", "TURNS", "LAST", "mira ⇄ otto", "otto ◀", "2 min",
 		"◎", "operator → 2 recipients", "0/2 read", "LINES ON THIS WORKSTATION", "▸ harbour", "project Line · this workstation only",
-		"project Line · attached to a relay", "PBX Line · on a Trunk to its team", "5 Extensions", "on the board",
+		"scratch    project Line · on a Trunk to its team", "quay       PBX Line · on a Trunk to its team", "5 Extensions", "on the board",
 		"[ + Add Extension  F8 ]", "[ + New Line  n ]", "[ Bring this Line onto a Trunk…  t ]"); err != nil {
 		return err
 	}
-	// A call that is closed is not a cord, and a Line on one workstation has no route to tell.
-	if err := shows(grid, "the Exchange", "An old matter", "ROUTE", "PBX · quay"); err != nil {
+	// A call that is closed is not a cord, and a Line on one workstation has
+	// no route to tell and no server to name.
+	if err := shows(grid, "the Exchange", "An old matter", "ROUTE", "PBX · quay", "CENTRAL OFFICE", "RELAY", "TRUNK", "╤"); err != nil {
 		return err
 	}
 	// The card begins with the first Extension. It leaves out what the Line does not say.
@@ -1464,25 +1469,55 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		"more than 3 minutes ago", "[ Settings… ]", "[ Remove… ]"); err != nil {
 		return err
 	}
-	if err := shows(grid, "the card of an Extension the Line knows little of", "Woken by", "Assistant  ", "NOW", "[ Launch… ]", "[ Roadmap ]"); err != nil {
+	if err := shows(grid, "the card of an Extension the Line knows little of", "Woken by", "Assistant  ", "NOW", "[ Launch… ]", "[ Roadmap ]",
+		"HOLDS", "WAITS FOR", "WHAT YIP KEEPS"); err != nil {
 		return err
+	}
+	// A folder is read for the Extension whose card is open, when it has one.
+	if wanted := C.GoString(C.board_kept_wanted()); wanted != "" {
+		return fmt.Errorf("the card of an Extension without a folder asks for the folder of %q", wanted)
 	}
 	// The arrow keys move through the jacks, then the cords, then the Lines.
 	p.key(262, 0)
 	grid = p.settle()
 	if err := lacks(grid, "the card of an Extension in contact", "Claude Code", "~/work/harbour-mira", "mira/scheduler", "Woken by", "Channels verified for this",
 		"s ago", "SAYS IT IS BUSY WITH", "running the suite", "NOW", "Fix the lost wakeup", "Scheduler stall · station 2 of 3", "second variant is compiling",
-		"① with otto · floor otto", "[ Roadmap ]", "[ Open call ① ]"); err != nil {
+		"① with otto · floor otto", "[ Roadmap ]", "[ Open call ① ]", "HOLDS", "◆ mac · 2 h left", "kernel suite",
+		"WHAT YIP KEEPS IN ITS FOLDER", ".mcp.json", "its connection to Yip", ".claude/settings.local.json", "its hooks", "CLAUDE.local.md",
+		"All 3 are hidden from Git."); err != nil {
 		return err
 	}
+	if err := shows(grid, "the card of an Extension in contact", "WAITS FOR", "· hidden from Git"); err != nil {
+		return err
+	}
+	if wanted := C.GoString(C.board_kept_wanted()); wanted != "mira" {
+		return fmt.Errorf("the card of mira asks for the folder of %q", wanted)
+	}
+	// A reading made for another Extension does not appear on this card.
+	stale := room
+	stale.Kept = &boardKept{Extension: "juno", Files: room.Kept.Files}
+	applySnapshot(stale, "0007-scheduler")
+	if err := shows(p.settle(), "the card of mira while the folder read is another's", "WHAT YIP KEEPS", ".mcp.json"); err != nil {
+		return err
+	}
+	applySnapshot(room, "0007-scheduler")
+	p.settle()
 	p.key(262, 0)
-	if err := lacks(p.settle(), "the card of a profile seat", "night (a Codex profile", "2 h ago", "① with mira · its turn"); err != nil {
+	grid = p.settle()
+	if err := lacks(grid, "the card of a profile seat", "night (a Codex profile", "2 h ago", "① with mira · its turn", "WAITS FOR", "◇ mac · place 1 in the queue"); err != nil {
+		return err
+	}
+	// What was read for one Extension is not shown for another.
+	if err := shows(grid, "the card of a profile seat", "HOLDS", "WHAT YIP KEEPS"); err != nil {
 		return err
 	}
 	p.key(262, 0)
 	grid = p.settle()
 	if err := lacks(grid, "the card of a cord", "╡Cord ╞", "an open call between two Extensions", "otto owes the next turn", "Turns", "Last entry", "[ Open on the Board ]"); err != nil {
 		return err
+	}
+	if wanted := C.GoString(C.board_kept_wanted()); wanted != "" {
+		return fmt.Errorf("the card of a cord asks for the folder of %q", wanted)
 	}
 	// Enter opens the cord on the Board.
 	p.key(13, 0)
@@ -1501,7 +1536,7 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	p.key(262, 0)
 	grid = p.settle()
-	if err := lacks(grid, "the card of another Line", "attached to a relay", "1 Extension", "[ Bring it onto the board ]"); err != nil {
+	if err := lacks(grid, "the card of another Line", "a project Line:", "on a Trunk to its team's", "1 Extension", "[ Bring it onto the board ]"); err != nil {
 		return err
 	}
 	// Enter brings that Line onto the board, as the Line picker does.
@@ -1573,21 +1608,51 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	hosted.Calls = []callSnapshot{
 		{ID: "c1", Subject: "Release notes wording", Status: "open", Floor: "juno", Participants: "mira ⇄ juno", Route: "Workstation PBX · Trunk"},
 		{ID: "c2", Subject: "A name the Line does not list", Status: "open", Participants: "mira ⇄ stranger", Route: "Workstation PBX · Trunk"}}
+	hosted.PBXLamp, hosted.TrunkLamp, hosted.TrunkText = "on", "on", "connected"
+	hosted.Office = &boardOffice{Address: "studio-co.example.net", Entry: 412}
+	hosted.BayData = []boardBayData{{Name: "workstation", State: "held", Holder: "mira", Reason: "full build", Expires: now + 2430,
+		Queue: []struct{ Owner, State string }{{"kai", "offered"}}}, {Name: "bench", State: "free"}}
+	// Git treats these two files differently, so each says how.
+	hosted.Kept = &boardKept{Extension: "mira", Files: []struct{ Name, What, Git string }{{".mcp.json", "its connection to Yip", "hidden"},
+		{"AGENTS.md", "its instructions", "tracked"}}}
 	applySnapshot(hosted, "c1")
 	grid = p.settle()
-	if err := lacks(grid, "the Exchange of a Line on a Trunk", "╡Exchange · quay ╞", "each cabinet is a workstation of this Line", "┌─ this workstation ─", "2 Extensions on its PBX",
-		"┌─ lab-mac ─", "┌─ rhel-build ─", "1 Extension · over the Trunk", "◌ kai", "no session yet", "juno ①", "ROUTE", "juno ◀", "Trunk", "nobody", "▸ quay"); err != nil {
+	// The Central Office is named above the Trunk, and the Trunk is a bar with
+	// a drop to the cabinet of each workstation.
+	if err := lacks(grid, "the Exchange of a Line on a Trunk", "╡Exchange · quay ╞", "CENTRAL OFFICE  studio-co.example.net", "✓ connected · verified to entry 412",
+		"the server this team shares", "each cabinet below is a workstation it links", "TRUNK ═", "═╤═", "┌─ this workstation ─", "─┴──┐", "2 Extensions on its PBX",
+		"┌─ lab-mac ─", "┌─ rhel-build ─", "│ 1 Extension ", "◌ kai", "no session yet", "juno ①", "ROUTE", "juno ◀", "Trunk", "nobody", "▸ quay",
+		"mira ①② ◆", "◆ holds a Bay"); err != nil {
 		return err
 	}
 	// The older service says neither turns nor times, and this Line has its Trunk.
-	if err := shows(grid, "the Exchange of a Line on a Trunk", "TURNS", "LAST", "Bring this Line onto a Trunk"); err != nil {
+	if err := shows(grid, "the Exchange of a Line on a Trunk", "TURNS", "LAST", "Bring this Line onto a Trunk", "WORKSTATIONS", "RELAY", "╌", "⋯"); err != nil {
 		return err
+	}
+	// A drop meets the top of its cabinet: the bar, the drop and the corner
+	// stand in one column.
+	rows = strings.Split(grid, "\n")
+	for y, row := range rows {
+		x := strings.Index(row, "╤")
+		if x < 0 {
+			continue
+		}
+		at := len([]rune(row[:x]))
+		below, corner := []rune(rows[y+1]), []rune(rows[y+2])
+		if at >= len(below) || at >= len(corner) || below[at] != '│' || corner[at] != '┴' {
+			return fmt.Errorf("the Trunk's first drop does not reach its cabinet\n%s", grid)
+		}
+		break
 	}
 	if err := press("mira ①②"); err != nil {
 		return err
 	}
 	grid = p.settle()
-	if err := lacks(grid, "the card of a PBX Extension", "Live Channels", "within the last 3 minutes", "[ Launch… ]"); err != nil {
+	if err := lacks(grid, "the card of a PBX Extension", "Live Channels", "within the last 3 minutes", "[ Launch… ]", "HOLDS", "◆ workstation · 40 min left", "full build",
+		"WHAT YIP KEEPS IN ITS FOLDER", "its connection to Yip · hidden from Git", "its instructions · in the repository"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the card of a PBX Extension", "Both are", "On the Trunk"); err != nil {
 		return err
 	}
 	if err := shows(grid, "the card of a PBX Extension", "[ Settings… ]", "[ Remove… ]"); err != nil {
@@ -1607,12 +1672,73 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := lacks(grid, "the card of an Extension on another workstation", "lab-mac", "It works on another workstation."); err != nil {
 		return err
 	}
-	if err := shows(grid, "the card of an Extension on another workstation", "[ Launch… ]", "Last contact"); err != nil {
+	if err := shows(grid, "the card of an Extension on another workstation", "[ Launch… ]", "Last contact", "WHAT YIP KEEPS"); err != nil {
 		return err
 	}
+	if wanted := C.GoString(C.board_kept_wanted()); wanted != "" {
+		return fmt.Errorf("the card of an Extension on another workstation asks for the folder of %q", wanted)
+	}
+	if err := press("◌ kai"); err != nil {
+		return err
+	}
+	if err := lacks(p.settle(), "the card of an Extension a Bay is offered to", "WAITS FOR", "◇ workstation · offered: it can claim it"); err != nil {
+		return err
+	}
+	// A Trunk that is down: the bar is broken, the lamp's text says why, and
+	// an empty cabinet does not invite a first Extension.
+	down := hosted
+	down.Jacks, down.Calls, down.Office, down.BayData, down.Kept = nil, nil, nil, nil, nil
+	down.Error, down.TrunkLamp, down.TrunkText = "Trunk disconnected", "warn", "disconnected"
+	applySnapshot(down, "")
+	grid = p.settle()
+	if err := lacks(grid, "the Exchange of a Line whose Trunk is down", "CENTRAL OFFICE  address not known here", "! disconnected", "TRUNK ╌", "╌┬╌",
+		"not read: see the message above", "Not read: see the message above."); err != nil {
+		return err
+	}
+	// What could not be read is not reported as empty.
+	if err := shows(grid, "the Exchange of a Line whose Trunk is down", "F8 adds the first", "═╤═", "verified to entry", "No open calls", "Open calls"); err != nil {
+		return err
+	}
+	// A project Line that was brought onto a Trunk: its Central Office is
+	// named, its workstations hang from the Trunk, there is no second Trunk to
+	// offer, and a call that names an Extension as the Trunk does is still a
+	// cord in its jack.
+	attached := room
+	attached.LineCards = []boardLineCard{{Name: "harbour", Kind: "relay", Extensions: 3}}
+	attached.Lines, attached.PBXLines = []string{"harbour"}, nil
+	attached.TrunkLamp, attached.TrunkText = "on", "reached"
+	attached.Office = &boardOffice{Address: "relay.example.net", Entry: 77}
+	attached.BayData, attached.Kept = nil, nil
+	attached.Jacks = []boardJack{
+		{Name: "mira", Actor: "mira-at-atlas", Assistant: "Claude Code", Folder: "~/work/harbour-mira", State: "contact", Contact: now - 16},
+		{Name: "pike", Workstation: "lab-mac", State: "remote"}}
+	attached.Calls = []callSnapshot{{ID: "r1", Subject: "Across the relay", Status: "open", Floor: "pike", Participants: "mira-at-atlas ⇄ pike", Route: "Relay call"}}
+	attached.RoadmapData = nil
+	applySnapshot(attached, "r1")
+	grid = p.settle()
+	if err := lacks(grid, "the Exchange of a project Line on a Trunk", "CENTRAL OFFICE  relay.example.net", "✓ reached · verified to entry 77", "TRUNK ═",
+		"═╤═", "┌─ this workstation ─", "┌─ lab-mac ─", "│ 1 Extension ", "mira ①", "pike ①", "ROUTE", "pike ◀          Trunk", "⇅ Trunk reached",
+		"▸ harbour    project Line · on a Trunk to its team"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the Exchange of a project Line on a Trunk", "WORKSTATIONS", "◆", "Bring this Line onto a Trunk"); err != nil {
+		return err
+	}
+	if err := press("mira ①"); err != nil {
+		return err
+	}
+	if err := lacks(p.settle(), "the card of an Extension the Trunk knows by another name", "On the Trunk", "as mira-at-atlas", "① with pike · floor pike"); err != nil {
+		return err
+	}
+	applySnapshot(hosted, "c1")
+	if err := press("juno ①"); err != nil {
+		return err
+	}
+	p.settle()
 	// Stacked on a narrow terminal; on a low one the room alone.
 	screen.SetSize(100, 40)
-	if err := lacks(p.settle(), "the stacked Exchange", "╡Exchange · quay ╞", "╡Extension ╞", "┌─ lab-mac ─"); err != nil {
+	// There the cabinets take two rows, and the bar goes on above the second.
+	if err := lacks(p.settle(), "the stacked Exchange", "╡Exchange · quay ╞", "╡Extension ╞", "┌─ lab-mac ─", "═ ⋯", "⋯ ═"); err != nil {
 		return err
 	}
 	screen.SetSize(80, 24)

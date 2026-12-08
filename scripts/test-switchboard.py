@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -172,12 +173,25 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 # the cabinet of their workstation, its open calls as cords,
                 # the Lines kept here. The arrow keys lead from the jacks to
                 # the cords, and Enter opens a cord on the Board.
+                # The card of an Extension lists the files in its folder that
+                # carry something of Yip's, and what Git makes of them. The
+                # folder here holds one such file, hidden by an ignore rule,
+                # and one file of a name Yip uses that carries nothing of it.
+                folder = root/'a'
+                folder.mkdir()
+                subprocess.run(['git', 'init', '-q'], cwd=folder, env=env, check=True)
+                (folder/'.mcp.json').write_text(json.dumps(dict(mcpServers=dict(yip=dict(command=binary)))))
+                (folder/'AGENTS.md').write_text('# Notes of the project\n')
+                (folder/'.git/info/exclude').write_text('/.mcp.json\n')
                 os.write(master, b'\x1bOR')
                 wait_for(lambda: extension_text('╡Exchange · isolated-ui-fixture ╞') and extension_text('─ this workstation ─'), 'the Exchange')
                 for label in ['fixture-a', 'CORDS', 'fixture-a ⇄ fixture-b', 'PTY fixture', 'LINES ON THIS WORKSTATION', '▸ isolated-ui-fixture',
                               'project Line · this workstation only', '╡Extension ╞', 'one assistant\'s seat on a Line']:
                     assert extension_text(label), label
+                wait_for(lambda: extension_text('WHAT YIP KEEPS IN ITS FOLDER') and extension_text('It is hidden from Git.'), 'the folder of the first Extension')
+                assert extension_text('.mcp.json') and extension_text('its connection to Yip') and not extension_text('AGENTS.md')
                 (evidence/'exchange-room.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                shutil.rmtree(folder)
                 for _ in range(8):
                     if extension_text('╡Cord ╞'):
                         break

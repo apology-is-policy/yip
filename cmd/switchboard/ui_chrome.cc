@@ -11,10 +11,11 @@
 namespace sb {
 
 Room room = RoomBoard;
+std::string pbx_lamp, trunk_lamp, trunk_text;
 
 namespace {
 
-std::string hint_text, pbx_lamp, trunk_lamp, trunk_text;
+std::string hint_text;
 bool quit_asked = false;
 std::vector<bool> pane_stack;
 
