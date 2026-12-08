@@ -2212,16 +2212,19 @@ extern "C" void board_help() {
             window->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
             help_topic = static_cast<View>(i);
             present(Help);
+            phrase_point(pointed_term());
             return;
         }
     // On the book itself F1 closes it. Anywhere else it opens the book on
-    // the room on screen.
+    // the room on screen, and at the word of the thing under the pointer
+    // where the hint line names one.
     if (phrase_has_keys()) {
         help_close();
         return;
     }
     help_topic = room_topic();
     present(Help);
+    phrase_point(pointed_term());
 }
 extern "C" int board_dismiss() {
     auto &g = *ImGui::GetCurrentContext();

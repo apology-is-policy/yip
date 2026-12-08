@@ -60,6 +60,10 @@ const int room_least = 108, book_most = 66, book_least = 48;
 const int term_column = 18, beside_least = 50;
 
 int chosen = -1;
+// The word F1 was pressed on, until the book has opened at it. A book that
+// has just come up is not laid out at once, so the word is brought into view
+// in each of its first frames.
+int pointed_word = -1, reveal_frames = 0;
 // For the frame being drawn: bring the chosen word into view, show the top
 // of the book, and take the keyboard back from a room that has just come up.
 bool reveal = false, to_top = false, refocus = false;
@@ -194,6 +198,18 @@ void take_keys() {
 
 const char *phrase_hint() { return book_hint; }
 
+bool phrase_knows(const std::string &term) {
+    for (int i = 0; i < word_count; ++i)
+        if (term == words[i].term) return true;
+    return false;
+}
+
+void phrase_point(const std::string &term) {
+    pointed_word = -1;
+    for (int i = 0; i < word_count; ++i)
+        if (term == words[i].term) pointed_word = i;
+}
+
 int phrase_book_width(int width) {
     return help_open() && width - room_least >= book_least ? std::min(book_most, width - room_least) : 0;
 }
@@ -227,10 +243,19 @@ void draw_phrase_book(int width, int top, int height) {
         keys.clear();
         ordered_for = RoomCount;
         over = false;
+        pointed_word = -1;
+        reveal_frames = 0;
         return;
     }
     const bool fresh = help_take_focus();
     put_in_order(fresh);
+    if (pointed_word >= 0) {
+        // The book opens at its top, as always, with the word chosen; the
+        // frame after this one brings the word into view.
+        chosen = pointed_word;
+        pointed_word = -1;
+        reveal_frames = 4;
+    }
     const int beside = phrase_book_width(width);
     const int w = beside ? beside : std::min(book_most, width - 1);
     const bool lies_over = !beside;
@@ -276,8 +301,9 @@ void draw_phrase_book(int width, int top, int height) {
     }
     ImGui::End();
     if (!open) help_close();
-    reveal = reveal_next;
+    reveal = reveal_next || reveal_frames > 0;
     reveal_next = false;
+    if (reveal_frames > 0) --reveal_frames;
     take_keys();
 }
 
