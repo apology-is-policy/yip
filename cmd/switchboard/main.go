@@ -38,6 +38,7 @@ func initBoard() {
 	var inks, grounds [256]C.uint32_t
 	C.board_init(sample, &inks[0], &grounds[0])
 	registerActions()
+	registerFrames()
 	for i := range inks {
 		foreground[i], background[i] = tcell.PaletteColor(i), tcell.PaletteColor(i)
 		if rgb := inks[i]; rgb != 0 {
@@ -366,6 +367,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					}
 					continue
 				case tcell.KeyF6:
+					C.board_room(4)
 					continue
 				case tcell.KeyF7:
 					C.board_toggle_view(4) // Configuration
@@ -387,6 +389,10 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					continue
 				}
 				editing := C.board_editing() != 0
+				if editing && e.Key() == tcell.KeyEscape {
+					C.board_leave_field()
+					continue
+				}
 				if !editing && e.Key() == tcell.KeyEscape && C.board_dismiss() != 0 {
 					continue
 				}

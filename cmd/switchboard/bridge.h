@@ -31,6 +31,11 @@ const char *board_take_clipboard(void);
 void board_close(void);
 void board_action(const char *group, const char *label);
 void board_field(const char *label, int kind);
+/* The Frame room: its shelves in order, then a card for each action. Flags: 1 it only reads, 2 it is a job. */
+void board_shelf(const char *name);
+void board_frame_card(int index, int shelf, const char *about, const char *usual, const char *shown, int flags);
+/* Implemented in Go: the text to copy, a record separator, then each word with its kind in front. */
+char *board_command_line(int index, char **values, int count);
 int board_take_action(void);
 /* Field order of the Add Extension form in actions.go. */
 enum { EXT_LINE, EXT_ASSISTANT, EXT_NAME, EXT_WORKSPACE, EXT_FOLDER, EXT_PROFILE, EXT_WAKEUP, EXT_SHARED_SETTINGS, EXT_SEAT, EXT_INSTRUCTIONS, EXT_SHOW_LOCAL };
@@ -49,6 +54,7 @@ int board_views(void);
 void board_toggle_view(int index);
 void board_key(int code, unsigned int rune);
 int board_editing(void);
+void board_leave_field(void);
 void board_help(void);
 int board_dismiss(void);
 void board_snapshot(const char *line, const char *error, const char *transcript_id,

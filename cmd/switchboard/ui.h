@@ -92,6 +92,9 @@ void draw_roadmaps_room(int width, int top, int height);
 void open_roadmap(const std::string &agent);
 bool has_roadmap(const std::string &agent);
 bool roadmaps_wanted();
+// Keys a room takes for itself. The answer says whether it did.
+bool roadmaps_key(int code, unsigned int rune);
+bool frames_key(int code, unsigned int rune);
 // Text for the operator's clipboard, taken by the Go side.
 void copy_text(const std::string &text);
 

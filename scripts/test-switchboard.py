@@ -1,3 +1,4 @@
+import base64
 from contextlib import ExitStack
 import fcntl
 import json
@@ -166,6 +167,40 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 # must stop at Review even if another F9 arrives there.
                 def extension_text(label):
                     return any(label in row for row in terminal_rows(output, 160, 44))
+
+                # F6 is the Frame room. Find a form, read the command line it
+                # would run, run one that only reads, and come back with Esc.
+                os.write(master, b'\x1b[17~')
+                wait_for(lambda: extension_text('Frame room · every command'), 'the Frame room')
+                assert extension_text('▸ Lines and Extensions') and extension_text('▸ Health and repair')
+                os.write(master, b'/')
+                drain(.2)
+                os.write(master, b'validate conf')
+                wait_for(lambda: extension_text('Validate configuration') and not extension_text('▸ Lines and Extensions'), 'the form found')
+                os.write(master, b'\x1b[B')  # the down arrow leaves Find for the first form found
+                wait_for(lambda: extension_text('yip config validate <Configuration file>'), 'the command line with its missing value')
+                os.write(master, b'\r')  # Enter leads into the form's first field
+                drain(.3)
+                os.write(master, b'~/no rules.json')
+                wait_for(lambda: extension_text("yip config validate ~/'no rules.json'"), 'the typed value in the command line')
+                (evidence/'frame-room.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                click_label('Copy command')
+                wait_for(lambda: extension_text('Copied ✓'), 'the copy to be confirmed')
+                copied = re.findall(rb'\x1b\]52;[^;]*;([A-Za-z0-9+/=]+)', bytes(output))
+                assert copied and base64.b64decode(copied[-1]).decode() == "yip config validate ~/'no rules.json'", copied[-1:]
+                os.write(master, b'\x1b')  # from the form back to the list
+                drain(.3)
+                os.write(master, b'/')
+                drain(.2)
+                os.write(master, b'inspect resource')
+                wait_for(lambda: extension_text('Inspect resource configuration'), 'the second form found')
+                os.write(master, b'\x1b[B')
+                wait_for(lambda: extension_text('yip config show') and extension_text('Run ▸  F10'), 'a form that only reads')
+                os.write(master, b'\x1b[21~')  # F10 runs it without a review
+                wait_for(lambda: extension_text('"resources"'), 'the result of a real command', timeout=20)
+                assert not extension_text('nothing has run yet')
+                os.write(master, b'\x1b')  # from the list back to the Board
+                wait_for(lambda: extension_text('╡Calls ╞') and not extension_text('every command'), 'the Board again')
 
                 os.write(master,b'\x1b[15~')  # F5 opens Team administration.
                 wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')

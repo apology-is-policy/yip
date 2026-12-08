@@ -6,7 +6,7 @@ All three parts that work well today are kept in every frame: the Korre window f
 
 ## What is wrong today
 
-The numbers are from `cmd/switchboard` at commit 6848285: 22 windows, and 121 forms in 21 groups.
+The numbers are from `cmd/switchboard` at commit 6848285: 22 windows, and 121 forms in 22 groups.
 
 1. The board has two halves built by different rules. Watching (Calls, Transcript, Line status) is designed. Doing is a browser of commands: a window is a command group, a Step or Action list is a subcommand, and a field is a flag.
 2. Three generations of one job stand side by side. A workstation can be brought onto a team with raw commands, with the older wizard, or with the Team pages and their red cards. Creating a Line and adding an Extension each have three places, and a broadcast has six forms.
@@ -83,7 +83,7 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 
 `tools/mock.py OUT_DIR` draws Fable's frames as exact character grids and writes each as text and as coloured runs in JSON.
 
-`tools/drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...` opens a Switchboard on a temporary line in a pseudo-terminal and follows the steps it is given: keys, clicks on a label, waits, resizes, and `shot:NAME`, which prints the screen and writes it as text and as an SVG picture with its colours (`tools/screen_svg.py`). It creates its fixture under `/tmp` and removes it afterwards. The fixture has three Extensions, two calls, a broadcast, two arcs and a held machine.
+`tools/drive.py REPO YIP_BINARY OUT_DIR WIDTH HEIGHT STEP...` opens a Switchboard on a temporary line in a pseudo-terminal and follows the steps it is given: keys, clicks on a label, waits, resizes, and `shot:NAME`, which prints the screen and writes it as text and as an SVG picture with its colours (`tools/screen_svg.py`). It creates its fixture under `/tmp` and removes it afterwards, and stops the fixture's own PBX if a form started it. The fixture has three Extensions, two calls, a broadcast, two arcs and a held machine.
 
 ## Built so far
 
@@ -96,7 +96,7 @@ Fable's frames show the five settled rooms in their tabs. Gemini's frames are as
 | Arrows and bullets as real glyphs | Built |
 | Framed menus, lists and tooltips; fields and lists with visible ends; `[ Label ]` buttons, check boxes as `[x]`; a one-column scroll bar; ends that light up with keyboard focus | Built |
 | Form anatomy: label left and control right, a click on a label reaches its control, an empty optional field says so, the main action last in the footer | Built for every form; the "What will happen" box is not built |
-| The Frame room | Not yet |
+| The Frame room: every form on nine shelves, a search, what each form does, the command line it would run, a copy of that line, no review for a form that only reads | Built. It names the menu that does the same job today, where one does. The words used in a form and the "Advanced" links from the other rooms are not built |
 | The Exchange room | Not yet; its windows open from the Line and Extension menus |
 | The Team room | Not yet; Team administration opens with F5 |
 | Jobs that can be parked, the phrase book | Not yet |
