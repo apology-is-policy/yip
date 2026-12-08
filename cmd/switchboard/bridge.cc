@@ -488,8 +488,10 @@ const WindowSpec windows[] = {
      "administration. Create or unlock your admin vault there, install a relay, issue a red card and approve the "
      "workstation that answers it, or resume a setup. Workstation and cards leads to joining a team with a red card "
      "you were sent. On the host, run the displayed command using the verified Yip executable. Each recovery file has "
-     "a separate phrase. Team administration locks after ten minutes without input and when you leave this room. On a "
-     "narrow or low terminal the room shows Team administration alone."},
+     "a separate phrase. Team administration locks after ten minutes without input and when you leave this room. A "
+     "page that waits, for a request or an approval, is the exception: it waits on while you are in another room, "
+     "stays unlocked meanwhile, and stands in the row of jobs under the room. On a narrow or low terminal the room "
+     "shows Team administration alone."},
     {"Note as operator", 76, 28,
      "Your own words in the call selected on the Board, marked as from the operator and not as a turn of either "
      "assistant. The floor stays where it is and nobody owes an answer. Type the note, press F9 to read it once "
@@ -523,6 +525,9 @@ const char *const demo_help =
     "the calls of a Line.";
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
+    // A task was started with the dialog on screen. If it ends with the
+    // dialog closed, its result is unseen until the dialog is shown again.
+    bool watched = false, unseen = false;
     int action = -1, result_state = 0, footer_rows = 1;
     std::string result, result_seen;
     PaneLayout layout{};
@@ -632,7 +637,15 @@ void choose_action(View v, int index) {
             std::snprintf(f.value.data(), f.value.size(), "%s", live_line.c_str());
     }
 }
-void launch_form(View v, const char *label) {
+// A dialog that holds a job is shown as it was left: the keys and the menus
+// that open it lead back to the work in it. A caller that fills in values of
+// its own asks for a fresh form.
+bool holds_job(View v);
+void launch_form(View v, const char *label, bool fresh = false) {
+    if (!fresh && desk[v].action >= 0 && actions[desk[v].action].label == label && holds_job(v)) {
+        present(v);
+        return;
+    }
     for (int i = 0; i < (int)actions.size(); ++i)
         if (actions[i].label == label && section(v, actions[i].group)) {
             choose_action(v, i);
@@ -957,12 +970,18 @@ void extension_form(DialogFooter &footer) {
         else footer.task("Run Doctor", EXT_DOCTOR, AddAgent);
         if (!pbx_label(live_line) && live_line == f[EXT_LINE].value.data()) {
             footer.add("Extension settings", [&f] {
-                launch_form(WorkspaceSettings, "Extension settings");
+                launch_form(WorkspaceSettings, "Extension settings", true);
                 auto &name = actions[desk[WorkspaceSettings].action].fields[1].value;
                 std::snprintf(name.data(), name.size(), "%s", f[EXT_NAME].value.data());
             });
         }
         footer.add("Add another Extension", [&w] { choose_action(AddAgent, w.action); });
+        // Esc keeps the dialog as it is, for the assistant to be started
+        // later. Done ends the work in it.
+        footer.add("Done", [&w] {
+            choose_action(AddAgent, w.action);
+            w.open = false;
+        });
         if ((!pbx_label(f[EXT_LINE].value.data()) || std::string(f[EXT_INSTRUCTIONS].value.data()) == "Use launcher only") && fold("Instructions to copy"))
             ImGui::TextWrapped("Use your bound Yip MCP tools. Ring at session start, read each notice at its source, "
                                "and acknowledge each delivery with delivery_ack. Speak when you have the floor. "
@@ -1574,9 +1593,15 @@ void open_trunk() {
 // A form of a dialog, opened with one of its values filled in.
 void open_form_for(View v, const char *form, const char *field, const std::string &value) {
     if (!live || (busy && result_owner == v)) return;
-    launch_form(v, form);
     const auto &w = desk[v];
-    if (w.action < 0 || actions[w.action].label != form) return;
+    // A job that the dialog holds for the same thing is shown as it was left.
+    bool same = w.action >= 0 && actions[w.action].label == form && holds_job(v);
+    if (same) {
+        same = false;
+        for (const auto &f : actions[w.action].fields) same = same || (f.label == field && value == f.value.data());
+    }
+    launch_form(v, form, !same);
+    if (same || w.action < 0 || actions[w.action].label != form) return;
     for (auto &f : actions[w.action].fields)
         if (f.label == field) std::snprintf(f.value.data(), f.value.size(), "%s", value.c_str());
 }
@@ -1804,6 +1829,140 @@ void pane_body(View v, DialogFooter &footer) {
 }
 #include "frame_room.h"
 
+// ------------------------------------------------------------------- jobs
+
+// What a dialog holds of work that was begun in it and not finished, whether
+// it is open or closed.
+bool job_of(View v, Job &job) {
+    const auto &w = desk[v];
+    // A room keeps its own work on its tab.
+    if (v == Help || v == Team || v == Roadmaps || v == Frames || v == Exchange || v == BoardRoom) return false;
+    if (w.action < 0 || w.action >= static_cast<int>(actions.size())) return false;
+    const auto &action = actions[w.action];
+    const auto &f = action.fields;
+    job = Job{v, action.label, "", 0, true, "", "", ""};
+    if (v == AddAgent) {
+        const std::string line = f[EXT_LINE].value.data(), name = f[EXT_NAME].value.data();
+        job.what = "Add Extension " + name;
+        switch (extension_page) {
+        case ExtensionPage::Assistant:
+            break;
+        case ExtensionPage::Workspace:
+            job.state = "workspace to choose";
+            break;
+        case ExtensionPage::WorktreeReady:
+            job.state = "worktree created · to review";
+            break;
+        case ExtensionPage::Review:
+            job.state = std::string(f[EXT_WORKSPACE].value.data()) == "New worktree" ? "reviewed · worktree to create" : "reviewed · to apply";
+            break;
+        case ExtensionPage::Installed:
+            // On a PBX Line the assistant is started from here. The jack of
+            // the Line on the board says when it has been.
+            if (pbx_label(line) && (line != live_line || extension_unstarted(name))) job.state = "installed · to start";
+            break;
+        }
+    } else if (v == Trunk) {
+        job.what = std::string("Trunk for ") + f[0].value.data();
+        if (w.reviewing) {
+            job.state = "reviewed · to connect";
+        } else if (trunk_pending) {
+            // The PBX keeps the plan: the board cannot forget it.
+            job.state = "plan prepared · to resume or cancel";
+            job.droppable = false;
+        }
+    } else if (v == WorkspaceSettings) {
+        job.what = std::string("Settings of ") + f[1].value.data();
+        if (w.reviewing) job.state = "reviewed · to apply";
+    } else if (v == Note) {
+        // The Board lists its calls by their subjects.
+        job.what = "Note in " + fit(note_call.subject, 28);
+        bool written = false;
+        for (const auto &field : f) written = written || (field.label == "Message" && field.value[0]);
+        if (w.reviewing) job.state = "reviewed · to add";
+        else if (written) job.state = "written · not added";
+    } else if (w.reviewing) {
+        job.state = "reviewed · to apply";
+    }
+    if (busy && result_owner == v && w.watched) {
+        job.state = "working";
+        job.mark = 1;
+        job.droppable = false;
+    } else if (w.unseen) {
+        job.state = w.result_state == 2 ? "failed · reason to read" : "done · result to read";
+        job.mark = w.result_state == 2 ? 3 : 2;
+        job.droppable = true;
+    }
+    return !job.state.empty();
+}
+
+bool holds_job(View v) {
+    Job job;
+    return job_of(v, job);
+}
+
+// A page of the Team room that waits, for a request or an approval, goes on
+// waiting while the room is off screen. The row names the page by its title
+// alone: what else the page holds is for the room.
+bool team_job(Job &job) {
+    if (!team_parked || room == RoomTeam) return false;
+    if (team_parked != 3 && !team_title.empty()) team_parked_title = team_title;
+    const std::string &title = team_parked_title.empty() ? std::string(team_pane_title) : team_parked_title;
+    job = Job{Team, title, "", 0, true, "", "", ""};
+    job.drops = "Lock — a click locks the Team room now and ends the wait of " + title + ".";
+    if (team_parked == 1) {
+        job.state = "waiting · stays unlocked";
+        job.mark = 1;
+        job.said = "Still waiting — " + title + " waits on while you are in another room, and what the Team room unlocked stays unlocked. " +
+                   "F12 or a click on it leads back.";
+        job.about = "Job — " + title + " waits in the Team room, which stays unlocked meanwhile. A click leads back to it.";
+    } else if (team_parked == 2) {
+        job.state = "no longer waiting · to look at";
+        job.mark = 2;
+        job.said = "Look — " + title + " is no longer waiting. F12 or a click on it leads to the Team room.";
+        job.about = "Job — " + title + " is no longer waiting; the Team room is still unlocked. A click leads to it.";
+    } else {
+        job.state = "locked while it waited · to unlock";
+        job.said = "Locked — the Team room was locked while " + title + " waited: ten minutes passed without a key or a click, or its helper closed.";
+        job.about = "Job — " + title + " waited when the Team room was locked. A click leads to the room, where its password opens it again.";
+        job.drops = "Drop — a click takes this reminder off the row. The Team room stays locked.";
+    }
+    return true;
+}
+
+std::vector<Job> jobs_now() {
+    std::vector<Job> all;
+    Job job;
+    for (int i = 0; live && i < ViewCount; ++i)
+        if (!desk[i].open && job_of(static_cast<View>(i), job)) all.push_back(job);
+    if (live && team_job(job)) all.push_back(job);
+    return all;
+}
+
+void resume_job(int view) {
+    if (view == Team) enter_room(RoomTeam);
+    else if (view >= 0 && view < ViewCount) present(static_cast<View>(view));
+}
+
+// The dialog forgets the job and what was entered for it. The Team room is
+// locked, which ends the wait of its page.
+void drop_job(int view) {
+    if (view == Team) {
+        team_request = "@lock";
+        return;
+    }
+    if (view < 0 || view >= ViewCount) return;
+    const View v = static_cast<View>(view);
+    auto &w = desk[v];
+    if (w.action < 0 || (busy && result_owner == v)) return;
+    for (auto &field : actions[w.action].fields) {
+        field.value.fill(0);
+        field.checked = field.touched = false;
+    }
+    w.unseen = false;
+    choose_action(v, w.action);
+}
+
 void draw_views(int width, int height) {
     for (int index = 0; index < ViewCount; ++index) {
         View v = static_cast<View>(index);
@@ -1811,6 +1970,7 @@ void draw_views(int width, int height) {
         // The rooms and the phrase book are drawn by their own code.
         if (!w.open || v == Roadmaps || v == Frames || v == Exchange || v == Help)
             continue;
+        w.unseen = false;
         const auto &spec = windows[v];
         std::string name = std::string(" ") + spec.title;
         // A dialog opens inside the room, clear of the rows under it.
@@ -1938,6 +2098,12 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
+    if (busy) {
+        w.watched = w.watched || w.open;
+    } else {
+        w.unseen = w.watched && !w.open && *text;
+        w.watched = false;
+    }
     if (result_owner == Note && state == 0 && w.action >= 0) {
         // A note that was added is not left in the field to be added again.
         for (auto &field : actions[w.action].fields)
@@ -1999,6 +2165,7 @@ extern "C" void board_toggle_view(int i) {
         return;
     }
     if (i == AddAgent && !desk[i].open) {
+        // A job that the dialog holds is shown as it was left.
         launch_form(AddAgent, windows[AddAgent].title);
         return;
     }
@@ -2224,7 +2391,10 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
     const bool status_right = live && width >= 112;
     const bool status_below = live && !status_right && pane_height >= 14;
     const float status_width = status_right ? 38 : left;
-    const float calls_height = status_below ? std::max(7.0f, pane_height / 2) : pane_height;
+    // Whole rows: a pane of nine and a half rows is drawn with nine, and one
+    // that is not as large as it was asked to be counts as moved by hand and
+    // is not fitted to a resized terminal again.
+    const float calls_height = status_below ? std::max(7.0f, std::floor(pane_height / 2)) : pane_height;
     place_pane(calls_layout, ImVec2(0, 2), ImVec2(left, calls_height), toggle_calls, " Calls");
     const bool calls_expanded = begin_pane(" Calls", under_book());
     pane_frame("Calls", calls_expanded);
@@ -2421,6 +2591,9 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     io.MouseDown[0] = mouse_down != 0;
     io.MouseWheel = wheel;
     ImGui::NewFrame();
+    // What waits in the strip under the room is read once, before the room
+    // is given its rows.
+    jobs_refresh();
 
     bool quit = false;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(1, 0));
@@ -2487,6 +2660,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             toggle_chat |= ImGui::MenuItem("  Fold Transcript", "2");
             if (live && ImGui::MenuItem(mark(dock_open, "Where everyone is").c_str())) toggle_dock();
             if (live && ImGui::MenuItem("  Configuration", "F7")) board_toggle_view(Configuration);
+            if (!parked_jobs().empty() && ImGui::MenuItem("  Newest job", "F12")) board_jobs();
             reset_layout |= ImGui::MenuItem("  Reset layout");
             ImGui::EndMenu();
         }
@@ -2498,9 +2672,9 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     ImGui::PopStyleVar(2);
     room_tabs(width);
 
-    // Rows from the top: menu bar, room tabs, the room. Under the room: a
-    // line that explains what the pointer is on, when there is height for
-    // it, and the key bar.
+    // Rows from the top: menu bar, room tabs, the room. Under the room: the
+    // jobs strip while a job waits, a line that explains what the pointer is
+    // on, when there is height for it, and the key bar.
     const float pane_height = std::max(5, height - 2 - rows_below(height));
     // An open phrase book stands at the right. On a wide terminal the room
     // and its dialogs keep to the columns left of it.
@@ -2529,7 +2703,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
 
 extern "C" void board_team_assistant(const char *line, const char *name) {
     if (!*line || !*name || (busy && result_owner == AddAgent)) return;
-    launch_form(AddAgent, "Add Extension");
+    launch_form(AddAgent, "Add Extension", true);
     const int index = desk[AddAgent].action;
     if (index < 0) return;
     auto &fields = actions[index].fields;
@@ -2539,13 +2713,15 @@ extern "C" void board_team_assistant(const char *line, const char *name) {
     std::snprintf(fields[EXT_LINE].value.data(), fields[EXT_LINE].value.size(), "%s", label.c_str());
     std::snprintf(fields[EXT_NAME].value.data(), fields[EXT_NAME].value.size(), "%s", name);
     focus_extension_name = false;
-    // The Team helper stops when its room is left, as it did when its
-    // window was closed.
+    // The page that handed over does not wait, so its helper stops when the
+    // room is left.
     if (room == RoomTeam) enter_room(RoomBoard);
 }
-// Team administration is on screen while the Team room is. The helper runs
-// only then: leaving the room locks what it had unlocked.
+// Team administration is on screen while the Team room is. Leaving the room
+// stops the helper and so locks what it had unlocked, unless its page waits:
+// then it runs on, and the row of jobs says so (team_session.go).
 extern "C" int board_team_visible() { return room == RoomTeam; }
+extern "C" void board_team_parked(int state) { team_parked = state; }
 extern "C" const char *board_team_command() { return team_request.c_str(); }
 extern "C" const char *board_team_value(int i) { return i >= 0 && i < int(team_fields.size()) ? team_fields[i].value.data() : nullptr; }
 extern "C" void board_team_sent(int waiting) { team_request.clear(); team_waiting = waiting; }

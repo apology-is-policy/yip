@@ -273,6 +273,16 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 wait_for(lambda: extension_text('Read it once more') and extension_text('Apply ▸  F10'), 'the note read once more')
                 assert note_files() == earlier_notes
                 (evidence/'note-as-operator.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                # Esc keeps a note that was read and not added: it waits in
+                # the row under the room, and F12 opens it where it was left.
+                os.write(master, b'\x1b')
+                wait_for(lambda: not extension_text('╡Note as operator ╞') and extension_text('F12 Jobs') and extension_text('reviewed · to add'),
+                         'the note among the jobs')
+                assert note_files() == earlier_notes
+                (evidence/'jobs-row.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                os.write(master, b'\x1b[24~')  # F12
+                wait_for(lambda: extension_text('╡Note as operator ╞') and extension_text('Read it once more') and not extension_text('F12 Jobs'),
+                         'the note opened again by F12')
                 os.write(master, b'\x1b[21~')  # F10
                 wait_for(lambda: len(note_files() - earlier_notes) == 1, 'the note recorded', timeout=20)
                 added = (note_files() - earlier_notes).pop().read_text()

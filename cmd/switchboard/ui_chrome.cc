@@ -15,7 +15,8 @@ std::string pbx_lamp, trunk_lamp, trunk_text;
 
 namespace {
 
-std::string hint_text;
+std::string hint_text, said;
+double said_until = 0;
 bool quit_asked = false;
 std::vector<bool> pane_stack;
 
@@ -113,7 +114,18 @@ void enter_room(Room r) {
 
 void hint(const char *text) { hint_text = text; }
 
-int rows_below(int height) { return height >= 20 ? 2 : 1; }
+void announce(const std::string &text) {
+    said = text;
+    said_until = ImGui::GetTime() + 8;
+}
+
+void withdraw(const std::string &text) {
+    if (said == text) said_until = 0;
+}
+
+// The key bar, the hint line on a terminal of twenty rows or more, and the
+// jobs strip while a job waits.
+int rows_below(int height) { return (height >= 20 ? 2 : 1) + jobs_row(height); }
 
 bool begin_room_pane(const char *name, const char *title, ImVec2 position, ImVec2 size, ImGuiWindowFlags flags) {
     ImGui::SetNextWindowPos(position, ImGuiCond_Always);
@@ -222,14 +234,19 @@ void room_tabs(int width) {
     ImGui::PopStyleVar(2);
 }
 
-// The two rows under the room. They are drawn on the list above every
-// window: a pane's scrollbar reaches one row past its frame.
+// The rows under the room. They are drawn on the list above every window: a
+// pane's scrollbar reaches one row past its frame.
 void bottom_rows(int width, int height) {
     auto *top = ImGui::GetForegroundDrawList();
-    if (rows_below(height) == 2) {
-        // With nothing under the pointer the line is about what has the
+    const bool hint_row = height >= 20;
+    if (jobs_row(height)) draw_jobs(width, height - (hint_row ? 3 : 2));
+    if (hint_row) {
+        // With nothing under the pointer the line says what the board has
+        // just told the operator, for a few seconds, and then what has the
         // keyboard: the phrase book, or the room.
-        const std::string text = fit(!hint_text.empty() ? hint_text : phrase_has_keys() ? phrase_hint() : room_hints[room], width - 5);
+        const std::string text =
+            fit(!hint_text.empty() ? hint_text : ImGui::GetTime() < said_until ? said : phrase_has_keys() ? phrase_hint() : room_hints[room],
+                width - 5);
         const size_t dash = text.find(" — ");
         const float y = static_cast<float>(height - 2);
         top->AddText(ImVec2(0, y), fore_muted, "▪");

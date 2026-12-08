@@ -7,6 +7,8 @@ extern "C" {
 #endif
 
 int board_team_visible(void);
+// What the row of jobs says of the helper while its room is off screen.
+void board_team_parked(int state);
 const char *board_team_command(void);
 const char *board_team_value(int index);
 void board_team_assistant(const char *line, const char *name);
@@ -57,6 +59,8 @@ void board_key(int code, unsigned int rune);
 int board_editing(void);
 void board_leave_field(void);
 void board_help(void);
+// F12: the newest of the jobs that wait under the room.
+void board_jobs(void);
 int board_dismiss(void);
 void board_snapshot(const char *line, const char *error, const char *transcript_id,
                     const char *transcript, const char *overview, const char *topology, const char *text_inks, const char *overview_inks, const char *topology_inks);

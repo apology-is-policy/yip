@@ -379,6 +379,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				case tcell.KeyF9, tcell.KeyF10:
 					C.board_extension_shortcut(C.int(9 + e.Key() - tcell.KeyF9))
 					continue
+				case tcell.KeyF12:
+					C.board_jobs()
+					continue
 				}
 				if e.Key() == tcell.KeyCtrlC || (e.Rune() == 'q' && C.board_editing() == 0) {
 					return

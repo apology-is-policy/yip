@@ -147,6 +147,38 @@ bool phrase_can_show();
 void phrase_show();
 const char *phrase_hint();
 
+// Jobs: work that was begun in a dialog and left unfinished. The dialog keeps
+// it while it is closed, and it waits in a strip above the hint line. A
+// dialog holds one job at most, so its dialog names a job.
+struct Job {
+    int view;
+    std::string what, state;
+    // 0 waits for the operator's next step, 1 a task of it still runs, 2 its
+    // task ended while the dialog was closed, 3 that task failed.
+    int mark;
+    bool droppable;
+    // For a job that is not a dialog's: what the hint line says when it
+    // comes or changes, what it says under the pointer, and what its drop
+    // mark does. Empty for a dialog's job, which has the strip's own words.
+    std::string said, about, drops;
+};
+// What the closed dialogs hold now (bridge.cc).
+std::vector<Job> jobs_now();
+void resume_job(int view);
+void drop_job(int view);
+// The strip. It reads the jobs once a frame, before the room is laid out.
+void jobs_refresh();
+const std::vector<Job> &parked_jobs();
+int jobs_row(int height);
+void draw_jobs(int width, int y);
+// A line for the operator in place of the room's own, for a few seconds,
+// and taking it back when it is no longer true.
+void announce(const std::string &text);
+void withdraw(const std::string &text);
+// Whether an Extension of the Line on the board has had no session yet.
+// True also while the Line does not list it.
+bool extension_unstarted(const std::string &name);
+
 // Calls as the rooms name them. A cord is an open call; its number is its
 // place among the calls of the Line, the same in every room.
 bool is_broadcast(const LiveCall &call);
