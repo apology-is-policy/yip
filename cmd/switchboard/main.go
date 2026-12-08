@@ -349,14 +349,14 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			switch e := e.(type) {
 			case *tcell.EventKey:
 				team.touch(time.Now())
-				// F2 to F6 are the rooms, in the order of their tabs. A room
-				// that is not built yet opens the window that stands in for it.
+				// F2 to F6 are the rooms, in the order of their tabs. The Team
+				// room is not built yet: F5 opens the window that stands in for it.
 				switch e.Key() {
 				case tcell.KeyF2:
 					C.board_room(0)
 					continue
 				case tcell.KeyF3:
-					C.board_toggle_view(0) // Line topology
+					C.board_room(1)
 					continue
 				case tcell.KeyF4:
 					C.board_room(2)

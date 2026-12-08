@@ -56,6 +56,10 @@ func check() error {
 	if C.board_room(4); C.board_room_current() != 0 || strings.Contains(rows[1], "Frame room") {
 		return fmt.Errorf("the demonstration board offers the Frame room\n%s", initial)
 	}
+	// Nor has it a Line for the Exchange to show.
+	if C.board_room(1); C.board_room_current() != 0 || strings.Contains(rows[1], "Exchange") {
+		return fmt.Errorf("the demonstration board offers the Exchange\n%s", initial)
+	}
 	// Nor does it offer keys that would write into a call.
 	if last := rows[len(rows)-1]; strings.Contains(last, "Note as operator") || strings.Contains(last, "b Broadcast") {
 		return fmt.Errorf("the demonstration board offers a note or a broadcast\n%s", initial)
@@ -431,6 +435,9 @@ func check() error {
 		return err
 	}
 	if err := checkDialogs(screen, live, draw, click); err != nil {
+		return err
+	}
+	if err := checkExchange(screen, live, draw, click); err != nil {
 		return err
 	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
@@ -1383,6 +1390,247 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 	}
 	p.key(27, 0)
 	C.board_room(0)
+	p.settle()
+	return nil
+}
+
+// The Exchange shows the Extensions of the Line as jacks in the cabinet of
+// their workstation, its open calls as cords, and the Lines kept on this
+// workstation. What is selected has a card at the right, and the buttons of
+// the card open the dialogs that act on it.
+func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	now := time.Now().Unix()
+	room := boardSnapshot{
+		Line: "harbour", Lines: []string{"harbour", "scratch"}, PBXLines: []string{pbxLabel + "quay"},
+		Extensions: []string{"juno", "mira", "otto"}, Recent: []string{"mira"},
+		Jacks: []boardJack{
+			{Name: "juno", State: "quiet"},
+			{Name: "mira", Assistant: "Claude Code", Wake: "Channels verified for this session", Folder: "~/work/harbour-mira",
+				Branch: "mira/scheduler", Busy: "running the suite", State: "contact", Contact: now - 16},
+			{Name: "otto", Assistant: "Codex", Profile: "night", Wake: "Codex session live; delivering to its chat", State: "quiet", Contact: now - 2*3600 - 60},
+		},
+		LineCards: []boardLineCard{{Name: "harbour", Kind: "project", Extensions: 3}, {Name: "scratch", Kind: "relay", Extensions: 1},
+			{Name: pbxLabel + "quay", Kind: "trunk", Extensions: 5}},
+		Calls: []callSnapshot{
+			{ID: "0007-scheduler", Subject: "Scheduler change needs a second pair of eyes", Status: "open", Floor: "otto", Participants: "mira ⇄ otto",
+				Route: "Local call", Turns: 3, Last: now - 130},
+			{ID: "broadcast:regroup-1", Subject: "Regroup before the cut", Status: "open", Participants: "operator → 2 recipients",
+				Route: "Broadcast · regroup", Progress: "0/2 read · 0 replied", Last: now - 60},
+			{ID: "0003-old", Subject: "An old matter", Status: "resolved", Participants: "mira ⇄ juno", Route: "Local call"},
+		},
+		RoadmapData: []boardRoadmap{{Agent: "mira", Arc: "Scheduler stall", Note: "second variant is compiling", Stations: []boardStation{
+			{ID: "find", Name: "Find it", Status: "passed"}, {ID: "fix", Name: "Fix the lost wakeup", Status: "active"}, {ID: "land", Name: "Land it"}}}},
+	}
+	applySnapshot(room, "0007-scheduler")
+	C.board_room(1)
+	grid := p.settle()
+	rows := strings.Split(grid, "\n")
+	if C.board_room_current() != 1 || !strings.Contains(rows[1], "Exchange") || !strings.Contains(rows[43], "F3 Exchange") || !strings.Contains(rows[43], "n New Line") {
+		return fmt.Errorf("the Exchange did not open\n%s", grid)
+	}
+	lacks := func(grid, what string, wants ...string) error {
+		for _, want := range wants {
+			if !strings.Contains(grid, want) {
+				return fmt.Errorf("%s lacks %q\n%s", what, want, grid)
+			}
+		}
+		return nil
+	}
+	shows := func(grid, what string, bad ...string) error {
+		for _, word := range bad {
+			if strings.Contains(grid, word) {
+				return fmt.Errorf("%s shows %q\n%s", what, word, grid)
+			}
+		}
+		return nil
+	}
+	// One cabinet for a Line on one workstation, a jack for each Extension
+	// with its lamp and the cords in it, the open calls, the Lines.
+	if err := lacks(grid, "the Exchange", "╡Exchange · harbour ╞", "WORKSTATIONS", "this Line is on one workstation", "┌─ this workstation ─", "3 Extensions",
+		"○ juno", "mira ①", "otto ①", "Claude Code", "in contact", "quiet 2 h", "CORDS", "BETWEEN", "TURNS", "LAST", "mira ⇄ otto", "otto ◀", "2 min",
+		"◎", "operator → 2 recipients", "0/2 read", "LINES ON THIS WORKSTATION", "▸ harbour", "project Line · this workstation only",
+		"project Line · attached to a relay", "PBX Line · on a Trunk to its team", "5 Extensions", "on the board",
+		"[ + Add Extension  F8 ]", "[ + New Line  n ]", "[ Bring this Line onto a Trunk…  t ]"); err != nil {
+		return err
+	}
+	// A call that is closed is not a cord, and a Line on one workstation has no route to tell.
+	if err := shows(grid, "the Exchange", "An old matter", "ROUTE", "PBX · quay"); err != nil {
+		return err
+	}
+	// The card begins with the first Extension. It leaves out what the Line does not say.
+	if err := lacks(grid, "the card of an Extension the Line knows little of", "╡Extension ╞", "one assistant's seat on a Line", "Workstation", "this one",
+		"more than 3 minutes ago", "[ Settings… ]", "[ Remove… ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the card of an Extension the Line knows little of", "Woken by", "Assistant  ", "NOW", "[ Launch… ]", "[ Roadmap ]"); err != nil {
+		return err
+	}
+	// The arrow keys move through the jacks, then the cords, then the Lines.
+	p.key(262, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the card of an Extension in contact", "Claude Code", "~/work/harbour-mira", "mira/scheduler", "Woken by", "Channels verified for this",
+		"s ago", "SAYS IT IS BUSY WITH", "running the suite", "NOW", "Fix the lost wakeup", "Scheduler stall · station 2 of 3", "second variant is compiling",
+		"① with otto · floor otto", "[ Roadmap ]", "[ Open call ① ]"); err != nil {
+		return err
+	}
+	p.key(262, 0)
+	if err := lacks(p.settle(), "the card of a profile seat", "night (a Codex profile", "2 h ago", "① with mira · its turn"); err != nil {
+		return err
+	}
+	p.key(262, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the card of a cord", "╡Cord ╞", "an open call between two Extensions", "otto owes the next turn", "Turns", "Last entry", "[ Open on the Board ]"); err != nil {
+		return err
+	}
+	// Enter opens the cord on the Board.
+	p.key(13, 0)
+	if grid = p.settle(); C.board_room_current() != 0 || C.board_selected() != 0 || !strings.Contains(grid, "Scheduler change needs a second pair of eyes") {
+		return fmt.Errorf("Enter on a cord did not open its call on the Board\n%s", grid)
+	}
+	C.board_room(1)
+	p.settle()
+	p.key(262, 0)
+	if err := lacks(p.settle(), "the card of a broadcast", "╡Cord ╞", "one message to several Extensions", "regroup", "0/2 read · 0 replied"); err != nil {
+		return err
+	}
+	p.key(262, 0)
+	if err := lacks(p.settle(), "the card of the Line on the board", "╡Line ╞", "a named meeting place", "this workstation only", "Open calls", "This Line is on the board."); err != nil {
+		return err
+	}
+	p.key(262, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the card of another Line", "attached to a relay", "1 Extension", "[ Bring it onto the board ]"); err != nil {
+		return err
+	}
+	// Enter brings that Line onto the board, as the Line picker does.
+	p.key(13, 0)
+	p.settle()
+	if index := int(C.board_take_action()); index != formIndex("Manage Lines", "View another line") || C.GoString(C.board_value(0)) != "scratch" {
+		return fmt.Errorf("Enter on a Line submitted form %d with %q", index, C.GoString(C.board_value(0)))
+	}
+	actionStatus("", false, false)
+	p.settle()
+
+	// n makes a new Line and t brings this one onto a Trunk.
+	p.key(0, 'n')
+	if grid = p.settle(); !strings.Contains(grid, "╡Create a Line ╞") {
+		return fmt.Errorf("n did not open Create a Line\n%s", grid)
+	}
+	p.key(27, 0)
+	p.key(27, 0)
+	if grid = p.settle(); strings.Contains(grid, "╡Create a Line ╞") || C.board_room_current() != 1 {
+		return fmt.Errorf("Esc did not lead from the dialog back to the Exchange\n%s", grid)
+	}
+	p.key(0, 't')
+	if grid = p.settle(); !strings.Contains(grid, "╡Bring this Line onto a Trunk ╞") {
+		return fmt.Errorf("t did not open the Trunk dialog\n%s", grid)
+	}
+	C.board_toggle_view(18)
+	p.settle()
+
+	// The buttons of a card open the dialog for the Extension it shows.
+	press := func(label string) error {
+		x, y := cellOf(p.settle(), label)
+		if x < 0 {
+			return fmt.Errorf("no %q on the screen\n%s", label, p.settle())
+		}
+		click(x+2, y)
+		return nil
+	}
+	if err := press("mira ①"); err != nil {
+		return err
+	}
+	if err := press("[ Remove… ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if err := lacks(grid, "the removal the Exchange opened", "╡Manage Agents ╞", "Agent name", "[ mira", "is taken off the Line harbour"); err != nil {
+		return err
+	}
+	C.board_toggle_view(8)
+	if err := press("[ Settings… ]"); err != nil {
+		return err
+	}
+	if err := lacks(p.settle(), "the settings the Exchange opened", "╡Extension settings ╞", "Registered extension", "[ mira"); err != nil {
+		return err
+	}
+	C.board_toggle_view(17)
+	p.settle()
+
+	// A PBX Line on a Trunk: a cabinet for each workstation, a route for each
+	// cord, and an Extension that the board can start.
+	hosted := room
+	hosted.Line = pbxLabel + "quay"
+	hosted.Extensions, hosted.LaunchableExtensions = []string{"kai", "mira"}, []string{"mira"}
+	hosted.Jacks = []boardJack{
+		{Name: "mira", Assistant: "Claude Code", Wake: "Live Channels", Folder: "~/work/quay", State: "contact", Launch: true},
+		{Name: "kai", State: "unset"},
+		{Name: "juno", Workstation: "lab-mac", State: "remote"},
+		{Name: "bolt", Workstation: "rhel-build", State: "remote"},
+	}
+	hosted.Calls = []callSnapshot{
+		{ID: "c1", Subject: "Release notes wording", Status: "open", Floor: "juno", Participants: "mira ⇄ juno", Route: "Workstation PBX · Trunk"},
+		{ID: "c2", Subject: "A name the Line does not list", Status: "open", Participants: "mira ⇄ stranger", Route: "Workstation PBX · Trunk"}}
+	applySnapshot(hosted, "c1")
+	grid = p.settle()
+	if err := lacks(grid, "the Exchange of a Line on a Trunk", "╡Exchange · quay ╞", "each cabinet is a workstation of this Line", "┌─ this workstation ─", "2 Extensions on its PBX",
+		"┌─ lab-mac ─", "┌─ rhel-build ─", "1 Extension · over the Trunk", "◌ kai", "no session yet", "juno ①", "ROUTE", "juno ◀", "Trunk", "nobody", "▸ quay"); err != nil {
+		return err
+	}
+	// The older service says neither turns nor times, and this Line has its Trunk.
+	if err := shows(grid, "the Exchange of a Line on a Trunk", "TURNS", "LAST", "Bring this Line onto a Trunk"); err != nil {
+		return err
+	}
+	if err := press("mira ①②"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if err := lacks(grid, "the card of a PBX Extension", "Live Channels", "within the last 3 minutes", "[ Launch… ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the card of a PBX Extension", "[ Settings… ]", "[ Remove… ]"); err != nil {
+		return err
+	}
+	if err := press("[ Launch… ]"); err != nil {
+		return err
+	}
+	if err := lacks(p.settle(), "the launch the Exchange opened", "╡Manage Agents ╞", "Registered Extension", "[ mira"); err != nil {
+		return err
+	}
+	C.board_toggle_view(8)
+	if err := press("juno ①"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if err := lacks(grid, "the card of an Extension on another workstation", "lab-mac", "It works on another workstation."); err != nil {
+		return err
+	}
+	if err := shows(grid, "the card of an Extension on another workstation", "[ Launch… ]", "Last contact"); err != nil {
+		return err
+	}
+	// Stacked on a narrow terminal; on a low one the room alone.
+	screen.SetSize(100, 40)
+	if err := lacks(p.settle(), "the stacked Exchange", "╡Exchange · quay ╞", "╡Extension ╞", "┌─ lab-mac ─"); err != nil {
+		return err
+	}
+	screen.SetSize(80, 24)
+	grid = p.settle()
+	if !strings.Contains(grid, "╡Exchange · quay ╞") || strings.Contains(grid, "╡Extension ╞") {
+		return fmt.Errorf("a low terminal does not keep the room alone\n%s", grid)
+	}
+	screen.SetSize(40, 10)
+	if grid = p.settle(); !strings.Contains(grid, "╡Exchange") {
+		return fmt.Errorf("the smallest terminal lost the Exchange\n%s", grid)
+	}
+	// Esc leads back to the Board.
+	screen.SetSize(160, 44)
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 0 {
+		return fmt.Errorf("Esc did not lead from the Exchange to the Board\n%s", grid)
+	}
+	applySnapshot(live, "first")
 	p.settle()
 	return nil
 }

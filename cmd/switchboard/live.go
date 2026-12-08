@@ -20,6 +20,22 @@ import (
 
 type callSnapshot struct {
 	ID, Subject, Status, Floor, Participants, Route, Progress string
+	Turns                                                     int
+	Last                                                      int64
+}
+
+// An Extension of the Line and a Line on this workstation, as the Exchange
+// room shows them.
+type boardJack struct {
+	Name, Workstation, Assistant, Wake, Folder, Profile, Branch, Busy, State string
+	Contact                                                                  int64
+	Launch                                                                   bool
+}
+
+type boardLineCard struct {
+	Name, Kind string
+	Extensions int
+	Paused     bool
 }
 
 type boardSnapshot struct {
@@ -34,6 +50,8 @@ type boardSnapshot struct {
 	RoadmapData                                                                []boardRoadmap
 	Recent                                                                     []string
 	PBXLamp, TrunkLamp, TrunkText                                              string
+	Jacks                                                                      []boardJack
+	LineCards                                                                  []boardLineCard
 }
 
 type boardStation struct {
@@ -198,6 +216,16 @@ func applySnapshot(next boardSnapshot, selected string) string {
 	}
 	C.board_arcs_end(copyString(strings.Join(next.Recent, "\n")))
 	C.board_lamps(copyString(next.PBXLamp), copyString(next.TrunkLamp), copyString(oneLine(next.TrunkText)))
+	C.board_exchange_begin()
+	for _, j := range next.Jacks {
+		C.board_jack(copyString(oneLine(j.Name)), copyString(oneLine(j.Workstation)), copyString(oneLine(j.Assistant)), copyString(oneLine(j.Wake)),
+			copyString(oneLine(j.Folder)), copyString(oneLine(j.Profile)), copyString(oneLine(j.Branch)), copyString(oneLine(j.Busy)),
+			copyString(j.State), C.longlong(j.Contact), flag(j.Launch))
+	}
+	for _, l := range next.LineCards {
+		C.board_line_card(copyString(terminalCells(l.Name)), copyString(l.Kind), C.int(l.Extensions), flag(l.Paused))
+	}
+	C.board_exchange_end()
 	index := 0
 	for i, call := range next.Calls {
 		if call.ID == selected {
@@ -205,7 +233,8 @@ func applySnapshot(next boardSnapshot, selected string) string {
 		}
 		subject := strings.ReplaceAll(terminalCells(call.Subject), "\n", " ")
 		C.board_add_call(copyString(call.ID), copyString(subject),
-			copyString(terminalCells(call.Status)), copyString(terminalCells(call.Floor)), copyString(terminalCells(call.Participants)), copyString(call.Route), copyString(terminalCells(call.Progress)))
+			copyString(terminalCells(call.Status)), copyString(terminalCells(call.Floor)), copyString(terminalCells(call.Participants)), copyString(call.Route), copyString(terminalCells(call.Progress)),
+			C.longlong(call.Last), C.int(call.Turns))
 	}
 	C.board_select(C.int(index))
 	if len(next.Calls) == 0 {

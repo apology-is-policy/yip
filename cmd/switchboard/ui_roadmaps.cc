@@ -13,6 +13,53 @@ namespace sb {
 
 bool dock_open = true;
 
+bool pulse_now() { return motion() && static_cast<int>(ImGui::GetTime() * 2) % 2 == 1; }
+
+// A name in recent contact runs through the spectrum, as it does in the
+// roster. Still, it is green.
+void put_name(Pen &pen, const std::string &name, int width, bool recent) {
+    const std::string shown = fit(name, width);
+    if (!recent || !motion()) {
+        pen.put(shown, recent ? ImU32(fore_green) : ImGui::GetColorU32(ImGuiCol_Text));
+    } else {
+        const double now = ImGui::GetTime();
+        int i = 0;
+        for (const char *p = shown.data(), *end = p + shown.size(); p < end; ++i) {
+            unsigned int codepoint;
+            const int n = ImTextCharFromUtf8(&codepoint, p, end);
+            const float hue = static_cast<float>(std::fmod(now * 0.45 - i * 0.09, 1.0));
+            pen.put(std::string(p, p + n), ImColor::HSV(hue < 0 ? hue + 1 : hue, 0.55f, 1.0f));
+            p += n;
+        }
+    }
+    pen.skip(width - cells(shown));
+}
+
+// The names on each side of a call, "a ⇄ b". A broadcast has no other side.
+bool call_sides(const LiveCall &call, std::string &from, std::string &to) {
+    const std::string mark = " ⇄ ";
+    const size_t at = call.participants.find(mark);
+    if (at == std::string::npos) return false;
+    from = call.participants.substr(0, at);
+    to = call.participants.substr(at + mark.size());
+    return true;
+}
+
+bool call_is_open(const LiveCall &call) { return call.status == "open" || call.status == "deferred"; }
+
+std::string call_number(int index) {
+    static const char *const circled[] = {"①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩",
+                                          "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳"};
+    if (index >= 0 && index < 20) return circled[index];
+    return "(" + std::to_string(index + 1) + ")";
+}
+
+void open_call(int index) {
+    if (index < 0 || index >= static_cast<int>(live_calls.size())) return;
+    selected_call = index;
+    enter_room(RoomBoard);
+}
+
 namespace {
 
 struct Station {
@@ -58,10 +105,6 @@ std::vector<std::string> lanes() {
     return out;
 }
 
-bool is_recent(const std::string &agent) {
-    return std::find(recent_names.begin(), recent_names.end(), agent) != recent_names.end();
-}
-
 int active_index(const Arc &a) {
     for (size_t i = 0; i < a.stations.size(); ++i)
         if (a.stations[i].status == "active") return static_cast<int>(i);
@@ -102,38 +145,6 @@ ImU32 ink_of(const Station &s) {
     if (s.status == "active") return fore_yellow;
     if (s.status == "passed") return fore_green;
     return fore_muted;
-}
-
-bool pulse_now() { return motion() && static_cast<int>(ImGui::GetTime() * 2) % 2 == 1; }
-
-struct Pen {
-    ImDrawList *draw;
-    ImVec2 at;
-    void put(const std::string &text, ImU32 ink) {
-        draw->AddText(at, ink, text.c_str());
-        at.x += cells(text);
-    }
-    void skip(int n) { at.x += n; }
-};
-
-// A name in recent contact runs through the spectrum, as it does in the
-// roster. Still, it is green.
-void put_name(Pen &pen, const std::string &name, int width, bool recent) {
-    const std::string shown = fit(name, width);
-    if (!recent || !motion()) {
-        pen.put(shown, recent ? ImU32(fore_green) : ImGui::GetColorU32(ImGuiCol_Text));
-    } else {
-        const double now = ImGui::GetTime();
-        int i = 0;
-        for (const char *p = shown.data(), *end = p + shown.size(); p < end; ++i) {
-            unsigned int codepoint;
-            const int n = ImTextCharFromUtf8(&codepoint, p, end);
-            const float hue = static_cast<float>(std::fmod(now * 0.45 - i * 0.09, 1.0));
-            pen.put(std::string(p, p + n), ImColor::HSV(hue < 0 ? hue + 1 : hue, 0.55f, 1.0f));
-            p += n;
-        }
-    }
-    pen.skip(width - cells(shown));
 }
 
 // The main line drawn across: a mark for each station and a stretch of
@@ -193,25 +204,6 @@ std::string count_text(const Arc &a, const char *joiner) {
     return std::to_string(p.at) + joiner + std::to_string(p.total);
 }
 
-// The names on each side of a call, "a ⇄ b". A broadcast has no other side.
-bool call_sides(const LiveCall &call, std::string &from, std::string &to) {
-    const std::string mark = " ⇄ ";
-    const size_t at = call.participants.find(mark);
-    if (at == std::string::npos) return false;
-    from = call.participants.substr(0, at);
-    to = call.participants.substr(at + mark.size());
-    return true;
-}
-
-bool call_is_open(const LiveCall &call) { return call.status == "open" || call.status == "deferred"; }
-
-std::string call_number(int index) {
-    static const char *const circled[] = {"①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩",
-                                          "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳"};
-    if (index >= 0 && index < 20) return circled[index];
-    return "(" + std::to_string(index + 1) + ")";
-}
-
 // The first open call an Extension is in, or -1.
 int call_of(const std::string &agent) {
     for (size_t i = 0; i < live_calls.size(); ++i) {
@@ -220,12 +212,6 @@ int call_of(const std::string &agent) {
             return static_cast<int>(i);
     }
     return -1;
-}
-
-void open_call(int index) {
-    if (index < 0 || index >= static_cast<int>(live_calls.size())) return;
-    selected_call = index;
-    enter_room(RoomBoard);
 }
 
 void select(const std::string &agent, int station) {
@@ -652,10 +638,23 @@ void take_keys(const std::vector<Stop> &stops) {
 
 } // namespace
 
+bool is_recent(const std::string &agent) {
+    return std::find(recent_names.begin(), recent_names.end(), agent) != recent_names.end();
+}
+
 bool has_roadmap(const std::string &agent) { return arc_of(agent) != nullptr; }
 
-// The arcs are read while the dock is open or the room is shown.
-bool roadmaps_wanted() { return room == RoomRoadmaps || (room == RoomBoard && dock_open); }
+bool arc_now(const std::string &agent, ArcNow &out) {
+    const Arc *a = arc_of(agent);
+    if (!a) return false;
+    const Progress p = progress(*a);
+    const int at = active_index(*a);
+    out = ArcNow{a->arc, at >= 0 ? a->stations[at].name : "", a->note, p.at, p.total, a->done, age_of(*a)};
+    return true;
+}
+
+// The arcs are read while the dock is open or a room that shows them is.
+bool roadmaps_wanted() { return room == RoomRoadmaps || room == RoomExchange || (room == RoomBoard && dock_open); }
 
 void copy_text(const std::string &text) { clipboard = text; }
 

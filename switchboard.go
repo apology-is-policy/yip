@@ -147,6 +147,7 @@ type sbCall struct {
 	disputes  []*sbDispute
 	status    string
 	lastAt    string
+	turns     int
 }
 
 type sbResource struct {
