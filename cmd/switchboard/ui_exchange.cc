@@ -173,9 +173,15 @@ std::string contact_text(const Jack &j) {
     return "quiet";
 }
 
+// Whether the keys made the selection. Then it is pointed at as the thing
+// under the pointer is, for as long as the room has the keyboard.
+bool by_keys = false;
+bool keyed() { return by_keys && !dialog_has_keys() && !phrase_has_keys(); }
+
 void choose(Kind kind, const std::string &key) {
     chosen = Stop{kind, key};
     reveal = true;
+    by_keys = false;
 }
 
 // The card follows something that exists. When what it showed has gone, it
@@ -184,6 +190,8 @@ void seed() {
     const bool there = (chosen.kind == AnExtension && jack_of(chosen.key)) || (chosen.kind == ACord && call_of(chosen.key) >= 0) ||
                        (chosen.kind == ALine && line_of(chosen.key));
     if (there) return;
+    // What the card moves to was not selected by anyone.
+    by_keys = false;
     if (!jacks.empty()) chosen = Stop{AnExtension, jack_key(jacks.front())};
     else if (line_of(live_line)) chosen = Stop{ALine, live_line};
     else chosen = Stop{Nothing, ""};
@@ -238,6 +246,10 @@ void jack_cell(const Jack &j, ImVec2 at, int rows, std::vector<Stop> &stops) {
     if (ImGui::IsItemHovered())
         hint(j.workstation.empty() ? "Extension — one assistant's seat on a Line. Select it to see where it works and what it is in."
                                    : "Extension — one assistant's seat on a Line. This one works on another workstation.");
+    if (selected && keyed())
+        hint_selected(has_roadmap(line_name(j)) ? "Extension — one assistant's seat on a Line. Enter opens the roadmap it posted."
+                      : j.workstation.empty()   ? "Extension — one assistant's seat on a Line. Its card says where it works and what it is in."
+                                                : "Extension — one assistant's seat on a Line. This one works on another workstation.");
     if (ImGui::IsItemVisible()) {
         auto *draw = ImGui::GetWindowDrawList();
         const bool contact = j.state == "contact";
@@ -452,9 +464,10 @@ void cord_row(int index, const CordColumns &c, float width, std::vector<Stop> &s
     ImGui::PushID(call.id.c_str());
     if (ImGui::Selectable("##cord", selected, 0, ImVec2(std::max(1.f, width), 1))) choose(ACord, call.id);
     if (selected && reveal) ImGui::SetScrollHereY(0.5f);
-    if (ImGui::IsItemHovered())
-        hint(broadcast ? "Broadcast — one message to several Extensions. It stays here until each of them has answered it."
-                       : "Cord — an open call between two Extensions. Enter opens it on the Board.");
+    const char *const cord_gloss = broadcast ? "Broadcast — one message to several Extensions. It stays here until each of them has answered it."
+                                             : "Cord — an open call between two Extensions. Enter opens it on the Board.";
+    if (ImGui::IsItemHovered()) hint(cord_gloss);
+    if (selected && keyed()) hint_selected(cord_gloss);
     if (ImGui::IsItemVisible()) {
         const auto origin = ImGui::GetItemRectMin();
         const auto end = ImGui::GetItemRectMax();
@@ -552,9 +565,11 @@ void lines_list(float width, std::vector<Stop> &stops) {
         ImGui::PushID(l.name.c_str());
         if (ImGui::Selectable("##line", selected, 0, ImVec2(std::max(1.f, width - 1), 1))) choose(ALine, l.name);
         if (selected && reveal) ImGui::SetScrollHereY(0.5f);
-        if (ImGui::IsItemHovered())
-            hint(current ? "Line — a named meeting place for assistants. This is the one on the board."
-                         : "Line — a named meeting place for assistants. Enter brings this one onto the board.");
+        const char *const line_gloss = current            ? "Line — a named meeting place for assistants. This is the one on the board."
+                                       : l.kind == "gone" ? "Line — a named meeting place for assistants. This workstation's PBX no longer lists this one."
+                                                          : "Line — a named meeting place for assistants. Enter brings this one onto the board.";
+        if (ImGui::IsItemHovered()) hint(line_gloss);
+        if (selected && keyed()) hint_selected(line_gloss);
         if (ImGui::IsItemVisible()) {
             const auto origin = ImGui::GetItemRectMin();
             const auto end = ImGui::GetItemRectMax();
@@ -918,6 +933,7 @@ void take_keys(const std::vector<Stop> &stops) {
         if ((key == 261 || key == 262) && n) {
             at = at < 0 ? 0 : std::max(0, std::min(n - 1, at + (key == 262 ? 1 : -1)));
             choose(stops[at].kind, stops[at].key);
+            by_keys = true;
         } else if (key == 13) {
             act_on_chosen();
         } else if (key == 'n') {
