@@ -161,6 +161,8 @@ struct Job {
     // comes or changes, what it says under the pointer, and what its drop
     // mark does. Empty for a dialog's job, which has the strip's own words.
     std::string said, about, drops;
+    // Where its work goes in steps: "step 2 of 4". Empty otherwise.
+    std::string step;
 };
 // What the closed dialogs hold now (bridge.cc).
 std::vector<Job> jobs_now();
@@ -243,6 +245,10 @@ float form_column();
 // A part of a form that opens and closes: "▸ More", "▾ More". It carries no
 // bar; the label lights up under the pointer.
 bool fold(const char *label);
+// The heading of a page of work that goes in steps: which step it is and the
+// page's own title at the left, the way through at the right, "✓━━②┄┄③┄┄④".
+// The rail gives way where the window has no width for both.
+void step_heading(int step, int total, const std::string &title, ImU32 ink, const char *gloss);
 // A label as shown: without the " (optional)" a field's name may end with.
 std::string plain_label(const std::string &label, bool *optional = nullptr);
 // Text broken into lines of at most a number of cells, at its spaces.
