@@ -526,8 +526,8 @@ func check() error {
 	}
 	C.board_toggle_view(4)
 	draw(idle)
-	if !strings.Contains(draw(idle), "Run Doctor") {
-		return fmt.Errorf("configuration inherited the broadcast form")
+	if configuration := draw(idle); !strings.Contains(configuration, "Run Doctor") {
+		return fmt.Errorf("configuration inherited the broadcast form\n%s", configuration)
 	}
 	C.board_toggle_view(4)
 	C.board_toggle_view(12)
@@ -1387,10 +1387,36 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 		return fmt.Errorf("F10 on a reading form submitted %d", index)
 	}
 	actionStatus("", false, false)
+	// A note as operator has a dialog of its own, which alone holds its
+	// form: among the forms of Configuration, Calls begins with a dispute.
+	grid = p.settle()
+	x, y = cellOf(grid, "Section")
+	click(x+2, y)
+	grid = p.settle()
+	// In the list a section stands inside the frame of the list.
+	if x, y = cellOf(grid, "│ Calls "); x < 0 {
+		return fmt.Errorf("the sections of Configuration did not open\n%s", grid)
+	}
+	click(x+3, y)
+	if grid = p.settle(); !strings.Contains(grid, "Arbitrate local dispute") || !strings.Contains(grid, "Dispute ID") {
+		return fmt.Errorf("the Calls of Configuration do not begin with a dispute\n%s", grid)
+	}
+	// The dialog is left on the section it opens with.
+	x, y = cellOf(grid, "Section")
+	click(x+2, y)
+	if x, y = cellOf(p.settle(), "│ Diagnostics "); x < 0 {
+		return fmt.Errorf("the sections of Configuration did not open again\n%s", p.settle())
+	}
+	click(x+3, y)
+	if grid = p.settle(); !strings.Contains(grid, "Run Doctor") {
+		return fmt.Errorf("Configuration did not go back to its diagnostics\n%s", grid)
+	}
 	C.board_toggle_view(4)
 
-	// The Frame room shows the same list above the command line. The form is
-	// the one the dialog filled, so it still holds that call.
+	// The Frame room shows every form, and a form is one set of values. The
+	// note that was written and not added is still in this one: while its
+	// dialog holds it, the Frame room names the job, leads to it, and draws
+	// no field of the form.
 	C.board_room(4)
 	p.settle()
 	p.key(0, '/')
@@ -1398,16 +1424,25 @@ func checkDialogs(screen tcell.SimulationScreen, live boardSnapshot, draw func(i
 	p.typeText("note as operator")
 	p.key(262, 0)
 	grid = p.settle()
-	_, happen := cellOf(grid, "─ What will happen ─")
-	_, runs := cellOf(grid, "─ This runs ─")
-	if happen < 0 || runs <= happen || !strings.Contains(grid, "yip switchboard --note --line test-live-line --call first") ||
-		!strings.Contains(grid, "--by "+checkOperator) || !strings.Contains(grid, "a note in call first, marked as from "+checkOperator) ||
-		!strings.Contains(grid, "Call › Note as operator… (r)") {
-		return fmt.Errorf("the Frame room does not show what a note will do\n%s", grid)
+	if err := gridLacks(grid, "the Frame room on a form that a dialog holds", "Call › Note as operator… (r)",
+		"Note as operator holds this form now: Note in First live call · written · not added.", "[ Open the job ▸ ]"); err != nil {
+		return err
+	}
+	if err := gridShows(grid, "the Frame room on a form that a dialog holds", "─ What will happen ─", "─ This runs ─", "Review ▸", "Message"); err != nil {
+		return err
+	}
+	x, y = cellOf(grid, "[ Open the job ▸ ]")
+	click(x+2, y)
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || !strings.Contains(grid, "again") {
+		return fmt.Errorf("the Frame room did not lead to the note that holds its form\n%s", grid)
 	}
 	p.key(27, 0)
+	p.key(27, 0)
+	p.key(27, 0)
 	C.board_room(0)
-	p.settle()
+	if grid = p.settle(); strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("Esc left the note dialog open\n%s", grid)
+	}
 	return nil
 }
 
@@ -1523,6 +1558,123 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if err = noStrip(grid, "after an empty note"); err != nil {
 		return err
 	}
+	// With no job in it, the Frame room shows the form itself: the same list
+	// above the command line, and the call the dialog filled in.
+	C.board_room(4)
+	p.settle()
+	p.key(0, '/')
+	p.settle()
+	p.typeText("note as operator")
+	p.key(262, 0)
+	grid = p.settle()
+	_, happen := cellOf(grid, "─ What will happen ─")
+	_, runs := cellOf(grid, "─ This runs ─")
+	if happen < 0 || runs <= happen || !strings.Contains(grid, "yip switchboard --note --line test-live-line --call first") ||
+		!strings.Contains(grid, "--by "+checkOperator) || !strings.Contains(grid, "a note in call first, marked as from "+checkOperator) ||
+		strings.Contains(grid, "holds this form now") {
+		return fmt.Errorf("the Frame room does not show what a note will do\n%s", grid)
+	}
+	p.key(27, 0)
+	C.board_room(0)
+	p.settle()
+	// A note that is written and not added is not thrown away for the sake
+	// of another call: r there shows the note, and the hint line says what
+	// is in the way.
+	p.key(0, 'r')
+	p.settle()
+	p.typeText("held")
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	const heldNote = "Note in First live call · written · not added"
+	if err = stripOf(grid, "① "+heldNote); err != nil {
+		return err
+	}
+	first := C.board_selected()
+	C.board_select(1 - first)
+	p.settle()
+	p.key(0, 'r')
+	grid = p.settle()
+	if !strings.Contains(grid, "╡Note as operator ╞") || !strings.Contains(grid, "held") || !strings.Contains(grid, "First live call") ||
+		!strings.Contains(rowsOf(grid)[42], "In the way — "+heldNote+" is still in this dialog. Add it or drop it from the row first.") {
+		return fmt.Errorf("r on another call did not show the note that was written, or did not say that it is in the way\n%s", grid)
+	}
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	C.board_select(first)
+	p.settle()
+	// The note is for a call of this Line. With another Line on the board
+	// the job names its own, and r on a call of the same number there does
+	// not move the note to it.
+	elsewhere := live
+	elsewhere.Line = "scratch"
+	applySnapshot(elsewhere, "first")
+	const noteElsewhere = "Note in First live call on test-live-line · written · not added"
+	if err = stripOf(p.settle(), "① "+noteElsewhere); err != nil {
+		return err
+	}
+	p.key(0, 'r')
+	grid = p.settle()
+	if !strings.Contains(rowsOf(grid)[42], "In the way — "+noteElsewhere+" is still in this dialog. Add it or drop it from the row first.") {
+		return fmt.Errorf("r on another Line did not say that a note is in the way\n%s", grid)
+	}
+	// Its dialog does not add it there: it says which Line the note is for
+	// and offers to drop it.
+	if err = gridLacks(grid, "the note of another Line", "╡Note as operator ╞", "This note is for a call of the Line test-live-line, which is not on", "[ Drop this note ]"); err != nil {
+		return err
+	}
+	if err = gridShows(grid, "the note of another Line", "Review ▸", "Apply ▸"); err != nil {
+		return err
+	}
+	x, y = cellOf(grid, "[ Drop this note ]")
+	click(x+2, y)
+	grid = p.settle()
+	if strings.Contains(grid, "╡Note as operator ╞") {
+		return fmt.Errorf("Drop this note left the dialog open\n%s", grid)
+	}
+	if err = noStrip(grid, "after the note of another Line was dropped"); err != nil {
+		return err
+	}
+	applySnapshot(live, "first")
+	p.key(0, 'r')
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || strings.Contains(grid, "held") || strings.Contains(grid, "This note is for") {
+		return fmt.Errorf("a note that was dropped on another Line is still in its dialog\n%s", grid)
+	}
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	if err = noStrip(grid, "after an empty note on the Line that came back"); err != nil {
+		return err
+	}
+	// A Line on a relay takes a signed note, whose form has no field for the
+	// Line. r on its call leads back into it all the same.
+	signed := live
+	signed.ClientDir = "member"
+	applySnapshot(signed, "first")
+	p.key(0, 'r')
+	p.settle()
+	p.typeText("sealed")
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, "① Note in First live call · written · not added"); err != nil {
+		return fmt.Errorf("a signed note: %w", err)
+	}
+	p.key(0, 'r')
+	if grid = p.settle(); !strings.Contains(grid, "╡Note as operator ╞") || !strings.Contains(grid, "sealed") || strings.Contains(rowsOf(grid)[42], "In the way") {
+		return fmt.Errorf("r on the call of a signed note did not lead back into it, or says that it is in its own way\n%s", grid)
+	}
+	if grid, err = closeDialog("Note as operator"); err != nil {
+		return err
+	}
+	dx, dy = dropCell(grid)
+	click(dx, dy)
+	if err = noStrip(p.settle(), "after dropping the signed note"); err != nil {
+		return err
+	}
+	applySnapshot(live, "first")
+	p.settle()
 
 	// Add Extension past its first page is a job. F8 leads back into it.
 	submit := func(key, task int, what string) error {
@@ -1596,6 +1748,17 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if !strings.Contains(rowsOf(grid)[41], "working") || !strings.Contains(rowsOf(grid)[42], "Still working — Add Extension sable goes on with its dialog closed.") {
 		return fmt.Errorf("a task behind a closed dialog is not on the row\n%s", grid)
 	}
+	// Asked for another Extension meanwhile, the dialog shows the one that
+	// is being added, and the hint line says to wait for it.
+	asked, freeAsked := cstrings("quay", "pike")
+	defer freeAsked()
+	C.board_team_assistant(asked[0], asked[1])
+	if grid = p.settle(); !strings.Contains(grid, "╡Add Extension ╞") || strings.Contains(grid, "pike") ||
+		!strings.Contains(rowsOf(grid)[42], "In the way — Add Extension sable is still working in this dialog. Ask again when it has ended.") {
+		return fmt.Errorf("another Extension was not told to wait for the one that is being added\n%s", grid)
+	}
+	C.board_toggle_view(6)
+	grid = p.settle()
 	if strings.Contains(rowsOf(grid)[41], "step") {
 		return fmt.Errorf("a job whose task runs is said to stand at a step\n%s", grid)
 	}
@@ -1611,9 +1774,12 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if !strings.Contains(rowsOf(grid)[42], "Done — Add Extension sable ended with its dialog closed. F12 or a click on it shows the result.") {
 		return fmt.Errorf("the hint line does not say that the task ended\n%s", grid)
 	}
-	C.board_jobs()
-	if grid = p.settle(); !strings.Contains(grid, "Step 4 of 4 · Installed: sable on test-live-line") || !strings.Contains(grid, "✓━━✓━━✓━━④") || !strings.Contains(grid, "[ Done ]") {
-		return fmt.Errorf("the job did not open on its result\n%s", grid)
+	// Asked for another Extension now, the dialog shows the result that was
+	// not read, and the hint line says so.
+	C.board_team_assistant(asked[0], asked[1])
+	if grid = p.settle(); !strings.Contains(grid, "Step 4 of 4 · Installed: sable on test-live-line") || !strings.Contains(grid, "✓━━✓━━✓━━④") || !strings.Contains(grid, "[ Done ]") ||
+		!strings.Contains(rowsOf(grid)[42], "In the way — Add Extension sable had a result that was not read. This dialog shows it now; ask again after it.") {
+		return fmt.Errorf("the job did not open on its result, or the hint line does not say why it was shown\n%s", grid)
 	}
 	// On a project Line nothing is left to do here: closed, it is no job,
 	// and F8 begins a new Extension.
@@ -1694,53 +1860,197 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return err
 	}
 
-	// On a PBX Line an installed Extension waits to be started, until the
-	// Line on the board says that it has a session. Done ends the job too.
-	names, free := cstrings("quay", "otto")
-	C.board_team_assistant(names[0], names[1])
-	free()
-	if grid = p.settle(); !strings.Contains(grid, "╡Add Extension ╞") || !strings.Contains(grid, "otto") {
-		return fmt.Errorf("the Extension of a PBX Line did not open\n%s", grid)
+	// A new worktree takes two tasks: the worktree is made, and the review
+	// of the Extension in it follows by itself. With the dialog closed over
+	// the first, the row says "working" until the second has ended, and
+	// then asks for the operator once.
+	C.board_toggle_view(6)
+	p.settle()
+	p.typeText("wren")
+	if err = submit(9, int(C.EXT_NEXT), "the third name"); err != nil {
+		return err
 	}
-	if C.board_editing() != 0 {
-		p.key(27, 0)
+	actionStatus("", false, false)
+	grid = p.settle()
+	x, y = cellOf(grid, "Where will this assistant work?")
+	click(x+2, y)
+	grid = p.settle()
+	if x, y = cellOf(grid, "New worktree"); x < 0 {
+		return fmt.Errorf("the list of workspaces did not open\n%s", grid)
 	}
-	for _, step := range []struct {
-		key, task int
-		result    string
-	}{{9, int(C.EXT_NEXT), ""}, {9, int(C.EXT_REVIEW), "Register otto on quay"}, {10, int(C.EXT_APPLY), "Launch: claude"}} {
-		if err = submit(step.key, step.task, "a step of the PBX Extension"); err != nil {
-			return err
+	click(x+2, y)
+	grid = p.settle()
+	if x, y = cellOf(grid, "New worktree path"); x < 0 {
+		return fmt.Errorf("a new worktree has no field for its path\n%s", grid)
+	}
+	click(x+2, y)
+	p.settle()
+	p.typeText("../wren")
+	p.key(27, 0)
+	if err = submit(9, int(C.EXT_REVIEW), "the review of the worktree"); err != nil {
+		return err
+	}
+	actionStatus("Create the worktree ../wren", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Step 3 of 4 · Review worktree") || !strings.Contains(grid, "wren on test-live-line") || !strings.Contains(grid, "Create worktree ▸  F10") {
+		return fmt.Errorf("the worktree did not reach its review\n%s", grid)
+	}
+	if err = submit(10, int(C.EXT_APPLY), "Create worktree"); err != nil {
+		return err
+	}
+	actionStatus("Add Extension…", true, false)
+	p.settle()
+	C.board_toggle_view(6)
+	// The row turns a spinner before the word.
+	working := func(when string) error {
+		grid = p.settle()
+		if err := stripOf(grid, "① Add Extension wren · "); err != nil {
+			return fmt.Errorf("%s: %w", when, err)
 		}
-		actionStatus(step.result, false, false)
-		p.settle()
+		if job := rowsOf(grid)[41]; !strings.Contains(job, "working") || strings.Contains(job, "done") || strings.Contains(job, "review") {
+			return fmt.Errorf("%s: the row does not say that the job is working\n%s", when, grid)
+		}
+		return nil
 	}
-	if grid = p.settle(); !strings.Contains(grid, "Installed: otto on PBX · quay") || !strings.Contains(grid, "Launch assistant") || !strings.Contains(grid, "[ Done ]") {
-		return fmt.Errorf("the PBX Extension is not installed\n%s", grid)
+	if err = working("while the worktree is made"); err != nil {
+		return err
+	}
+	actionStatus("Worktree created", false, false)
+	if err = working("between the worktree and its review"); err != nil {
+		return err
+	}
+	if index := int(C.board_take_action()); index < 0 || actions[index].command != "@agent" || int(C.board_extension_task()) != int(C.EXT_REVIEW) {
+		return fmt.Errorf("the review did not follow the worktree by itself")
+	}
+	actionStatus("Add Extension…", true, false)
+	if err = working("while the review that follows a worktree runs"); err != nil {
+		return err
+	}
+	actionStatus("Create .mcp.json\nLaunch: claude", false, false)
+	grid = p.settle()
+	if err = stripOf(grid, "① Add Extension wren · done · result to read"); err != nil {
+		return err
+	}
+	if !strings.Contains(rowsOf(grid)[42], "Done — Add Extension wren ended with its dialog closed.") {
+		return fmt.Errorf("the hint line does not say that the review after the worktree ended\n%s", grid)
+	}
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "Step 3 of 4 · Review Extension") || !strings.Contains(grid, "Worktree created: ../wren") || !strings.Contains(grid, "Apply ▸  F10") {
+		return fmt.Errorf("the job did not open on the review that followed its worktree\n%s", grid)
 	}
 	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
-	const start = "① Add Extension otto · step 4 of 4 · installed · to start"
-	if err = stripOf(grid, start); err != nil {
+	if err = stripOf(grid, "① Add Extension wren · step 3 of 4 · reviewed · to apply"); err != nil {
+		return err
+	}
+	dx, dy = dropCell(grid)
+	click(dx, dy)
+	if err = noStrip(p.settle(), "after dropping the third Extension"); err != nil {
+		return err
+	}
+
+	// On a PBX Line an installed Extension waits to be started, until the
+	// Line on the board says that it has a session. Done ends the job too.
+	// The pages name the Line, which need not be the one on the board.
+	installOtto := func() error {
+		names, free := cstrings("quay", "otto")
+		C.board_team_assistant(names[0], names[1])
+		free()
+		if grid = p.settle(); !strings.Contains(grid, "╡Add Extension ╞") || !strings.Contains(grid, "otto") {
+			return fmt.Errorf("the Extension of a PBX Line did not open\n%s", grid)
+		}
+		if C.board_editing() != 0 {
+			p.key(27, 0)
+		}
+		for _, step := range []struct {
+			key, task    int
+			result, page string
+		}{{9, int(C.EXT_NEXT), "", "Step 2 of 4 · Workspace for otto on PBX · quay"}, {9, int(C.EXT_REVIEW), "Register the Extension", "otto on PBX · quay"},
+			{10, int(C.EXT_APPLY), "Launch: claude", "Installed: otto on PBX · quay"}} {
+			if err = submit(step.key, step.task, "a step of the PBX Extension"); err != nil {
+				return err
+			}
+			actionStatus(step.result, false, false)
+			if grid = p.settle(); !strings.Contains(grid, step.page) {
+				return fmt.Errorf("a page of the PBX Extension lacks %q\n%s", step.page, grid)
+			}
+		}
+		if grid = p.settle(); !strings.Contains(grid, "Launch assistant") || !strings.Contains(grid, "[ Done ]") {
+			return fmt.Errorf("the PBX Extension is not installed\n%s", grid)
+		}
+		grid, err = closeDialog("Add Extension")
+		return err
+	}
+	if err = installOtto(); err != nil {
+		return err
+	}
+	// Another Line is on the board, so the job names its own.
+	const startElsewhere = "Add Extension otto on PBX · quay · step 4 of 4 · installed · to start"
+	if err = stripOf(grid, "① "+startElsewhere); err != nil {
+		return err
+	}
+	// The Frame room shows every form, this one too. Choosing it there
+	// leaves the job with its Line.
+	C.board_room(4)
+	p.settle()
+	for _, find := range []string{"doctor", "wakeup job"} {
+		p.key(0, '/')
+		p.settle()
+		p.typeText(find)
+		p.key(262, 0)
+		grid = p.settle()
+	}
+	if !strings.Contains(grid, "[ Open the job ▸ ]") || !strings.Contains(grid, "╡Add Extension ╞") {
+		return fmt.Errorf("the Frame room did not choose Add Extension\n%s", grid)
+	}
+	C.board_room(0)
+	if err = stripOf(p.settle(), "① "+startElsewhere); err != nil {
+		return fmt.Errorf("after the Frame room chose the form of a job: %w", err)
+	}
+	// Asked for another Extension, the dialog shows the job all the same:
+	// the hint line says what is in the way, and the Team room, which asked,
+	// is not left. Asked for the same Extension again, it shows the job as
+	// it was left.
+	C.board_room(3)
+	p.settle()
+	names, free := cstrings("quay", "pike", "otto")
+	C.board_team_assistant(names[0], names[1])
+	grid = p.settle()
+	if C.board_room_current() != 3 || !strings.Contains(grid, "Installed: otto on PBX · quay") || strings.Contains(grid, "pike") ||
+		!strings.Contains(rowsOf(grid)[42], "In the way — Add Extension otto on PBX · quay · installed · to start is still in this dialog. Finish it or drop it from the row first.") {
+		return fmt.Errorf("another Extension took the dialog of a job, or the hint line does not say what is in the way: room %d\n%s", int(C.board_room_current()), grid)
+	}
+	if _, err = closeDialog("Add Extension"); err != nil {
+		free()
+		return err
+	}
+	C.board_team_assistant(names[0], names[2])
+	free()
+	grid = p.settle()
+	if C.board_room_current() != 0 || !strings.Contains(grid, "Installed: otto on PBX · quay") || !strings.Contains(grid, "[ Done ]") || strings.Contains(rowsOf(grid)[42], "In the way") {
+		return fmt.Errorf("the same Extension did not lead back into its job, or is said to be in its own way: room %d\n%s", int(C.board_room_current()), grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	// F8 leads into it too, and says that it is for another Line.
+	C.board_toggle_view(6)
+	grid = p.settle()
+	if !strings.Contains(grid, "Installed: otto on PBX · quay") ||
+		!strings.Contains(rowsOf(grid)[42], "Still here — Add Extension otto on PBX · quay was begun for another Line than the one on the board. Finish it or drop it from the row to begin one here.") {
+		return fmt.Errorf("F8 does not say that the job it opened is for another Line\n%s", grid)
+	}
+	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
 	hosted := live
 	hosted.Line = pbxLabel + "quay"
 	hosted.Jacks = []boardJack{{Name: "otto", State: "unset"}}
 	applySnapshot(hosted, "first")
+	// On its own Line the job does not name it.
+	const start = "① Add Extension otto · step 4 of 4 · installed · to start"
 	if err = stripOf(p.settle(), start); err != nil {
 		return fmt.Errorf("an Extension without a session: %w", err)
-	}
-	hosted.Jacks = []boardJack{{Name: "otto", State: "contact"}}
-	applySnapshot(hosted, "first")
-	if err = noStrip(p.settle(), "once the Extension has a session"); err != nil {
-		return err
-	}
-	hosted.Jacks = []boardJack{{Name: "otto", State: "unset"}}
-	applySnapshot(hosted, "first")
-	if err = stripOf(p.settle(), start); err != nil {
-		return err
 	}
 	C.board_jobs()
 	grid = p.settle()
@@ -1753,8 +2063,29 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if err = noStrip(grid, "after Done"); err != nil {
 		return err
 	}
+	// Installed once more. The job ends when the Line shows the Extension
+	// with a session. After every task the board is given the Line without
+	// its Extensions for a moment: that does not bring the job back.
+	if err = installOtto(); err != nil {
+		return err
+	}
+	if err = stripOf(grid, start); err != nil {
+		return err
+	}
+	hosted.Jacks = []boardJack{{Name: "otto", State: "contact"}}
+	applySnapshot(hosted, "first")
+	if err = noStrip(p.settle(), "once the Extension has a session"); err != nil {
+		return err
+	}
+	hosted.Jacks = nil
+	applySnapshot(hosted, "first")
+	if err = noStrip(p.settle(), "while the Line does not list the Extension that was started"); err != nil {
+		return err
+	}
 	applySnapshot(live, "first")
-	p.settle()
+	if err = noStrip(p.settle(), "with another Line on the board after the Extension was started"); err != nil {
+		return err
+	}
 
 	// Two jobs keep the order they came in, and F12 opens the newest. A
 	// form that was reviewed and not applied is a job under its own name.
@@ -1830,6 +2161,70 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if err = noStrip(grid, "after dropping both jobs"); err != nil {
 		return err
 	}
+	// A broadcast that was reviewed belongs to the Line it was reviewed on.
+	// When another Line comes onto the board it goes, and the hint line
+	// says so.
+	p.key(0, 'b')
+	p.settle()
+	if C.board_editing() != 0 {
+		p.key(27, 0)
+	}
+	C.board_extension_shortcut(9)
+	p.settle()
+	if grid, err = closeDialog("Compose broadcast"); err != nil {
+		return err
+	}
+	if err = stripOf(grid, briefing); err != nil {
+		return err
+	}
+	applySnapshot(elsewhere, "first")
+	grid = p.settle()
+	if err = noStrip(grid, "after the Line of a reviewed broadcast left the board"); err != nil {
+		return err
+	}
+	if !strings.Contains(rowsOf(grid)[42], "Dropped — a broadcast that was reviewed for the Line test-live-line and not sent.") {
+		return fmt.Errorf("the hint line does not say that a reviewed broadcast went with its Line\n%s", grid)
+	}
+	applySnapshot(live, "first")
+	p.settle()
+	// What a broadcast answered stays to be read, whichever Line comes.
+	p.key(0, 'b')
+	p.settle()
+	if C.board_editing() != 0 {
+		p.key(27, 0)
+	}
+	C.board_extension_shortcut(9)
+	p.settle()
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index != formIndex("Broadcasts", "Send local briefing") {
+		return fmt.Errorf("the broadcast was not submitted: form %d", index)
+	}
+	actionStatus("Send local briefing…", true, false)
+	p.settle()
+	C.board_toggle_view(12)
+	p.settle()
+	actionStatus("no such Extension", false, true)
+	const unsent = "① Send local briefing · failed · reason to read"
+	if err = stripOf(p.settle(), unsent); err != nil {
+		return err
+	}
+	applySnapshot(elsewhere, "first")
+	if err = stripOf(p.settle(), unsent); err != nil {
+		return fmt.Errorf("with another Line on the board: %w", err)
+	}
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "╡Compose broadcast ╞") || !strings.Contains(grid, "no such Extension") {
+		return fmt.Errorf("the reason a broadcast failed was lost with its Line\n%s", grid)
+	}
+	if grid, err = closeDialog("Compose broadcast"); err != nil {
+		return err
+	}
+	if err = noStrip(grid, "after the reason was read"); err != nil {
+		return err
+	}
+	applySnapshot(live, "first")
+	p.settle()
 
 	// A plan for a Trunk that the PBX keeps is a job the board cannot drop.
 	C.board_toggle_view(18)
@@ -1843,9 +2238,40 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if index := int(C.board_take_action()); index < 0 || actions[index].command != "@trunk" || C.board_extension_task() != C.EXT_INSPECT {
 		return fmt.Errorf("Status was not submitted")
 	}
+	// The answer comes with the dialog closed. The plan it tells of is the
+	// PBX's: read or unread, the board cannot drop it.
+	actionStatus("Bring this Line onto a Trunk…", true, false)
+	p.settle()
+	C.board_toggle_view(18)
+	p.settle()
 	actionStatus("Local routing\nPending plan 7f3a", false, false)
+	grid = p.settle()
+	if err = stripOf(grid, "① Trunk for test-live-line · done · result to read"); err != nil {
+		return err
+	}
+	dx, dy = dropCell(grid)
+	if grid = hover(dx, dy); strings.Contains(rowsOf(grid)[41], "×") || strings.Contains(rowsOf(grid)[42], "Drop —") {
+		return fmt.Errorf("an unread result offers to drop a plan that the PBX keeps\n%s", grid)
+	}
+	C.board_jobs()
 	if grid = p.settle(); !strings.Contains(grid, "Resume pending plan") {
 		return fmt.Errorf("the Trunk dialog does not offer the pending plan\n%s", grid)
+	}
+	// Reading the local archive says nothing of the plan, which stays.
+	x, y = cellOf(grid, "Read local history")
+	click(x+2, y)
+	grid = p.settle()
+	if x, y = cellOf(grid, "[ Open local archive ]"); x < 0 {
+		return fmt.Errorf("the Trunk dialog does not offer its local archive\n%s", grid)
+	}
+	click(x+2, y)
+	p.settle()
+	if index := int(C.board_take_action()); index < 0 || C.board_extension_task() != C.TRUNK_ARCHIVE {
+		return fmt.Errorf("Open local archive was not submitted")
+	}
+	actionStatus("Archived calls: none", false, false)
+	if grid = p.settle(); !strings.Contains(grid, "Archived calls: none") || !strings.Contains(grid, "Resume pending plan") {
+		return fmt.Errorf("the local archive made the board forget a plan that the PBX keeps\n%s", grid)
 	}
 	if grid, err = closeDialog("Bring this Line onto a Trunk"); err != nil {
 		return err
@@ -2098,14 +2524,217 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := lacks(grid, "the removal the Exchange opened", "╡Manage Agents ╞", "Agent name", "[ mira", "is taken off the Line harbour"); err != nil {
 		return err
 	}
+	// A removal that was reviewed is a job. The card that opened it leads
+	// back into it. The card of another Extension is shown the job as well,
+	// and the hint line says what is in the way.
+	// The row of jobs takes a row from the room, and the card of an
+	// Extension is long: on a higher terminal its buttons stay in view.
+	screen.SetSize(160, 48)
+	p.settle()
+	jobsRow := func(grid string) string { return strings.Split(grid, "\n")[45] }
+	hintRow := func(grid string) string { return strings.Split(grid, "\n")[46] }
+	// A review shows the values as text: "Agent name: mira".
+	C.board_extension_shortcut(9)
+	if grid = p.settle(); !strings.Contains(grid, "Agent name: mira") {
+		return fmt.Errorf("the removal did not reach its review\n%s", grid)
+	}
 	C.board_toggle_view(8)
+	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Remove agent · reviewed · to apply") {
+		return fmt.Errorf("a reviewed removal is not on the row of jobs\n%s", grid)
+	}
+	if err := press("[ Remove… ]"); err != nil {
+		return err
+	}
+	if grid = p.settle(); !strings.Contains(grid, "Agent name: mira") || strings.Contains(hintRow(grid), "In the way") {
+		return fmt.Errorf("the card of the same Extension did not lead back into its removal\n%s", grid)
+	}
+	C.board_toggle_view(8)
+	if err := press("otto ①"); err != nil {
+		return err
+	}
+	if err := press("[ Remove… ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if !strings.Contains(grid, "Agent name: mira") || !strings.Contains(grid, "mira is taken off the Line harbour") ||
+		!strings.Contains(hintRow(grid), "In the way — Remove agent · reviewed · to apply is still in this dialog. Finish it or drop it from the row first.") {
+		return fmt.Errorf("the card of another Extension took the dialog of a reviewed removal, or the hint line does not say what is in the way\n%s", grid)
+	}
+	C.board_toggle_view(8)
+	// The removal stays with its Line. A PBX Line has no such form in Manage
+	// Agents: there the job names its Line, and its dialog still shows the
+	// review.
+	bare := room
+	bare.Line = pbxLabel + "quay"
+	bare.Extensions, bare.Jacks = nil, nil
+	applySnapshot(bare, "0007-scheduler")
+	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Remove agent on harbour · reviewed · to apply") {
+		return fmt.Errorf("a removal reviewed on another Line does not name its Line\n%s", grid)
+	}
+	// A review is for the Line that was on the board when it was made:
+	// there is no Apply here, and F10 runs nothing.
+	C.board_jobs()
+	grid = p.settle()
+	if err := lacks(grid, "a removal reviewed on another Line", "╡Manage Agents ╞", "Agents on PBX · quay", "Remove agent", "Local line: harbour", "Agent name: mira",
+		"This was reviewed with the Line harbour on the board.", "[ Back ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "a removal reviewed on another Line", "Apply ▸"); err != nil {
+		return err
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index >= 0 {
+		return fmt.Errorf("F10 applied a removal that was reviewed with another Line on the board")
+	}
+	C.board_toggle_view(8)
+	// Back on its Line it can be applied again. The Frame room shows the same
+	// form: while the dialog holds the job, it draws none of its fields.
+	applySnapshot(room, "0007-scheduler")
+	p.settle()
+	C.board_room(4)
+	p.settle()
+	p.key(0, '/')
+	p.settle()
+	p.typeText("remove agent")
+	p.key(262, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the Frame room on a form that Manage Agents holds", "Manage Agents holds this form now: Remove agent · reviewed · to apply.", "[ Open the job ▸ ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "the Frame room on a form that Manage Agents holds", "Agent name", "Review ▸", "Apply ▸"); err != nil {
+		return err
+	}
+	if err := press("[ Open the job ▸ ]"); err != nil {
+		return err
+	}
+	if err := lacks(p.settle(), "the removal back on its Line", "╡Manage Agents ╞", "Agent name: mira", "Apply ▸  F10"); err != nil {
+		return err
+	}
+	if err := press("[ Back ]"); err != nil {
+		return err
+	}
+	C.board_toggle_view(8)
+	if grid = p.settle(); strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("a removal that was taken back is still a job\n%s", grid)
+	}
+	// With the job gone the Frame room has the form. What it reviews is for
+	// the Line on the board too. And the form keeps the Line it holds when
+	// the board knows, as after every task, only the Line it shows.
+	if err := lacks(grid, "the Frame room on the form of a job that is gone", "─ This runs ─", "--line harbour", "--as mira", "Review ▸  F9"); err != nil {
+		return err
+	}
+	C.board_extension_shortcut(9)
+	if err := lacks(p.settle(), "the review of the Frame room", "Check the values.", "Apply ▸  F10"); err != nil {
+		return err
+	}
+	only := room
+	only.Line, only.Lines = "scratch", []string{"scratch"}
+	applySnapshot(only, "0007-scheduler")
+	grid = p.settle()
+	if err := lacks(grid, "a review of the Frame room with another Line on the board", "This was reviewed with the Line harbour on the board.", "[ Back ]", "--line harbour"); err != nil {
+		return err
+	}
+	if err := shows(grid, "a review of the Frame room with another Line on the board", "Apply ▸", "Check the values."); err != nil {
+		return err
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index >= 0 {
+		return fmt.Errorf("F10 in the Frame room applied what was reviewed with another Line on the board")
+	}
+	if err := press("[ Back ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if err := lacks(grid, "a form drawn while the board knows one Line", "--line harbour", "Review ▸  F9"); err != nil {
+		return err
+	}
+	if err := shows(grid, "a form drawn while the board knows one Line", "--line scratch"); err != nil {
+		return err
+	}
+	applySnapshot(room, "0007-scheduler")
+	C.board_room(1)
+	p.settle()
+
+	if err := press("mira ①"); err != nil {
+		return err
+	}
 	if err := press("[ Settings… ]"); err != nil {
 		return err
 	}
 	if err := lacks(p.settle(), "the settings the Exchange opened", "╡Extension settings ╞", "Registered extension", "[ mira"); err != nil {
 		return err
 	}
+	// Settings that were reviewed are for the Line they were reviewed on.
+	// With another Line on the board the job names its own, and its dialog
+	// offers nothing to apply.
+	C.board_extension_shortcut(9)
+	p.settle()
+	if index := int(C.board_take_action()); index != formIndex("Extension settings", "Extension settings") || int(C.board_extension_task()) != int(C.EXT_REVIEW) {
+		return fmt.Errorf("the review of the settings was not submitted")
+	}
+	actionStatus("Keep the instructions as they are", false, false)
+	if err := lacks(p.settle(), "the review of settings", "Review settings for mira", "Keep the instructions as they are", "Apply settings ▸  F10"); err != nil {
+		return err
+	}
 	C.board_toggle_view(17)
+	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Settings of mira · reviewed · to apply") {
+		return fmt.Errorf("reviewed settings are not on the row of jobs\n%s", grid)
+	}
+	other := room
+	other.Line = "scratch"
+	applySnapshot(other, "0007-scheduler")
+	// The change of Line is no news of the job: the hint line does not
+	// announce it once more under its longer name.
+	if grid = p.settle(); !strings.Contains(jobsRow(grid), "① Settings of mira on harbour · reviewed · to apply") || strings.Contains(hintRow(grid), "on harbour") {
+		return fmt.Errorf("settings reviewed on another Line do not name their Line, or the hint line tells of them again\n%s", grid)
+	}
+	C.board_jobs()
+	grid = p.settle()
+	if err := lacks(grid, "settings reviewed for another Line", "╡Extension settings ╞", "This dialog was opened for the Line harbour, which is not on the", "[ Begin for this Line ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "settings reviewed for another Line", "Review settings for", "Keep the instructions as they are", "Apply settings"); err != nil {
+		return err
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index >= 0 {
+		return fmt.Errorf("F10 applied settings that were reviewed for another Line")
+	}
+	C.board_toggle_view(17)
+	p.settle()
+	// An Extension of the same name on the Line you see is another one: its
+	// card does not lead into that review without a word.
+	if err := press("mira ①"); err != nil {
+		return err
+	}
+	if err := press("[ Settings… ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if !strings.Contains(grid, "[ Begin for this Line ]") ||
+		!strings.Contains(hintRow(grid), "In the way — Settings of mira on harbour · reviewed · to apply is still in this dialog. Finish it or drop it from the row first.") {
+		return fmt.Errorf("the card of an Extension on another Line led into a review without a word\n%s", grid)
+	}
+	if err := press("[ Begin for this Line ]"); err != nil {
+		return err
+	}
+	grid = p.settle()
+	if err := lacks(grid, "settings begun anew for the Line on the board", "Local line · scratch", "Registered extension"); err != nil {
+		return err
+	}
+	// What was in the way is gone, and the hint line no longer says it.
+	if strings.Contains(hintRow(grid), "In the way") {
+		return fmt.Errorf("the hint line still says that settings are in the way after they were begun anew\n%s", grid)
+	}
+	C.board_toggle_view(17)
+	if grid = p.settle(); strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("settings that were begun anew are still a job\n%s", grid)
+	}
+	applySnapshot(room, "0007-scheduler")
+	screen.SetSize(160, 44)
 	p.settle()
 
 	// A PBX Line on a Trunk: a cabinet for each workstation, a route for each
@@ -2178,6 +2807,38 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := lacks(p.settle(), "the launch the Exchange opened", "╡Manage Agents ╞", "Registered Extension", "[ mira"); err != nil {
 		return err
 	}
+	// This form names no Line: it starts the Extension on the PBX Line that
+	// is on the board. Its review is for the Line it was made on, and says
+	// so on the row while another one is there.
+	C.board_extension_shortcut(9)
+	if grid = p.settle(); !strings.Contains(grid, "Registered Extension: mira") {
+		return fmt.Errorf("the launch did not reach its review\n%s", grid)
+	}
+	C.board_toggle_view(8)
+	docked := hosted
+	docked.Line = pbxLabel + "dock"
+	applySnapshot(docked, "c1")
+	if job := strings.Split(p.settle(), "\n")[41]; !strings.Contains(job, "① Launch PBX Extension on PBX · quay · reviewed · to apply") {
+		return fmt.Errorf("a launch reviewed on another PBX Line does not name its Line: %q", job)
+	}
+	C.board_jobs()
+	grid = p.settle()
+	if err := lacks(grid, "a launch reviewed on another PBX Line", "Registered Extension: mira", "This was reviewed with the Line PBX · quay on the board.", "[ Back ]"); err != nil {
+		return err
+	}
+	if err := shows(grid, "a launch reviewed on another PBX Line", "Apply ▸"); err != nil {
+		return err
+	}
+	C.board_extension_shortcut(10)
+	p.settle()
+	if index := int(C.board_take_action()); index >= 0 {
+		return fmt.Errorf("F10 launched an Extension that was reviewed for another PBX Line")
+	}
+	if err := press("[ Back ]"); err != nil {
+		return err
+	}
+	applySnapshot(hosted, "c1")
+	p.settle()
 	C.board_toggle_view(8)
 	if err := press("juno ①"); err != nil {
 		return err
@@ -2598,22 +3259,27 @@ func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw fun
 	}
 	C.board_help()
 	p.settle()
-	// F1 in a dialog explains the dialog, and chooses the word all the same.
+	// In a dialog F1 explains the dialog, wherever the pointer rests. While
+	// a dialog has the keyboard the line promises no word, and the book
+	// does not go to one.
 	C.board_toggle_view(6)
 	grid = p.settle()
 	x, y = cellOf(grid, "Line test-live-line")
 	if y != 0 || !strings.Contains(grid, "╡Add Extension ╞") {
 		return fmt.Errorf("Add Extension did not open under the header\n%s", grid)
 	}
-	hover(x+7, y)
+	if hint := row(hover(x+7, y), 42); !strings.Contains(hint, "Line — a named meeting place") || strings.Contains(hint, "F1") {
+		return fmt.Errorf("the hint line promises a word while a dialog has the keyboard: %q", hint)
+	}
 	C.board_help()
 	if err := gridLacks(p.settle(), "the phrase book after F1 in a dialog", "╡Phrase book ╞", "Choose the assistant and the name"); err != nil {
 		return err
 	}
-	// The text of the dialog is long: the frames after the first scroll to
-	// the word.
-	if grid = p.settle(); !strings.Contains(grid, "▸ Line ") {
-		return fmt.Errorf("F1 in a dialog with the pointer on the Line did not bring the word into view\n%s", grid)
+	// A word that was pointed at would be scrolled to in the frames after
+	// the first.
+	p.settle()
+	if grid = p.settle(); strings.Contains(grid, "▸ Line ") {
+		return fmt.Errorf("F1 in a dialog followed the pointer that rests outside it\n%s", grid)
 	}
 	C.board_help()
 	for i := 0; i < 3 && strings.Contains(p.settle(), "╡Add Extension ╞"); i++ {

@@ -147,7 +147,9 @@ bool phrase_can_show();
 void phrase_show();
 const char *phrase_hint();
 // F1 on a single thing. The hint line names what the pointer is on; where
-// that name is a word of the book, the book opens at the word.
+// that name is a word of the book, the book opens at the word. In a dialog
+// F1 explains the dialog, so the line promises no word while one has the
+// keyboard.
 bool phrase_knows(const std::string &term);
 void phrase_point(const std::string &term);
 // The name of the thing under the pointer when the hint line was last drawn.
@@ -173,7 +175,12 @@ struct Job {
     // It stands first in the row, so that the row never counts it among
     // those it has no width for: the Team room while it is unlocked.
     bool pinned;
+    // The Line it is for, while another Line is on the board. Its name on
+    // the row ends with it; what is said of it when it comes does not, so
+    // that a change of Line is not news of the job.
+    std::string on;
 };
+inline std::string job_name(const Job &job) { return job.on.empty() ? job.what : job.what + " on " + job.on; }
 // What the closed dialogs hold now (bridge.cc).
 std::vector<Job> jobs_now();
 void resume_job(int view);
@@ -228,6 +235,7 @@ void put_name(Pen &pen, const std::string &name, int width, bool recent);
 // Letters of the Board: r for a note as operator in the selected call, b for
 // a broadcast. They rest while a dialog has the keyboard.
 bool board_letter(int code, unsigned int rune);
+bool dialog_has_keys();
 bool note_possible();
 void open_note();
 void open_compose();
