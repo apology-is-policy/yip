@@ -490,10 +490,11 @@ const WindowSpec windows[] = {
      "administration. Create or unlock your admin vault there, install a relay, issue a red card and approve the "
      "workstation that answers it, or resume a setup. Workstation and cards leads to joining a team with a red card "
      "you were sent. On the host, run the displayed command using the verified Yip executable. Each recovery file has "
-     "a separate phrase. Team administration locks after ten minutes without input and when you leave this room. A "
-     "page that waits, for a request or an approval, is the exception: it waits on while you are in another room, "
-     "stays unlocked meanwhile, and stands in the row of jobs under the room. On a narrow or low terminal the room "
-     "shows Team administration alone."},
+     "a separate phrase. Team administration locks after ten minutes without input, the time the computer sleeps "
+     "included, and when you leave this room. A page that waits, for a request or an approval, is the exception: it "
+     "waits on while you are in another room, stays unlocked meanwhile, and stands first in the row of jobs under the "
+     "room, where its mark locks the room at once. On a terminal too low for that row, leaving the room locks it. On "
+     "a narrow or low terminal the room shows Team administration alone."},
     {"Note as operator", 76, 28,
      "Your own words in the call selected on the Board, marked as from the operator and not as a turn of either "
      "assistant. The floor stays where it is and nobody owes an answer. Type the note, press F9 to read it once "
@@ -1863,7 +1864,7 @@ bool job_of(View v, Job &job) {
     if (w.action < 0 || w.action >= static_cast<int>(actions.size())) return false;
     const auto &action = actions[w.action];
     const auto &f = action.fields;
-    job = Job{v, action.label, "", 0, true, "", "", "", ""};
+    job = Job{v, action.label, "", 0, true, "", "", "", "", false};
     if (v == AddAgent) {
         const std::string line = f[EXT_LINE].value.data(), name = f[EXT_NAME].value.data();
         job.what = "Add Extension " + name;
@@ -1934,7 +1935,9 @@ bool team_job(Job &job) {
     if (!team_parked || room == RoomTeam) return false;
     if (team_parked != 3 && !team_title.empty()) team_parked_title = team_title;
     const std::string &title = team_parked_title.empty() ? std::string(team_pane_title) : team_parked_title;
-    job = Job{Team, title, "", 0, true, "", "", "", ""};
+    job = Job{Team, title, "", 0, true, "", "", "", "", false};
+    // While the helper runs, the row must not hide it behind a count.
+    job.pinned = team_parked != 3;
     job.drops = "Lock — a click locks the Team room now and ends the wait of " + title + ".";
     if (team_parked == 1) {
         job.state = "waiting · stays unlocked";
@@ -2673,7 +2676,10 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
                 enter_room(RoomTeam);
                 team_request = "open-desk";
             }
+            // The helper of a page that waits runs while the room is off
+            // screen, whichever vault it holds open.
             if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
+            else if (!team_unlocked && (team_parked == 1 || team_parked == 2) && ImGui::MenuItem("Lock the Team room")) team_request = "@lock";
             for (View v : {SetupRelay, InviteStation, JoinLine, Connect})
                 if (ImGui::MenuItem((std::string(windows[v].title) + "…").c_str())) present(v);
             if (ImGui::MenuItem("Relays")) board_toggle_view(Relays);

@@ -9,6 +9,7 @@ extern "C" {
 int board_team_visible(void);
 // What the row of jobs says of the helper while its room is off screen.
 void board_team_parked(int state);
+int board_jobs_fit(void);
 const char *board_team_command(void);
 const char *board_team_value(int index);
 void board_team_assistant(const char *line, const char *name);
