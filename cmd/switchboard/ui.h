@@ -27,6 +27,10 @@ extern const ImColor back_field, back_field_hover, back_popup;
 
 struct LiveCall {
     std::string id, subject, status, floor, participants, route, progress;
+    // The Unix time of its newest entry and its number of turns; zero where
+    // the Line's source does not say.
+    long long last;
+    int turns;
 };
 extern std::vector<LiveCall> live_calls;
 extern int selected_call;
@@ -95,6 +99,53 @@ bool roadmaps_wanted();
 // Keys a room takes for itself. The answer says whether it did.
 bool roadmaps_key(int code, unsigned int rune);
 bool frames_key(int code, unsigned int rune);
+bool exchange_key(int code, unsigned int rune);
+
+// The Exchange: the Extensions of this Line as jacks in the cabinet of their
+// workstation, its open calls as numbered cords, and the Lines kept here.
+void draw_exchange_room(int width, int top, int height);
+// Dialogs the Exchange opens. A name fills the dialog's Extension.
+void open_add_extension();
+void open_create_line();
+void open_trunk();
+void open_extension_settings(const std::string &name);
+void open_remove_extension(const std::string &name);
+void open_launch(const std::string &name);
+
+// Calls as the rooms name them. A cord is an open call; its number is its
+// place among the calls of the Line, the same in every room.
+bool is_broadcast(const LiveCall &call);
+bool call_sides(const LiveCall &call, std::string &from, std::string &to);
+bool call_is_open(const LiveCall &call);
+std::string call_number(int index);
+void open_call(int index);
+
+// Where an Extension says it is: its arc, the station its marker stands on
+// and the note it left there. False for an Extension without an arc.
+struct ArcNow {
+    std::string arc, station, note;
+    int at, total;
+    bool done;
+    long long age; // seconds since it was said; -1 when unknown
+};
+bool arc_now(const std::string &agent, ArcNow &out);
+bool is_recent(const std::string &agent);
+// True on every other half second while marks may move.
+bool pulse_now();
+
+// A pen that writes cells from left to right on a draw list.
+struct Pen {
+    ImDrawList *draw;
+    ImVec2 at;
+    void put(const std::string &text, ImU32 ink) {
+        draw->AddText(at, ink, text.c_str());
+        at.x += cells(text);
+    }
+    void skip(int n) { at.x += n; }
+};
+// A name in a column of a width. In recent contact it runs through the
+// spectrum; still, it is green.
+void put_name(Pen &pen, const std::string &name, int width, bool recent);
 // Letters of the Board: r for a note as operator in the selected call, b for
 // a broadcast. They rest while a dialog has the keyboard.
 bool board_letter(int code, unsigned int rune);

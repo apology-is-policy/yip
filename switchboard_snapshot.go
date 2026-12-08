@@ -39,6 +39,109 @@ type switchboardSnapshot struct {
 	Recent []string `json:",omitempty"`
 	// The header's lamps: "on", "off", "warn", or empty for no lamp.
 	PBXLamp, TrunkLamp, TrunkText string `json:",omitempty"`
+	// The Exchange room: the Extensions of this Line, and the Lines on this
+	// workstation, as data.
+	Jacks     []boardJack     `json:",omitempty"`
+	LineCards []boardLineCard `json:",omitempty"`
+}
+
+// An Extension as the Exchange room shows it: one jack in the cabinet of the
+// workstation it works on. A field the Line does not record stays empty.
+type boardJack struct {
+	Name string
+	// Empty on this workstation. For an Extension that reaches the Line over
+	// the Trunk, the name its workstation joined under.
+	Workstation string `json:",omitempty"`
+	Assistant   string `json:",omitempty"` // Claude Code, Codex, Antigravity
+	Wake        string `json:",omitempty"` // how a notice reaches it
+	Folder      string `json:",omitempty"` // where it works; the home folder is ~
+	Profile     string `json:",omitempty"` // a Codex profile, for a seat without a folder of its own
+	Branch      string `json:",omitempty"`
+	Busy        string `json:",omitempty"` // what it said it is doing
+	// contact: it acted within the last three minutes. quiet: it did not.
+	// unset: the name is kept on the Line and no session was made for it.
+	// retired: it left the default views. remote: it is on another
+	// workstation, and this one is told nothing more about it.
+	State   string
+	Contact int64 `json:",omitempty"` // Unix time of its last heartbeat, where the Line keeps one
+	Launch  bool  `json:",omitempty"` // the board can start it in this terminal
+}
+
+// A Line on this workstation. Kind is project, relay (a project Line attached
+// to a relay), pbx, trunk (a PBX Line on a Trunk) or gone (the Line on the
+// board, when its registry is not there).
+type boardLineCard struct {
+	Name       string // as the Line picker names it
+	Kind       string
+	Extensions int
+	Paused     bool `json:",omitempty"` // its Trunk is disconnected for now
+}
+
+// The name of the assistant behind a runtime or a PBX provider.
+func assistantName(runtime string) string {
+	switch runtime {
+	case "claude", "claude-channels", "claude-rewake", "tmux":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case "agy":
+		return "Antigravity"
+	}
+	return runtime
+}
+
+// A path with the home folder written as ~.
+func homeShort(path string) string {
+	home, _ := os.UserHomeDir()
+	if home == "" || path == "" {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	if strings.HasPrefix(path, home+string(filepath.Separator)) {
+		return "~" + path[len(home):]
+	}
+	return path
+}
+
+// projectJacks lists the Extensions of a project Line. A checkout names its
+// own Extension, a seat shares a checkout or is a Codex profile. Which
+// assistant runs it is on the seat, or else on the endpoint its notices go to.
+func projectJacks(st sbState, loader *sbLoader) []boardJack {
+	members, seats := LoadMembers(), LoadSeats()
+	var jacks []boardJack
+	for _, name := range LineNames() {
+		j := boardJack{Name: name, State: "quiet"}
+		runtime := ""
+		if seat, ok := seats.Seats[name]; ok {
+			runtime, j.Folder, j.Profile = seat.Runtime, homeShort(seat.Workdir), seat.Profile
+		} else {
+			j.Folder = homeShort(members.PathOf(name))
+		}
+		ep := loader.endpoint(name)
+		if runtime == "" && ep.err == nil {
+			runtime = ep.ep.Runtime
+		}
+		j.Assistant = assistantName(runtime)
+		if j.Wake = st.endpoints[name]; j.Wake == "" {
+			j.Wake = endpointStatusFrom(name, ep.ep, ep.err)
+		}
+		if p, ok := st.presence[name]; ok {
+			j.Branch, j.Busy = p.Branch, p.Busy
+			if beat, err := time.Parse(time.RFC3339, p.Beat); err == nil {
+				j.Contact = beat.Unix()
+			}
+			if p.Live() {
+				j.State = "contact"
+			}
+		}
+		if retired, known := st.retired[name]; (known && retired) || (!known && Retired(name)) {
+			j.State = "retired"
+		}
+		jacks = append(jacks, j)
+	}
+	return jacks
 }
 
 type boardStation struct {
@@ -84,6 +187,10 @@ func boardRoadmaps(roadmaps []Roadmap) []boardRoadmap {
 
 type switchboardCall struct {
 	ID, Subject, Status, Floor, Participants, Route, Progress string
+	// For the Exchange room's table of cords: how many turns the call has, and
+	// the Unix time of its newest entry. Zero where the source does not say.
+	Turns int   `json:",omitempty"`
+	Last  int64 `json:",omitempty"`
 }
 
 func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -173,6 +280,7 @@ func serveSwitchboardSnapshots(ctx context.Context, in io.Reader, out io.Writer)
 				snap.Recent = append(snap.Recent, name)
 			}
 		}
+		snap.Jacks = projectJacks(state, loader)
 		if remote {
 			snap.TrunkLamp, snap.TrunkText = "on", "relay"
 			if err != nil || state.err != "" {
@@ -354,8 +462,13 @@ func fillBoardConversations(snapshot *switchboardSnapshot, view *view, selected,
 			participants = fmt.Sprintf("%s → %d recipients", call.broadcast.By, len(call.broadcast.Recipients))
 			kind = "Broadcast · " + call.broadcast.Kind
 		}
+		var last int64
+		if at, err := time.Parse(time.RFC3339, call.lastAt); err == nil {
+			last = at.Unix()
+		}
 		snapshot.Calls = append(snapshot.Calls, switchboardCall{
 			ID: call.call.ID, Subject: terminalText(call.call.Subject), Status: call.status, Floor: floor, Participants: participants, Route: kind, Progress: call.progress(),
+			Turns: call.turns, Last: last,
 		})
 		if call.call.ID == selected {
 			view.sel = i

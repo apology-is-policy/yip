@@ -143,9 +143,9 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 drain(.3)
                 os.write(master,b'2jj1q')
             elif mode == 'native':
-                # F3 and F7 open a window and close it again. F4 is the
-                # Roadmaps room, and F2 leads back to the Board.
-                for key,label,back in [(b'\x1bOR','Line topology',b'\x1bOR'),(b'\x1bOS','╡Station ╞',b'\x1bOQ'),(b'\x1b[18~','Configuration',b'\x1b[18~')]:
+                # F3 is the Exchange and F4 the Roadmaps room; F2 leads back
+                # to the Board. F7 opens a window and closes it again.
+                for key,label,back in [(b'\x1bOR','╡Exchange · ',b'\x1bOQ'),(b'\x1bOS','╡Station ╞',b'\x1bOQ'),(b'\x1b[18~','Configuration',b'\x1b[18~')]:
                     os.write(master,key)
                     def window_open():
                         return any(label in row for row in terminal_rows(output, 160, 44))
@@ -167,6 +167,25 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 # must stop at Review even if another F9 arrives there.
                 def extension_text(label):
                     return any(label in row for row in terminal_rows(output, 160, 44))
+
+                # F3 is the Exchange: the Extensions of the Line as jacks in
+                # the cabinet of their workstation, its open calls as cords,
+                # the Lines kept here. The arrow keys lead from the jacks to
+                # the cords, and Enter opens a cord on the Board.
+                os.write(master, b'\x1bOR')
+                wait_for(lambda: extension_text('╡Exchange · isolated-ui-fixture ╞') and extension_text('─ this workstation ─'), 'the Exchange')
+                for label in ['fixture-a', 'CORDS', 'fixture-a ⇄ fixture-b', 'PTY fixture', 'LINES ON THIS WORKSTATION', '▸ isolated-ui-fixture',
+                              'project Line · this workstation only', '╡Extension ╞', 'one assistant\'s seat on a Line']:
+                    assert extension_text(label), label
+                (evidence/'exchange-room.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
+                for _ in range(8):
+                    if extension_text('╡Cord ╞'):
+                        break
+                    os.write(master, b'\x1b[B')
+                    drain(.25)
+                wait_for(lambda: extension_text('╡Cord ╞') and extension_text('Open on the Board'), 'a cord reached with the arrow keys')
+                os.write(master, b'\r')
+                wait_for(lambda: extension_text('╡Transcript ╞') and not extension_text('╡Exchange · '), 'the cord opened on the Board')
 
                 # F6 is the Frame room. Find a form, read the command line it
                 # would run, run one that only reads, and come back with Esc.

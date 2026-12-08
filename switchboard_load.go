@@ -85,7 +85,7 @@ func readCallCache(id, sig string) *sbCallCache {
 	cc := &sbCallCache{sig: sig, call: c, closed: IsClosed(c), events: CallEvents(c)}
 	cc.turns, _ = Turns(c)
 	notes, _ := Notes(c)
-	sc := sbCall{call: c, closed: cc.closed, sig: sig, floor: FloorHolder(c, cc.turns)}
+	sc := sbCall{call: c, closed: cc.closed, sig: sig, floor: FloorHolder(c, cc.turns), turns: len(cc.turns)}
 	sc.entries = mergeEntries(cc.turns, notes)
 	for _, e := range cc.events {
 		sc.entries = append(sc.entries, sbEntry{kind: "STATE", from: e.By, at: e.At, body: e.State + ": " + e.Reason, n: 0})
@@ -104,6 +104,9 @@ func readCallCache(id, sig string) *sbCallCache {
 }
 
 func (l *sbLoader) endpoint(agent string) *sbEndpointCache {
+	if l.endpoints == nil {
+		l.endpoints = map[string]*sbEndpointCache{}
+	}
 	fi, statErr := os.Stat(endpointPath(agent))
 	if e := l.endpoints[agent]; e != nil && statErr == nil && e.mod.Equal(fi.ModTime()) && e.size == fi.Size() {
 		return e

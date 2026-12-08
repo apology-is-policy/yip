@@ -201,7 +201,6 @@ func (s *switchboardSnapshot) addPBXRoster() {
 		s.OverviewInks += " "
 		return
 	}
-	home, _ := os.UserHomeDir()
 	for _, m := range members {
 		label := "☏ " + m.Name
 		if m.State != "" {
@@ -217,38 +216,68 @@ func (s *switchboardSnapshot) addPBXRoster() {
 		} else {
 			s.OverviewInks += " y"
 		}
-		provider := m.Provider
-		switch provider {
-		case "agy":
-			provider = "Antigravity"
-		case "claude-rewake":
-			provider = "Claude Code · Automatic wakeup"
-		case "claude-channels":
-			provider = "Claude Code · Live Channels"
-		case "claude":
-			provider = "Claude Code"
-		case "codex":
-			provider = "Codex"
+		provider := assistantName(m.Provider)
+		if wake := pbxWake(m.Provider); wake != "" {
+			provider += " · " + wake
 		}
 		if provider != "" {
 			s.Overview = append(s.Overview, "  "+provider)
 			s.OverviewInks += "b"
 		}
-		if path := m.Workspace; path != "" {
-			if home != "" && path == home {
-				path = "~"
-			} else if home != "" && strings.HasPrefix(path, home+string(filepath.Separator)) {
-				path = "~" + path[len(home):]
-			}
+		if path := homeShort(m.Workspace); path != "" {
 			s.Overview = append(s.Overview, "  "+strings.ReplaceAll(terminalText(path), "\n", " "))
 			s.OverviewInks += " "
 		}
 	}
 }
 
+// How a notice reaches a PBX Extension while its assistant is idle, where
+// the provider it was set up with says so.
+func pbxWake(provider string) string {
+	switch provider {
+	case "claude-rewake":
+		return "Automatic wakeup"
+	case "claude-channels":
+		return "Live Channels"
+	}
+	return ""
+}
+
+// setPBXJacks reads the Extensions of a PBX Line as data: those registered on
+// this workstation, then those the Trunk brings from other workstations. The
+// service lists the second kind as topology rows, which an older service
+// writes the same way.
+func (s *switchboardSnapshot) setPBXJacks() {
+	members := s.PBXMembers
+	if members == nil {
+		members = legacyPBXMembers(*s)
+	}
+	s.Jacks = nil
+	for _, m := range members {
+		j := boardJack{Name: m.Name, Assistant: assistantName(m.Provider), Wake: pbxWake(m.Provider),
+			Folder: homeShort(m.Workspace), State: "quiet", Launch: m.Provider != ""}
+		switch {
+		case m.State == "registered":
+			j.State = "unset"
+		case m.State == "bound" && m.Recent:
+			j.State = "contact"
+		}
+		s.Jacks = append(s.Jacks, j)
+	}
+	for _, row := range s.Topology {
+		rest, ok := strings.CutPrefix(row, "☏ ")
+		if !ok {
+			continue
+		}
+		if name, workstation, ok := strings.Cut(rest, " · remote · "); ok && name != "" && workstation != "" {
+			s.Jacks = append(s.Jacks, boardJack{Name: name, Workstation: workstation, State: "remote"})
+		}
+	}
+}
+
 // Include stopped PBXs in the picker without starting the service when the
 // operator is observing an unrelated checkout.
-func pbxBoardLines() ([]string, error) {
+func pbxBoardLines() ([]pbxLine, error) {
 	home, err := pbxipc.Home()
 	if err != nil {
 		return nil, err
@@ -258,7 +287,7 @@ func pbxBoardLines() ([]string, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return pbxLineNames(home)
+	return pbxRegistries(home)
 }
 
 // A checkout can belong to several Lines. Only choose a Line when its
@@ -329,6 +358,7 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 				b.snapshot, b.tag = *rep.Board, rep.Tag
 				b.snapshot.addPBXRoster()
 				b.snapshot.setPBXLamps()
+				b.snapshot.setPBXJacks()
 			case rep.Tag == "" || rep.Tag != b.tag:
 				err = errors.New("PBX did not return an observation. Start the matching build")
 			}
@@ -396,19 +426,58 @@ func boardLocalLines() []string {
 	return lines
 }
 
+// boardLineChoices lists the Lines on this workstation: by name for the
+// picker, and as cards for the Exchange room.
 func boardLineChoices(snap *switchboardSnapshot) {
 	snap.Lines = boardLocalLines()
-	names, err := pbxBoardLines()
+	for _, id := range snap.Lines {
+		snap.LineCards = append(snap.LineCards, projectLineCard(id))
+	}
+	lines, err := pbxBoardLines()
 	if err != nil {
 		snap.Health = append(snap.Health, "PBX directory: "+terminalText(err.Error()))
 	}
-	for _, name := range names {
-		snap.PBXLines = append(snap.PBXLines, pbxBoardPrefix+name)
+	for _, line := range lines {
+		card := boardLineCard{Name: pbxBoardPrefix + line.Name, Kind: "pbx", Extensions: len(line.Extensions)}
+		if line.ClientDir != "" {
+			card.Kind, card.Paused = "trunk", line.Paused
+		}
+		snap.PBXLines = append(snap.PBXLines, card.Name)
+		snap.LineCards = append(snap.LineCards, card)
 	}
 	// Keep an unavailable selection visible as such in the picker.
 	if strings.HasPrefix(snap.Line, pbxBoardPrefix) && !slices.Contains(snap.PBXLines, snap.Line) {
 		snap.PBXLines = append(snap.PBXLines, snap.Line)
+		snap.LineCards = append(snap.LineCards, boardLineCard{Name: snap.Line, Kind: "gone"})
 	}
+}
+
+// A project Line as the Exchange room lists it. Its Extensions are the
+// checkouts and the seats its folder names.
+func projectLineCard(id string) boardLineCard {
+	dir := lineDirFor(id)
+	if id == activeLine {
+		dir = Root()
+	}
+	card := boardLineCard{Name: id, Kind: "project"}
+	names := map[string]bool{}
+	var members Members
+	if readState(filepath.Join(dir, "members.json"), &members) == nil {
+		for _, name := range members.Members {
+			names[name] = true
+		}
+	}
+	var seats Seats
+	if readState(filepath.Join(dir, "seats.json"), &seats) == nil {
+		for name := range seats.Seats {
+			names[name] = true
+		}
+	}
+	card.Extensions = len(names)
+	if _, err := os.Stat(filepath.Join(dir, "ldr.json")); err == nil {
+		card.Kind = "relay"
+	}
+	return card
 }
 
 // An open Bay pane reads the local service without starting it or contacting a CO.

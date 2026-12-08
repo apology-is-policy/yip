@@ -22,7 +22,7 @@ const char *const room_names[RoomCount] = {"Board", "Exchange", "Roadmaps", "Tea
 const char *const room_keys[RoomCount] = {"F2", "F3", "F4", "F5", "F6"};
 const char *const room_hints[RoomCount] = {
     "Board — the calls on this Line, the conversation you selected, and who is on the Line.",
-    "Exchange — the Lines on this workstation and the Extensions on each.",
+    "Exchange — the workstations of this Line with their Extensions, its open calls, and the Lines kept on this workstation.",
     "Arc — the road an assistant posted for its work. Stations are its stops; ◉ marks where it says it is now.",
     "Team — the workstations that share this Line through a Central Office.",
     "Frame room — where every wire of the exchange ends: each single command as a form, for repair and unusual setups.",
@@ -102,8 +102,9 @@ std::string span_text(long long seconds) {
     return std::to_string(seconds / 86400) + " d";
 }
 
-// The Frame room runs commands, so it needs a Line to be on.
-bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || (r == RoomFrames && live); }
+// The Exchange shows a Line and the Frame room runs commands on one, so
+// both need a Line to be on.
+bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || ((r == RoomFrames || r == RoomExchange) && live); }
 
 void enter_room(Room r) {
     if (r >= 0 && r < RoomCount && room_built(r)) room = r;
@@ -271,8 +272,11 @@ void bottom_rows(int width, int height) {
             {"1 2", "Fold panes", nullptr, nullptr}};
         static const Key roadmap_keys[] = {{"↑↓", "Station", nullptr, nullptr}, {"n p", "Lane", nullptr, nullptr}, {"Enter", "Fold", nullptr, nullptr}, {"c", "Open its call", nullptr, nullptr}};
         static const Key frame_keys[] = {{"/", "Find", nullptr, nullptr}, {"↑↓", "Form", nullptr, nullptr}, {"Enter", "Open", nullptr, nullptr}, {"F9", "Review", nullptr, nullptr}, {"F10", "Apply", nullptr, nullptr}};
-        const Key *list = room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : board_keys;
-        const int count = room == RoomRoadmaps ? 4 : 5;
+        static const Key exchange_keys[] = {{"↑↓", "Select", nullptr, nullptr}, {"Enter", "Open", nullptr, nullptr},
+                                            {"F8", "Add Extension", nullptr, nullptr},
+                                            {"n", "New Line", "Line — a named meeting place for the assistants of one project. This makes a new one.", open_create_line}};
+        const Key *list = room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
+        const int count = room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
         for (int i = 0; i < count; ++i) {
             // A key is on the bar while it does something.
             if (list[i].press == open_note && !note_possible()) continue;
@@ -303,7 +307,7 @@ extern "C" void board_room(int index) { enter_room(static_cast<Room>(index)); }
 extern "C" int board_room_key(int code, unsigned int rune) {
     if (board_editing()) return 0;
     return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ||
-                   (room == RoomBoard && board_letter(code, rune))
+                   (room == RoomExchange && exchange_key(code, rune)) || (room == RoomBoard && board_letter(code, rune))
                ? 1
                : 0;
 }

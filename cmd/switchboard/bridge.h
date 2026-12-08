@@ -61,7 +61,13 @@ void board_help(void);
 int board_dismiss(void);
 void board_snapshot(const char *line, const char *error, const char *transcript_id,
                     const char *transcript, const char *overview, const char *topology, const char *text_inks, const char *overview_inks, const char *topology_inks);
-void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress);
+void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress, long long last, int turns);
+/* The Exchange room: begin, then each Extension of the Line and each Line on this workstation, then end. */
+void board_exchange_begin(void);
+void board_jack(const char *name, const char *workstation, const char *assistant, const char *wake, const char *folder, const char *profile,
+                const char *branch, const char *busy, const char *state, long long contact, int launch);
+void board_line_card(const char *name, const char *kind, int extensions, int paused);
+void board_exchange_end(void);
 int board_selected(void);
 void board_select(int index);
 int board_frame(int width, int height, float seconds, int mouse_x, int mouse_y,

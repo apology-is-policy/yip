@@ -56,7 +56,7 @@ func observedCallState(r *sbRelay) sbState {
 		sc := &sbCall{
 			call:  &Call{ID: summary.ID, Subject: summary.Subject, From: summary.From, To: summary.To, Opened: fmtMS(summary.OpenedMS)},
 			floor: summary.Floor, status: summary.Status, closed: summary.Status == "resolved",
-			lastAt: fmtMS(summary.LastTimeMS),
+			lastAt: fmtMS(summary.LastTimeMS), turns: summary.TurnCount,
 		}
 		if tr := r.Transcript; tr != nil && tr.ID == summary.ID {
 			sc.entries = relayBoardEntries(tr)

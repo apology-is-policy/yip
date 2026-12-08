@@ -369,6 +369,7 @@ enum View {
     Team,
     Note,
     Frames,
+    Exchange,
     ViewCount
 };
 struct WindowSpec {
@@ -480,7 +481,15 @@ const WindowSpec windows[] = {
      "by its name, its command or what it does. The form at the right shows the command line it would run with the "
      "values it holds; Copy command puts that line on your clipboard. A form that only reads runs at once. Any other "
      "shows its values once more under Review before Apply runs it. Esc leads from the form back to the list, and "
-     "from the list back to the Board."}};
+     "from the list back to the Board."},
+    {"Exchange", 0, 0,
+     "The workstations of the Line on the board stand here as cabinets, and each Extension as a jack in the cabinet "
+     "of the workstation it works on. A lamp says whether an Extension was in contact in the last three minutes; the "
+     "numbers beside its name are the open calls it is in. Under the cabinets each open call is a cord between two "
+     "Extensions, with the one that owes the next turn marked. Below them are the Lines kept on this workstation. "
+     "Select anything with the arrow keys or the pointer: its card at the right says what is known about it and "
+     "holds what you can do to it. Enter opens a cord on the Board and brings another Line onto the board. F8 adds "
+     "an Extension, n makes a new Line. Esc leads back to the Board."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0, footer_rows = 1;
@@ -1508,6 +1517,36 @@ void open_note() {
 void open_compose() {
     if (live) present(Compose);
 }
+// Dialogs the Exchange opens for the thing selected there.
+void open_add_extension() {
+    if (live) launch_form(AddAgent, windows[AddAgent].title);
+}
+void open_create_line() {
+    if (live) present(CreateLine);
+}
+void open_trunk() {
+    if (live) launch_form(Trunk, windows[Trunk].title);
+}
+// A form of a dialog, opened with one of its values filled in.
+void open_form_for(View v, const char *form, const char *field, const std::string &value) {
+    if (!live || (busy && result_owner == v)) return;
+    launch_form(v, form);
+    const auto &w = desk[v];
+    if (w.action < 0 || actions[w.action].label != form) return;
+    for (auto &f : actions[w.action].fields)
+        if (f.label == field) std::snprintf(f.value.data(), f.value.size(), "%s", value.c_str());
+}
+void open_extension_settings(const std::string &name) {
+    open_form_for(WorkspaceSettings, "Extension settings", "Extension", name);
+}
+bool unfold_removal = false;
+void open_remove_extension(const std::string &name) {
+    open_form_for(ManageAgents, "Remove agent", "Agent name", name);
+    unfold_removal = true;
+}
+void open_launch(const std::string &name) {
+    open_form_for(ManageAgents, "Launch PBX Extension", "Registered Extension", name);
+}
 // Letters the Board takes for itself. The answer says whether it did.
 bool board_letter(int code, unsigned int rune) {
     const auto &g = *ImGui::GetCurrentContext();
@@ -1705,6 +1744,9 @@ void pane_body(View v, DialogFooter &footer) {
         footer.form("Relay actors", ClientTools, "List actors");
         status_lines(live_topology, topology_colors, true);
         divider();
+        // The Exchange opens this dialog on the removal it asked for.
+        if (unfold_removal) ImGui::SetNextItemOpen(true);
+        unfold_removal = false;
         if (!fold("Remove a local agent"))
             return;
     }
@@ -1719,7 +1761,7 @@ void draw_views(int width, int height) {
     for (int index = 0; index < ViewCount; ++index) {
         View v = static_cast<View>(index);
         auto &w = desk[v];
-        if (!w.open || v == Roadmaps || v == Frames)
+        if (!w.open || v == Roadmaps || v == Frames || v == Exchange)
             continue;
         const auto &spec = windows[v];
         std::string name = std::string(" ") + spec.title;
@@ -1936,7 +1978,7 @@ extern "C" void board_help() {
             return;
         }
     if (!desk[Help].open) {
-        help_topic = room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : ManageLines;
+        help_topic = room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : ManageLines;
         present(Help);
     }
 }
@@ -2109,8 +2151,8 @@ extern "C" void board_snapshot(const char *line, const char *error, const char *
     live_calls.clear();
 }
 
-extern "C" void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress) {
-    live_calls.push_back({id, subject, status, floor, participants, route, progress});
+extern "C" void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress, long long last, int turns) {
+    live_calls.push_back({id, subject, status, floor, participants, route, progress, last, turns});
 }
 
 extern "C" int board_selected() { return selected_call; }
@@ -2152,7 +2194,7 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
         for (int i = 0; i < count; ++i) {
             const LiveCall sample = live ? LiveCall{} : LiveCall{
                 std::to_string(i), calls[i], "Sample", "",
-                std::string(transcript[i][0]) + " ⇄ " + transcript[i][2], "Demo", ""};
+                std::string(transcript[i][0]) + " ⇄ " + transcript[i][2], "Demo", "", 0, 0};
             const auto &call = live ? live_calls[i] : sample;
             ImGui::PushID(call.id.c_str());
             if (ImGui::Selectable("##call", selected_call == i, 0, ImVec2(0, 4)))
@@ -2348,7 +2390,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             if (ImGui::MenuItem("Bring this Line onto a Trunk…")) launch_form(Trunk, windows[Trunk].title);
             if (ImGui::MenuItem("Workstation PBX…")) present(WorkstationPBX);
             if (ImGui::MenuItem("Workstation Bays")) board_toggle_view(WorkstationBays);
-            if (ImGui::MenuItem("Line topology", "F3")) board_toggle_view(Topology);
+            if (ImGui::MenuItem("Line topology")) board_toggle_view(Topology);
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Extension")) {
@@ -2381,6 +2423,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             // What is on screen now carries a mark.
             const auto mark = [](bool on, const char *label) { return std::string(on ? "✓ " : "  ") + label; };
             if (ImGui::MenuItem(mark(room == RoomBoard, "Board").c_str(), "F2")) enter_room(RoomBoard);
+            if (live && ImGui::MenuItem(mark(room == RoomExchange, "Exchange").c_str(), "F3")) enter_room(RoomExchange);
             if (ImGui::MenuItem(mark(room == RoomRoadmaps, "Roadmaps").c_str(), "F4")) enter_room(RoomRoadmaps);
             if (live && ImGui::MenuItem(mark(room == RoomFrames, "Frame room").c_str(), "F6")) enter_room(RoomFrames);
             toggle_calls |= ImGui::MenuItem("  Fold Calls", "1");
@@ -2405,6 +2448,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     if (room == RoomRoadmaps) draw_roadmaps_room(width, 2, static_cast<int>(pane_height));
     if (room == RoomBoard) draw_board_room(width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
     if (room == RoomFrames) draw_frame_room(width, 2, static_cast<int>(pane_height));
+    if (room == RoomExchange) draw_exchange_room(width, 2, static_cast<int>(pane_height));
     if (live) draw_views(width,height);
     // A key no form took in this frame is not kept for a later one.
     shortcut_view = ViewCount;
