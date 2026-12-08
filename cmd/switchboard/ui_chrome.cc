@@ -266,17 +266,19 @@ void bottom_rows(int width, int height) {
     ImGui::SetNextWindowPos(ImVec2(0, bar), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width), 1), ImGuiCond_Always);
     if (ImGui::Begin("##key-bar", nullptr, strip_flags() | ImGuiWindowFlags_NoBackground)) {
+        const float quit_at = static_cast<float>(width - 7);
         ImGui::SetCursorPos(ImVec2(1, 0));
         if (key_item("F1", "Help")) board_help();
+        // On a narrow terminal the bar holds Help, the rooms it has the width
+        // for, and Quit. The keys of the rooms work whether they are on it.
         for (int i = 0; i < RoomCount; ++i) {
             const Room r = static_cast<Room>(i);
             if (!room_built(r)) continue;
             ImGui::SameLine(0, 2);
+            if (ImGui::GetCursorPosX() + cells(room_keys[i]) + 1 + cells(room_names[i]) + 2 > quit_at) break;
             if (key_item(room_keys[i], room_names[i])) enter_room(r);
         }
-        const float quit_at = static_cast<float>(width - 7);
         ImGui::SameLine(0, 2);
-        // On a narrow terminal the rooms and Quit are all that fits.
         if (ImGui::GetCursorPosX() + 3 < quit_at) top->AddText(ImVec2(ImGui::GetCursorScreenPos().x - 1, bar), fore_muted, "│");
         ImGui::Dummy(ImVec2(1, 1));
         // A key with a gloss can be clicked; it does what the key does.

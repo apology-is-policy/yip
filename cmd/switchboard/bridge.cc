@@ -418,7 +418,9 @@ const WindowSpec windows[] = {
      "Choose the assistant and the name other participants will call. This folder is the usual workspace. "
      "Different assistants can share a checkout. A second Claude needs its own worktree. A Codex profile "
      "can launch from any checkout. For a PBX Line, choose Codex or Claude and a workspace. Apply saves its private session. Launch assistant opens it in this terminal. Review shows the registration, provider files and launch command. "
-     "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection."},
+     "Local instructions preserve tracked project guidance. Team instructions can be committed. Review lists the exact blocks and shared Git exclusions. After Apply, start the assistant and use Run Doctor to check its connection. "
+     "The dialog goes in four steps: the assistant and its Line, its workspace, the review, installed. Each page says which step it is. "
+     "Closed after its first page with work still to do, it waits among the jobs under the room."},
     {"Manage Lines", 76, 28,
      "Select a local line to view its agents, calls and attachment. Create a Line makes a new named line. "
      "Workstation PBX Lines are listed separately, including when a project Line has the same name. The Calls and Transcript panes follow your selection."},
@@ -852,6 +854,27 @@ struct DialogFooter {
 
 bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
 bool happen_box(int index, float width, bool gap_above = true);
+// Add Extension goes in four steps. A worktree that is created on the way
+// belongs to the review: it is made between the two reviews of that step.
+const int extension_steps = 4;
+int extension_step() {
+    switch (extension_page) {
+    case ExtensionPage::Assistant:
+        return 1;
+    case ExtensionPage::Workspace:
+        return 2;
+    case ExtensionPage::WorktreeReady:
+    case ExtensionPage::Review:
+        return 3;
+    case ExtensionPage::Installed:
+        break;
+    }
+    return 4;
+}
+void extension_heading(const std::string &title, ImU32 ink) {
+    step_heading(extension_step(), extension_steps, title, ink,
+                 "Steps — Add Extension goes in four: 1 the assistant and its Line, 2 its workspace, 3 the review, 4 installed.");
+}
 void extension_form(DialogFooter &footer) {
     auto &w = desk[AddAgent];
     auto &f = actions[w.action].fields;
@@ -865,7 +888,7 @@ void extension_form(DialogFooter &footer) {
     }
     switch (extension_page) {
     case ExtensionPage::Assistant: {
-        ImGui::TextColored(fore_yellow, "Assistant and line");
+        extension_heading("Assistant and line", fore_yellow);
         divider();
         begin_form({"Line", "Coding assistant", "Name others will call"});
         auto lines = known_lines;
@@ -889,7 +912,7 @@ void extension_form(DialogFooter &footer) {
         break;
     }
     case ExtensionPage::Workspace: {
-        ImGui::TextColored(fore_yellow, "Workspace for %s", f[EXT_NAME].value.data());
+        extension_heading(std::string("Workspace for ") + f[EXT_NAME].value.data(), fore_yellow);
         divider();
         std::vector<std::string> places = {"This folder", "Another folder", "New worktree"};
         const std::string assistant = f[EXT_ASSISTANT].value.data();
@@ -940,7 +963,7 @@ void extension_form(DialogFooter &footer) {
         break;
     }
     case ExtensionPage::WorktreeReady:
-        ImGui::TextColored(fore_green, "Worktree created");
+        extension_heading("Worktree created", fore_green);
         ImGui::TextWrapped("Workspace for %s: %s", f[EXT_NAME].value.data(), f[EXT_FOLDER].value.data());
         footer.add("Edit settings", [&w] {
             created_worktree = false;
@@ -950,7 +973,7 @@ void extension_form(DialogFooter &footer) {
         footer.task("Retry Extension review (F9)", EXT_REVIEW, AddAgent, shortcut);
         break;
     case ExtensionPage::Review:
-        ImGui::TextColored(fore_yellow, new_tree ? "Review worktree" : "Review Extension");
+        extension_heading(new_tree ? "Review worktree" : "Review Extension", fore_yellow);
         if (created_worktree)
             ImGui::TextColored(fore_green, "Worktree created: %s", f[EXT_FOLDER].value.data());
         divider();
@@ -963,7 +986,7 @@ void extension_form(DialogFooter &footer) {
         footer.task(new_tree ? "Create worktree (F10)" : "Apply (F10)", EXT_APPLY, AddAgent, shortcut);
         return;
     case ExtensionPage::Installed:
-        ImGui::TextColored(fore_green, "Installed: %s on %s", f[EXT_NAME].value.data(), f[EXT_LINE].value.data());
+        extension_heading(std::string("Installed: ") + f[EXT_NAME].value.data() + " on " + f[EXT_LINE].value.data(), fore_green);
         divider();
         if (pbx_label(f[EXT_LINE].value.data()))
             footer.task("Launch assistant", EXT_LAUNCH, AddAgent);
@@ -1840,10 +1863,11 @@ bool job_of(View v, Job &job) {
     if (w.action < 0 || w.action >= static_cast<int>(actions.size())) return false;
     const auto &action = actions[w.action];
     const auto &f = action.fields;
-    job = Job{v, action.label, "", 0, true, "", "", ""};
+    job = Job{v, action.label, "", 0, true, "", "", "", ""};
     if (v == AddAgent) {
         const std::string line = f[EXT_LINE].value.data(), name = f[EXT_NAME].value.data();
         job.what = "Add Extension " + name;
+        job.step = "step " + std::to_string(extension_step()) + " of " + std::to_string(extension_steps);
         switch (extension_page) {
         case ExtensionPage::Assistant:
             break;
@@ -1886,10 +1910,12 @@ bool job_of(View v, Job &job) {
     }
     if (busy && result_owner == v && w.watched) {
         job.state = "working";
+        job.step.clear();
         job.mark = 1;
         job.droppable = false;
     } else if (w.unseen) {
         job.state = w.result_state == 2 ? "failed · reason to read" : "done · result to read";
+        job.step.clear();
         job.mark = w.result_state == 2 ? 3 : 2;
         job.droppable = true;
     }
@@ -1908,7 +1934,7 @@ bool team_job(Job &job) {
     if (!team_parked || room == RoomTeam) return false;
     if (team_parked != 3 && !team_title.empty()) team_parked_title = team_title;
     const std::string &title = team_parked_title.empty() ? std::string(team_pane_title) : team_parked_title;
-    job = Job{Team, title, "", 0, true, "", "", ""};
+    job = Job{Team, title, "", 0, true, "", "", "", ""};
     job.drops = "Lock — a click locks the Team room now and ends the wait of " + title + ".";
     if (team_parked == 1) {
         job.state = "waiting · stays unlocked";

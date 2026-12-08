@@ -143,10 +143,13 @@ void draw_jobs(int width, int y) {
             const std::string number = call_number(i) + " ";
             std::string state = job.state;
             if (job.mark == 1) state = motion() ? std::string(spinner[static_cast<int>(now * 10) % 10]) + " " + state : state + "…";
+            const int inner = share - 2;
+            // The step a job is at stands before what it waits for, where
+            // the row has the width for all of it.
+            if (!job.step.empty() && cells(job.what) + 3 + cells(job.step) + 3 + cells(state) <= inner) state = job.step + " · " + state;
             // Where both do not fit, the name gives way until ten cells are
             // left for what the job waits for. Where there is no width for
             // that either, the name stands alone.
-            const int inner = share - 2;
             int name_cells = cells(job.what);
             if (name_cells + 3 + cells(state) > inner && inner >= 22) name_cells = std::min(name_cells, inner - 10);
             const std::string what = fit(job.what, std::min(name_cells, inner));
@@ -168,7 +171,8 @@ void draw_jobs(int width, int y) {
                 ImGui::Dummy(ImVec2(2, 1));
             }
             ImGui::PopID();
-            if (hovered) hint((job.about.empty() ? "Job — " + job.what + ": " + job.state + ". A click opens it where you left it." : job.about).c_str());
+            if (hovered)
+                hint((job.about.empty() ? "Job — " + job.what + (job.step.empty() ? "" : ", " + job.step) + ": " + job.state + ". A click opens it where you left it." : job.about).c_str());
             if (drop_hovered) hint((job.drops.empty() ? "Drop — a click forgets " + job.what + " and what was entered for it." : job.drops).c_str());
             const float x = at.x - 1;
             // The light under the pointer reaches from the cell before the

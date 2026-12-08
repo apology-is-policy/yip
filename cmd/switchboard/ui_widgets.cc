@@ -79,6 +79,49 @@ bool fold(const char *label) {
     return open;
 }
 
+// A step behind is a tick on a solid rail, the step on screen is its number,
+// and those ahead are faint on a dotted rail. A light runs once along the
+// rail into a step that was just reached; the glyphs stay as they are.
+void step_heading(int step, int total, const std::string &title, ImU32 ink, const char *gloss) {
+    static int shown = 0;
+    static double since = -1;
+    const double now = ImGui::GetTime(), light_seconds = 0.6;
+    if (step != shown) {
+        since = step == shown + 1 ? now : -1;
+        shown = step;
+    }
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const int width = std::max(0, static_cast<int>(ImGui::GetContentRegionAvail().x) - 2);
+    auto *draw = ImGui::GetWindowDrawList();
+    const std::string lead = "Step " + std::to_string(step) + " of " + std::to_string(total) + " · ";
+    const int rail = 3 * total - 2;
+    const bool with_rail = cells(lead) + cells(title) + 2 + rail <= width;
+    Pen pen{draw, at};
+    pen.put(lead, fore_muted);
+    pen.put(fit(title, std::max(1, width - cells(lead))), ink);
+    if (!with_rail) {
+        ImGui::Dummy(ImVec2(static_cast<float>(width), 1));
+        return;
+    }
+    const float left = at.x + width - rail;
+    pen.at.x = left;
+    for (int i = 1; i <= total; ++i) {
+        if (i > 1) pen.put(i <= step ? "━━" : "┄┄", i <= step ? ImU32(fore_green) : ImU32(fore_muted));
+        if (i < step) pen.put("✓", fore_green);
+        else pen.put(call_number(i - 1), i == step ? ImU32(fore_yellow) : ImU32(fore_muted));
+    }
+    const double age = now - since;
+    if (motion() && step > 1 && since >= 0 && age < light_seconds) {
+        // Three cells: the rail into this step, then its number.
+        const int k = std::min(2, static_cast<int>(age / light_seconds * 3));
+        draw->AddText(ImVec2(left + 3 * (step - 1) - 2 + k, at.y), fore_bright, k < 2 ? "━" : call_number(step - 1).c_str());
+    }
+    ImGui::Dummy(ImVec2(static_cast<float>(width - rail), 1));
+    ImGui::SameLine(0, 0);
+    ImGui::Dummy(ImVec2(static_cast<float>(rail), 1));
+    if (gloss && ImGui::IsItemHovered()) hint(gloss);
+}
+
 float form_column() { return label_column; }
 
 void form_label(const char *label) {

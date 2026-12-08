@@ -1533,21 +1533,34 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		}
 		return nil
 	}
+	// Each page says which of the four steps it is, and a rail at its right
+	// shows the way: a tick for a step behind, the number of the one on
+	// screen, a dotted rail to those ahead.
 	C.board_toggle_view(6)
-	p.settle()
+	if grid = p.settle(); !strings.Contains(grid, "Step 1 of 4 · Assistant and line") || !strings.Contains(grid, "①┄┄②┄┄③┄┄④") {
+		return fmt.Errorf("the first page of Add Extension does not say where it stands\n%s", grid)
+	}
+	x, y = cellOf(grid, "①┄┄②┄┄③┄┄④")
+	if grid = hover(x+4, y); !strings.Contains(rowsOf(grid)[42], "Steps — Add Extension goes in four: 1 the assistant and its Line, 2 its workspace, 3 the review, 4 installed.") {
+		return fmt.Errorf("the rail of steps does not explain itself\n%s", grid)
+	}
 	p.typeText("sable")
 	if err = submit(9, int(C.EXT_NEXT), "the name of the Extension"); err != nil {
 		return err
 	}
 	actionStatus("", false, false)
-	if grid = p.settle(); !strings.Contains(grid, "Workspace for sable") {
-		return fmt.Errorf("the Extension did not reach its workspace\n%s", grid)
+	if grid = p.settle(); !strings.Contains(grid, "Step 2 of 4 · Workspace for sable") || !strings.Contains(grid, "✓━━②┄┄③┄┄④") {
+		return fmt.Errorf("the Extension did not reach its workspace, or the page does not say which step it is\n%s", grid)
 	}
 	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
-	if err = stripOf(grid, "① Add Extension sable · workspace to choose"); err != nil {
+	if err = stripOf(grid, "① Add Extension sable · step 2 of 4 · workspace to choose"); err != nil {
 		return err
+	}
+	x, y = cellOf(grid, "① Add Extension sable")
+	if grid = hover(x+3, y); !strings.Contains(rowsOf(grid)[42], "Job — Add Extension sable, step 2 of 4: workspace to choose. A click opens it where you left it.") {
+		return fmt.Errorf("the hint line does not say which step the job is at\n%s", grid)
 	}
 	C.board_toggle_view(6)
 	if grid = p.settle(); !strings.Contains(grid, "Workspace for sable") || strings.Contains(grid, "Name others will call") {
@@ -1557,13 +1570,13 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return err
 	}
 	actionStatus("Create .mcp.json\nLaunch: claude", false, false)
-	if grid = p.settle(); !strings.Contains(grid, "Review Extension") {
-		return fmt.Errorf("the Extension did not reach its review\n%s", grid)
+	if grid = p.settle(); !strings.Contains(grid, "Step 3 of 4 · Review Extension") || !strings.Contains(grid, "✓━━✓━━③┄┄④") {
+		return fmt.Errorf("the Extension did not reach its review, or the page does not say which step it is\n%s", grid)
 	}
 	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
-	if err = stripOf(grid, "① Add Extension sable · reviewed · to apply"); err != nil {
+	if err = stripOf(grid, "① Add Extension sable · step 3 of 4 · reviewed · to apply"); err != nil {
 		return err
 	}
 	// A task goes on with its dialog closed. The row says so, and says when
@@ -1583,6 +1596,9 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if !strings.Contains(rowsOf(grid)[41], "working") || !strings.Contains(rowsOf(grid)[42], "Still working — Add Extension sable goes on with its dialog closed.") {
 		return fmt.Errorf("a task behind a closed dialog is not on the row\n%s", grid)
 	}
+	if strings.Contains(rowsOf(grid)[41], "step") {
+		return fmt.Errorf("a job whose task runs is said to stand at a step\n%s", grid)
+	}
 	dx, dy = dropCell(grid)
 	if grid = hover(dx, dy); strings.Contains(rowsOf(grid)[41], "×") || strings.Contains(rowsOf(grid)[42], "Drop —") {
 		return fmt.Errorf("a working job offers to be dropped\n%s", grid)
@@ -1596,7 +1612,7 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return fmt.Errorf("the hint line does not say that the task ended\n%s", grid)
 	}
 	C.board_jobs()
-	if grid = p.settle(); !strings.Contains(grid, "Installed: sable on test-live-line") || !strings.Contains(grid, "[ Done ]") {
+	if grid = p.settle(); !strings.Contains(grid, "Step 4 of 4 · Installed: sable on test-live-line") || !strings.Contains(grid, "✓━━✓━━✓━━④") || !strings.Contains(grid, "[ Done ]") {
 		return fmt.Errorf("the job did not open on its result\n%s", grid)
 	}
 	// On a project Line nothing is left to do here: closed, it is no job,
@@ -1640,7 +1656,29 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
-	if err = stripOf(grid, "① Add Extension tern · workspace to choose"); err != nil {
+	if err = stripOf(grid, "① Add Extension tern · step 2 of 4 · workspace to choose"); err != nil {
+		return err
+	}
+	// Where the row has no width for all of it, the step gives way first;
+	// in a narrow dialog the rail does, and the page still says its step.
+	C.board_room(1)
+	p.settle()
+	screen.SetSize(60, 24)
+	if row := rowsOf(p.settle())[21]; !strings.Contains(row, "① Add Extension tern · workspace to choose") || strings.Contains(row, "step") {
+		return fmt.Errorf("60 columns do not drop the step of the job first\n%s", p.settle())
+	}
+	screen.SetSize(44, 20)
+	C.board_jobs()
+	if grid = p.settle(); !strings.Contains(grid, "Step 2 of 4 · Workspace for te…") || strings.Contains(grid, "✓━━") {
+		return fmt.Errorf("a narrow Add Extension does not keep its step and drop its rail\n%s", grid)
+	}
+	if _, err = closeDialog("Add Extension"); err != nil {
+		return err
+	}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	grid = p.settle()
+	if err = stripOf(grid, "① Add Extension tern · step 2 of 4 · workspace to choose"); err != nil {
 		return err
 	}
 	dx, dy = dropCell(grid)
@@ -1683,7 +1721,7 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if grid, err = closeDialog("Add Extension"); err != nil {
 		return err
 	}
-	const start = "① Add Extension otto · installed · to start"
+	const start = "① Add Extension otto · step 4 of 4 · installed · to start"
 	if err = stripOf(grid, start); err != nil {
 		return err
 	}
@@ -1772,6 +1810,10 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	grid = p.settle()
 	if row := rowsOf(grid)[14]; !strings.Contains(row, "① Send local brief…  ") || !strings.Contains(row, "+1 more") || strings.Contains(row, "②") {
 		return fmt.Errorf("44 columns do not count the job they have no width for\n%s", grid)
+	}
+	// The key bar holds Help, the rooms it has the width for, and Quit.
+	if bar := strings.TrimRight(rowsOf(grid)[15], " "); bar != " F1 Help  F2 Board  F3 Exchange  │   q Quit" {
+		return fmt.Errorf("44 columns: the key bar is %q\n%s", bar, grid)
 	}
 	screen.SetSize(80, 11)
 	if grid = p.settle(); strings.Contains(grid, "Jobs") {
