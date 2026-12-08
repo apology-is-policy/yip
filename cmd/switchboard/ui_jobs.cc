@@ -20,6 +20,11 @@ std::map<int, double> landed;
 // What the hint line was last told about each.
 std::map<int, std::string> told;
 
+// The height of the terminal when the row was last asked for, and the least
+// height at which it is drawn.
+int seen_height = 0;
+const int least_height = 12;
+
 const char *const strip_hint = "Jobs — work you began and left. F12 opens the newest again; a click opens the one clicked.";
 const double light_seconds = 0.8;
 
@@ -75,6 +80,7 @@ void jobs_refresh() {
             if (job.view == old.view) next.push_back(job);
     for (const auto &job : now)
         if (!told.count(job.view)) next.push_back(job);
+    std::stable_partition(next.begin(), next.end(), [](const Job &job) { return job.pinned; });
     std::map<int, bool> seen;
     for (const auto &job : next) {
         seen[job.view] = true;
@@ -103,7 +109,10 @@ void jobs_refresh() {
 
 const std::vector<Job> &parked_jobs() { return strip; }
 
-int jobs_row(int height) { return !strip.empty() && height >= 12 ? 1 : 0; }
+int jobs_row(int height) {
+    seen_height = height;
+    return !strip.empty() && height >= least_height ? 1 : 0;
+}
 
 void draw_jobs(int width, int y) {
     if (strip.empty()) return;
@@ -214,3 +223,6 @@ using namespace sb;
 
 // F12: the newest of the jobs that wait.
 extern "C" void board_jobs() { open_newest(); }
+// Whether the terminal has a row for the jobs. The Team room's helper runs
+// off screen only while the row can say so.
+extern "C" int board_jobs_fit() { return seen_height == 0 || seen_height >= least_height; }

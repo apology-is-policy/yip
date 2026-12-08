@@ -170,6 +170,9 @@ struct Job {
     std::string said, about, drops;
     // Where its work goes in steps: "step 2 of 4". Empty otherwise.
     std::string step;
+    // It stands first in the row, so that the row never counts it among
+    // those it has no width for: the Team room while it is unlocked.
+    bool pinned;
 };
 // What the closed dialogs hold now (bridge.cc).
 std::vector<Job> jobs_now();

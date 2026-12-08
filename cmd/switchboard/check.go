@@ -2846,9 +2846,27 @@ func checkTeamWait(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	defer os.RemoveAll(dir)
 	helper := filepath.Join(dir, "helper")
-	const waiting = `{"Title":"Red card · spare-laptop","Detail":"Status  Issued","Poll":"refresh-card","Buttons":[{"ID":"refresh-card","Label":"Check for request"}],"Unlocked":true}`
+	const waiting = `{"Title":"Red card · spare-laptop","Detail":"Status  Issued","Poll":"refresh-card","Buttons":[{"ID":"refresh-card","Label":"Check for request"},{"ID":"withdraw-card","Label":"Withdraw card"}],"Unlocked":true}`
 	const received = `{"Title":"Red card · spare-laptop","Detail":"Status  Request received","Buttons":[{"ID":"approve-card","Label":"Codes match"}],"Unlocked":true}`
-	script := "#!/bin/sh\nn=0\nwhile read -r line; do\n  n=$((n+1))\n  if [ \"$n\" -le 2 ]; then echo '" + waiting + "'; else echo '" + received + "'; fi\ndone\n"
+	const withdrawn = `{"Title":"Red card · spare-laptop","Detail":"Status  Withdrawn","Buttons":[{"ID":"back","Label":"Back"}],"Unlocked":true}`
+	// A page of the workstation's own vault: it waits, and the admin vault
+	// is not open.
+	const joining = `{"Title":"Workstation and cards","Detail":"Status  Waiting for approval","Poll":"refresh-card","Buttons":[{"ID":"refresh-card","Label":"Check for request"}]}`
+	// The stand-in answers its first two requests with the page that waits
+	// and the others with the one that does not. Files beside it change
+	// that: .die ends it at the next request, .slow holds its answer back
+	// for as long as the file is there, .desk makes it serve the
+	// workstation's page.
+	script := "#!/bin/sh\nn=0\nwhile read -r line; do\n  n=$((n+1))\n  if [ -f \"$0.die\" ]; then exit 0; fi\n" +
+		"  case \"$line\" in *'\"Action\":\"withdraw-card\"'*) echo '" + withdrawn + "'; continue;; esac\n" +
+		"  while [ -f \"$0.slow\" ]; do sleep 0.05; done\n" +
+		"  if [ -f \"$0.desk\" ]; then echo '" + joining + "'\n  elif [ \"$n\" -le 2 ]; then echo '" + waiting + "'\n  else echo '" + received + "'; fi\ndone\n"
+	flag := func(name string, on bool) error {
+		if !on {
+			return os.RemoveAll(helper + "." + name)
+		}
+		return os.WriteFile(helper+"."+name, nil, 0o600)
+	}
 	if err = os.WriteFile(helper, []byte(script), 0o700); err != nil {
 		return err
 	}
@@ -3037,7 +3055,198 @@ func checkTeamWait(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if team.stopHelper != nil {
 		return fmt.Errorf("a key after ten idle minutes saved the helper")
 	}
-	if err = job(turn(), "locked while it waited · to unlock", ""); err != nil {
+	grid = turn()
+	if err = job(grid, "locked while it waited · to unlock", ""); err != nil {
+		return err
+	}
+	click(dropCell(grid), 41)
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("the reminder of a locked wait was not dropped\n%s", grid)
+	}
+
+	// An action of the operator's own that is still on its way when the
+	// room is left: the helper lives to finish it. The page it brings does
+	// not wait, so the room is left on such a page, which locks it.
+	if err = enter(); err != nil {
+		return err
+	}
+	x, y = cellOf(p.settle(), "Withdraw card")
+	if x < 0 {
+		return fmt.Errorf("the page that waits has no Withdraw card\n%s", p.settle())
+	}
+	click(x+2, y)
+	p.settle()
+	team.frame(screen, now)
+	if team.reply == nil || !team.asked {
+		return fmt.Errorf("the click on Withdraw card was not sent")
+	}
+	C.board_room(0)
+	if err = await("the answer to Withdraw card", func() bool { return team.stopHelper == nil }); err != nil {
+		return fmt.Errorf("an action that ended on a page which does not wait kept the helper off screen: %w", err)
+	}
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") || team.parked != teamNotParked {
+		return fmt.Errorf("a locked Team room is on the row of jobs (%d)\n%s", team.parked, grid)
+	}
+
+	// A click that comes while a poll is on its way is not lost: it is
+	// sent once the poll has answered, where the page still offers it.
+	if err = enter(); err != nil {
+		return err
+	}
+	if err = flag("slow", true); err != nil {
+		return err
+	}
+	now = now.Add(6 * time.Second)
+	team.lastInput = now
+	p.settle()
+	team.frame(screen, now)
+	if team.reply == nil || team.asked {
+		return fmt.Errorf("the page in the room was not polled after five seconds")
+	}
+	x, y = cellOf(p.settle(), "Withdraw card")
+	click(x+2, y)
+	p.settle()
+	if team.frame(screen, now); team.reply == nil {
+		return fmt.Errorf("the poll that was held back had answered before the click")
+	}
+	if err = flag("slow", false); err != nil {
+		return err
+	}
+	if err = await("Withdraw card after the poll", func() bool { return strings.Contains(team.current.Detail, "Withdrawn") }); err != nil {
+		return fmt.Errorf("a click during a poll was lost: %w", err)
+	}
+	if grid = p.settle(); !strings.Contains(grid, "Status  Withdrawn") {
+		return fmt.Errorf("the room does not show what the click brought\n%s", grid)
+	}
+
+	// A helper that closes leaves a page with nothing behind it. Leaving
+	// the room takes that page away, and the room asks anew when entered.
+	if err = flag("die", true); err != nil {
+		return err
+	}
+	x, y = cellOf(p.settle(), "[ Back")
+	if x < 0 {
+		return fmt.Errorf("the page after Withdraw card has no Back\n%s", p.settle())
+	}
+	click(x+3, y)
+	if err = await("the end of the helper", func() bool { return team.stopHelper == nil }); err != nil {
+		return err
+	}
+	if grid = p.settle(); !strings.Contains(grid, "The private Team session closed. Leave the Team room and enter it again to unlock and resume.") {
+		return fmt.Errorf("the room does not say that its helper closed\n%s", grid)
+	}
+	C.board_room(0)
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") || team.shown {
+		return fmt.Errorf("a page without a helper stayed when the room was left\n%s", grid)
+	}
+	if err = flag("die", false); err != nil {
+		return err
+	}
+	if err = enter(); err != nil {
+		return fmt.Errorf("the room did not ask anew after its helper had closed: %w", err)
+	}
+	// A helper that closes while its page waits off screen: the row says
+	// that the room is locked, and the room asks anew when entered.
+	if _, err = leave(); err != nil {
+		return err
+	}
+	if err = flag("die", true); err != nil {
+		return err
+	}
+	now = now.Add(6 * time.Second)
+	team.lastInput = now
+	if err = await("the end of the helper off screen", func() bool { return team.stopHelper == nil }); err != nil {
+		return err
+	}
+	grid = turn()
+	if err = job(grid, "locked while it waited · to unlock", ""); err != nil {
+		return err
+	}
+	if err = flag("die", false); err != nil {
+		return err
+	}
+	x, y = cellOf(grid, "① Red card")
+	click(x+3, y)
+	if C.board_room_current() != 3 {
+		return fmt.Errorf("a click on the reminder did not lead to the Team room\n%s", p.settle())
+	}
+	if err = enter(); err != nil {
+		return fmt.Errorf("the room did not ask anew after its helper had closed off screen: %w", err)
+	}
+
+	// The Team room stands first in the row, before a job that came
+	// earlier, so that a narrow row never counts it among the rest. The
+	// room is locked first, for the note to be the older job.
+	if grid, err = leave(); err != nil {
+		return err
+	}
+	click(dropCell(grid), 41)
+	if grid = turn(); team.stopHelper != nil || strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("the drop mark did not lock the Team room\n%s", grid)
+	}
+	p.key(0, 'r')
+	p.settle()
+	p.typeText("later")
+	for i := 0; i < 3 && strings.Contains(p.settle(), "╡Note as operator ╞"); i++ {
+		p.key(27, 0)
+	}
+	if grid = turn(); !strings.HasPrefix(rowsOf(grid)[41], " F12 Jobs  ① Note in First live call · written · not added") {
+		return fmt.Errorf("the note is not the first job\n%s", grid)
+	}
+	C.board_room(3)
+	if err = await("the page of the room beside a job", func() bool { return team.current.Poll == "refresh-card" }); err != nil {
+		return err
+	}
+	C.board_room(0)
+	grid = turn()
+	row := rowsOf(grid)[41]
+	if team.stopHelper == nil || !strings.HasPrefix(row, " F12 Jobs  ① Red card · spare-laptop · ") || !strings.Contains(row, "② Note in First live call · written · not added") {
+		return fmt.Errorf("the Team room is not first in the row\n%s", grid)
+	}
+	// Without a row for the jobs nothing could say that the helper runs:
+	// it is stopped. The smallest sizes are tried in a room whose panes are
+	// always placed.
+	C.board_room(1)
+	screen.SetSize(80, 11)
+	if grid = turn(); team.stopHelper != nil || team.parked != teamNotParked {
+		return fmt.Errorf("eleven rows have no row for the jobs, and the helper ran on (%d)\n%s", team.parked, grid)
+	}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	grid = turn()
+	if !strings.HasPrefix(rowsOf(grid)[41], " F12 Jobs  ① Note in First live call · written · not added") {
+		return fmt.Errorf("the note is not the one job left\n%s", grid)
+	}
+	click(dropCell(grid), 41)
+	if grid = turn(); strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("the note was not dropped\n%s", grid)
+	}
+
+	// A page of the workstation's own vault waits with the admin vault
+	// shut. The Team menu then has no Lock admin; it locks the room.
+	if err = flag("desk", true); err != nil {
+		return err
+	}
+	C.board_room(3)
+	if err = await("the workstation's page", func() bool { return team.current.Title == "Workstation and cards" }); err != nil {
+		return err
+	}
+	C.board_room(0)
+	grid = turn()
+	if !strings.HasPrefix(rowsOf(grid)[41], " F12 Jobs  ① Workstation and cards · ") || team.stopHelper == nil {
+		return fmt.Errorf("the workstation's page that waits is not on the row\n%s", grid)
+	}
+	x, y = cellOf(grid, "Team  View")
+	grid = click(x+1, y)
+	if strings.Contains(grid, "Lock admin") || !strings.Contains(grid, "Lock the Team room") {
+		return fmt.Errorf("the Team menu does not offer to lock a room whose admin vault is shut\n%s", grid)
+	}
+	x, y = cellOf(grid, "Lock the Team room")
+	click(x+2, y)
+	if grid = turn(); team.stopHelper != nil || strings.Contains(grid, "F12 Jobs") {
+		return fmt.Errorf("Lock the Team room did not stop the helper\n%s", grid)
+	}
+	if err = flag("desk", false); err != nil {
 		return err
 	}
 	return nil

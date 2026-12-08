@@ -41,6 +41,13 @@ type boardTeamSession struct {
 	current    nativeTeamPage
 	// What the row of jobs says of the helper while its room is off screen.
 	parked int
+	// The request in flight is the operator's own, not a poll.
+	asked bool
+	// A click that came while a poll was in flight, for the frame after its
+	// reply.
+	pending string
+	// The room holds a page. Without a helper behind it, that page is stale.
+	shown bool
 }
 
 // A page that names an action to poll is waiting for something outside the
@@ -59,10 +66,48 @@ const (
 
 const teamIdle = 10 * time.Minute
 
+// How long the helper has gone without input. The monotonic clock may stand
+// still while the computer sleeps, and the wall clock may be set back. The
+// longer of the two readings counts, so that a board that slept does not
+// wake up unlocked.
+func teamIdleTime(monotonic, wall time.Duration) time.Duration {
+	if wall > monotonic {
+		return wall
+	}
+	return monotonic
+}
+func sinceInput(now, last time.Time) time.Duration {
+	return teamIdleTime(now.Sub(last), now.Round(0).Sub(last.Round(0)))
+}
+
+// Whether a page offers an action. A click that was made on the page before
+// it counts only then; the helper checks it once more.
+func (p nativeTeamPage) offers(action string) bool {
+	switch action {
+	case "@copy":
+		return p.Copy != ""
+	case "@assistant":
+		return p.ExtensionName != ""
+	case "open-desk":
+		// The Team menu asks for it on any page.
+		return true
+	}
+	for _, b := range p.Buttons {
+		if b.ID == action {
+			return true
+		}
+	}
+	return false
+}
+func (p nativeTeamPage) waits() bool {
+	// A page with an error is not polled, so it does not wait.
+	return p.Poll != "" && p.Error == ""
+}
+
 // What becomes of the helper while its room is off screen: whether it is
 // stopped, and what the row of jobs says then. A helper whose page does not
 // wait stops when the room is left, as it did when its window was closed.
-func teamAway(running, waits bool, parked int, idle, lock bool) (stop bool, next int) {
+func teamAway(running, waits bool, parked int, idle, lock, row bool) (stop bool, next int) {
 	switch {
 	case lock:
 		return true, teamNotParked
@@ -72,6 +117,10 @@ func teamAway(running, waits bool, parked int, idle, lock bool) (stop bool, next
 			return false, teamLockedWaiting
 		}
 		return false, teamNotParked
+	case !row:
+		// The terminal has no row for the jobs: a helper that nothing on
+		// screen speaks of does not run.
+		return true, teamNotParked
 	case !waits && parked != teamWaitOver:
 		return true, teamNotParked
 	case idle:
@@ -126,6 +175,8 @@ func (t *boardTeamSession) stop() {
 	}
 	t.stopHelper = nil
 	t.reply = nil
+	t.asked = false
+	t.pending = ""
 	t.current = nativeTeamPage{}
 	t.enc = nil
 	t.dec = nil
@@ -134,10 +185,14 @@ func (t *boardTeamSession) stop() {
 func (t *boardTeamSession) touch(now time.Time) {
 	// The next frame stops a helper that was idle for too long; this input
 	// comes after the fact and does not save it.
-	if t.stopHelper != nil && now.Sub(t.lastInput) >= teamIdle {
+	if t.stopHelper != nil && sinceInput(now, t.lastInput) >= teamIdle {
 		t.frame(nil, now)
 	}
 	t.lastInput = now
+}
+func (t *boardTeamSession) show(p nativeTeamPage) {
+	showTeamPage(p)
+	t.shown = p.Title != ""
 }
 func showTeamPage(p nativeTeamPage) {
 	v, free := cstrings(p.Title, p.Detail, p.Error, p.Copy)
@@ -164,22 +219,29 @@ func showTeamPage(p nativeTeamPage) {
 }
 func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 	action := C.GoString(C.board_team_command())
+	if action == "" {
+		action = t.pending
+	}
+	t.pending = ""
 	running := t.stopHelper != nil
-	idle := running && now.Sub(t.lastInput) >= teamIdle
+	idle := running && sinceInput(now, t.lastInput) >= teamIdle
 	if C.board_team_visible() != 0 {
 		t.park(teamNotParked)
 		if action == "@lock" || idle {
 			t.stop()
-			showTeamPage(nativeTeamPage{})
+			t.show(nativeTeamPage{})
 			return
 		}
 	} else {
-		// A page with an error is not polled, so it does not wait.
-		waits := t.current.Poll != "" && t.current.Error == ""
-		stop, parked := teamAway(running, waits, t.parked, idle, action == "@lock")
+		stop, parked := teamAway(running, t.current.waits(), t.parked, idle, action == "@lock", C.board_jobs_fit() != 0)
 		if stop || action == "@lock" {
 			t.stop()
-			showTeamPage(nativeTeamPage{})
+			t.show(nativeTeamPage{})
+		} else if !running && t.shown {
+			// A page without a helper behind it is stale. The room asks
+			// for a fresh one when it is entered again.
+			t.current = nativeTeamPage{}
+			t.show(nativeTeamPage{})
 		}
 		t.park(parked)
 		if stop || !running {
@@ -190,25 +252,44 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 		select {
 		case result := <-t.reply:
 			t.reply = nil
+			asked := t.asked
+			t.asked = false
 			away := C.board_team_visible() == 0
-			if result.err != nil {
+			switch {
+			case result.err != nil:
+				// Off screen the next frame takes this page away again,
+				// and the room asks for a fresh one when it is entered.
 				t.stop()
-				result.page = nativeTeamPage{Title: "Team administration", Error: "The private Team session closed. Reopen Team to unlock and resume."}
+				result.page = nativeTeamPage{Title: "Team administration", Error: "The private Team session closed. Leave the Team room and enter it again to unlock and resume."}
 				if away {
 					t.park(teamLockedWaiting)
 				}
-			} else if away && (result.page.Poll == "" || result.page.Error != "") {
+			case away && !result.page.waits() && asked:
+				// The operator's own action, sent before the room was left,
+				// brought a page that does not wait. The room is left on
+				// it, which locks it.
+				t.stop()
+				t.show(nativeTeamPage{})
+				t.park(teamNotParked)
+				return
+			case away && !result.page.waits():
 				// The wait is over, or stuck: the row of jobs asks for the operator.
 				t.park(teamWaitOver)
 			}
 			t.nextPoll = now.Add(5 * time.Second)
 			t.current = result.page
-			showTeamPage(t.current)
+			t.show(t.current)
+			// A click that came while a poll was in flight was made on the
+			// page this reply has just replaced. It counts where the new
+			// page offers the same action.
+			if result.err == nil && !away && action != "" && t.current.offers(action) {
+				t.pending = action
+			}
 		default:
 		}
 		return
 	}
-	auto := action == "" && t.current.Poll != "" && t.current.Error == "" && !now.Before(t.nextPoll)
+	auto := action == "" && t.current.waits() && !now.Before(t.nextPoll)
 	if auto {
 		action = t.current.Poll
 	}
@@ -231,7 +312,7 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 	}
 	if t.stopHelper == nil {
 		if err := t.start(); err != nil {
-			showTeamPage(nativeTeamPage{Title: "Team administration", Error: err.Error()})
+			t.show(nativeTeamPage{Title: "Team administration", Error: err.Error()})
 			return
 		}
 		t.lastInput = now
@@ -249,9 +330,10 @@ func (t *boardTeamSession) frame(screen tcell.Screen, now time.Time) {
 		title = "Team administration"
 	}
 	if !auto {
-		showTeamPage(nativeTeamPage{Title: title, Unlocked: t.current.Unlocked})
+		t.show(nativeTeamPage{Title: title, Unlocked: t.current.Unlocked})
 		C.board_team_sent(1)
 	}
+	t.asked = !auto
 	enc, dec := t.enc, t.dec
 	reply := make(chan nativeTeamResponse, 1)
 	t.reply = reply
