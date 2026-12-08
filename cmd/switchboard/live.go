@@ -27,9 +27,27 @@ type callSnapshot struct {
 // An Extension of the Line and a Line on this workstation, as the Exchange
 // room shows them.
 type boardJack struct {
-	Name, Workstation, Assistant, Wake, Folder, Profile, Branch, Busy, State string
-	Contact                                                                  int64
-	Launch                                                                   bool
+	Name, Actor, Workstation, Assistant, Wake, Folder, Profile, Branch, Busy, State string
+	Contact                                                                         int64
+	Launch                                                                          bool
+}
+
+// The server a Line reaches other workstations through, a Bay with those who
+// wait for it, and the files Yip keeps in one Extension's folder.
+type boardOffice struct {
+	Address string
+	Entry   uint64
+}
+
+type boardBayData struct {
+	Name, State, Holder, Reason string
+	Expires                     int64
+	Queue                       []struct{ Owner, State string }
+}
+
+type boardKept struct {
+	Extension string
+	Files     []struct{ Name, What, Git string }
 }
 
 type boardLineCard struct {
@@ -52,6 +70,9 @@ type boardSnapshot struct {
 	PBXLamp, TrunkLamp, TrunkText                                              string
 	Jacks                                                                      []boardJack
 	LineCards                                                                  []boardLineCard
+	Office                                                                     *boardOffice
+	BayData                                                                    []boardBayData
+	Kept                                                                       *boardKept
 }
 
 type boardStation struct {
@@ -76,14 +97,14 @@ func flag(on bool) C.int {
 	return 0
 }
 
-func snapshots(ctx context.Context, yip, dir string, selected *atomic.Value, views *atomic.Uint32) <-chan boardSnapshot {
+func snapshots(ctx context.Context, yip, dir string, selected, kept *atomic.Value, views *atomic.Uint32) <-chan boardSnapshot {
 	updates := make(chan boardSnapshot, 1)
 	go func() {
 		defer close(updates)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
-			err := readSnapshots(ctx, yip, dir, selected, views, updates, ticker.C)
+			err := readSnapshots(ctx, yip, dir, selected, kept, views, updates, ticker.C)
 			if ctx.Err() != nil {
 				return
 			}
@@ -102,7 +123,7 @@ func snapshots(ctx context.Context, yip, dir string, selected *atomic.Value, vie
 	return updates
 }
 
-func readSnapshots(ctx context.Context, yip, dir string, selected *atomic.Value, views *atomic.Uint32, updates chan<- boardSnapshot, tick <-chan time.Time) error {
+func readSnapshots(ctx context.Context, yip, dir string, selected, kept *atomic.Value, views *atomic.Uint32, updates chan<- boardSnapshot, tick <-chan time.Time) error {
 	cmd := exec.CommandContext(ctx, yip, "switchboard", "--snapshot-stream")
 	cmd.Dir = dir
 	var stderr strings.Builder
@@ -131,7 +152,8 @@ func readSnapshots(ctx context.Context, yip, dir string, selected *atomic.Value,
 			Selected                           string
 			Broadcasts, Roadmaps, Health, Bays bool
 			RoadmapWidth                       int
-		}{selected.Load().(string), v&1 != 0, v&2 != 0, v&4 != 0, v&8 != 0, int(v >> 8)})
+			Kept                               string
+		}{selected.Load().(string), v&1 != 0, v&2 != 0, v&4 != 0, v&8 != 0, int(v >> 8), kept.Load().(string)})
 		if err == nil {
 			err = receive.Decode(&next)
 		}
@@ -218,12 +240,27 @@ func applySnapshot(next boardSnapshot, selected string) string {
 	C.board_lamps(copyString(next.PBXLamp), copyString(next.TrunkLamp), copyString(oneLine(next.TrunkText)))
 	C.board_exchange_begin()
 	for _, j := range next.Jacks {
-		C.board_jack(copyString(oneLine(j.Name)), copyString(oneLine(j.Workstation)), copyString(oneLine(j.Assistant)), copyString(oneLine(j.Wake)),
+		C.board_jack(copyString(oneLine(j.Name)), copyString(oneLine(j.Actor)), copyString(oneLine(j.Workstation)), copyString(oneLine(j.Assistant)), copyString(oneLine(j.Wake)),
 			copyString(oneLine(j.Folder)), copyString(oneLine(j.Profile)), copyString(oneLine(j.Branch)), copyString(oneLine(j.Busy)),
 			copyString(j.State), C.longlong(j.Contact), flag(j.Launch))
 	}
 	for _, l := range next.LineCards {
 		C.board_line_card(copyString(terminalCells(l.Name)), copyString(l.Kind), C.int(l.Extensions), flag(l.Paused))
+	}
+	if o := next.Office; o != nil {
+		C.board_office(copyString(oneLine(o.Address)), C.longlong(o.Entry))
+	}
+	for _, b := range next.BayData {
+		C.board_bay(copyString(oneLine(b.Name)), copyString(b.State), copyString(oneLine(b.Holder)), copyString(oneLine(b.Reason)), C.longlong(b.Expires))
+		for _, c := range b.Queue {
+			C.board_bay_claim(copyString(oneLine(c.Owner)), copyString(c.State))
+		}
+	}
+	if k := next.Kept; k != nil {
+		C.board_kept(copyString(oneLine(k.Extension)))
+		for _, f := range k.Files {
+			C.board_kept_file(copyString(oneLine(f.Name)), copyString(oneLine(f.What)), copyString(f.Git))
+		}
 	}
 	C.board_exchange_end()
 	index := 0

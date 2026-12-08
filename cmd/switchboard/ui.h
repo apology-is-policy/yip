@@ -35,6 +35,8 @@ struct LiveCall {
 extern std::vector<LiveCall> live_calls;
 extern int selected_call;
 extern std::string live_line, live_error;
+// The header's lamps: "on", "warn", "off" or empty, and what the Trunk says.
+extern std::string pbx_lamp, trunk_lamp, trunk_text;
 extern bool live, reset_layout;
 extern std::vector<std::string> known_lines, pbx_lines, known_extensions;
 

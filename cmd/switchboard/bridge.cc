@@ -485,11 +485,15 @@ const WindowSpec windows[] = {
     {"Exchange", 0, 0,
      "The workstations of the Line on the board stand here as cabinets, and each Extension as a jack in the cabinet "
      "of the workstation it works on. A lamp says whether an Extension was in contact in the last three minutes; the "
-     "numbers beside its name are the open calls it is in. Under the cabinets each open call is a cord between two "
+     "numbers beside its name are the open calls it is in, and a diamond says it holds a Bay or a shared machine. A "
+     "Line on a Trunk names its Central Office above the cabinets, and the Trunk is the bar they hang from: whole "
+     "while it is connected, broken while it is not. Under the cabinets each open call is a cord between two "
      "Extensions, with the one that owes the next turn marked. Below them are the Lines kept on this workstation. "
      "Select anything with the arrow keys or the pointer: its card at the right says what is known about it and "
-     "holds what you can do to it. Enter opens a cord on the Board and brings another Line onto the board. F8 adds "
-     "an Extension, n makes a new Line. Esc leads back to the Board."}};
+     "holds what you can do to it. For an Extension on this workstation the card also lists what it holds and waits "
+     "for, and the files in its folder that carry something of Yip's, with what Git makes of each. Enter opens a "
+     "cord on the Board and brings another Line onto the board. F8 adds an Extension, n makes a new Line. Esc leads "
+     "back to the Board."}};
 struct WindowState {
     bool open = false, focus = false, reviewing = false;
     int action = -1, result_state = 0, footer_rows = 1;

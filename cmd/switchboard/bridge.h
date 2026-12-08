@@ -62,12 +62,21 @@ int board_dismiss(void);
 void board_snapshot(const char *line, const char *error, const char *transcript_id,
                     const char *transcript, const char *overview, const char *topology, const char *text_inks, const char *overview_inks, const char *topology_inks);
 void board_add_call(const char *id, const char *subject, const char *status, const char *floor, const char *participants, const char *route, const char *progress, long long last, int turns);
-/* The Exchange room: begin, then each Extension of the Line and each Line on this workstation, then end. */
+/* The Exchange room: begin, then each Extension of the Line and each Line on this workstation, then end.
+   Between them also: the server the Line reaches other workstations through, each Bay followed by those
+   who wait for it, and the files Yip keeps in one Extension's folder. */
 void board_exchange_begin(void);
-void board_jack(const char *name, const char *workstation, const char *assistant, const char *wake, const char *folder, const char *profile,
-                const char *branch, const char *busy, const char *state, long long contact, int launch);
+void board_jack(const char *name, const char *actor, const char *workstation, const char *assistant, const char *wake, const char *folder,
+                const char *profile, const char *branch, const char *busy, const char *state, long long contact, int launch);
 void board_line_card(const char *name, const char *kind, int extensions, int paused);
+void board_office(const char *address, long long entry);
+void board_bay(const char *name, const char *state, const char *holder, const char *reason, long long expires);
+void board_bay_claim(const char *owner, const char *state);
+void board_kept(const char *extension);
+void board_kept_file(const char *name, const char *what, const char *git);
 void board_exchange_end(void);
+/* The Extension whose folder the open card wants read; empty for none. */
+const char *board_kept_wanted(void);
 int board_selected(void);
 void board_select(int index);
 int board_frame(int width, int height, float seconds, int mouse_x, int mouse_y,

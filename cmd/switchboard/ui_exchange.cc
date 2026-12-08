@@ -14,7 +14,9 @@ namespace sb {
 namespace {
 
 struct Jack {
-    std::string name, workstation, assistant, wake, folder, profile, branch, busy, state;
+    // actor is its name on the Trunk of a project Line, where that is
+    // another one. The calls and the arcs of such a Line use it.
+    std::string name, actor, workstation, assistant, wake, folder, profile, branch, busy, state;
     long long contact;
     bool launch;
 };
@@ -23,8 +25,33 @@ struct LineCard {
     int extensions;
     bool paused;
 };
+// A Bay of this workstation, or a shared machine of a project Line.
+struct Claim {
+    std::string owner, state;
+};
+struct Bay {
+    std::string name, state, holder, reason;
+    long long expires;
+    std::vector<Claim> queue;
+};
+// A file in an Extension's folder that carries something of Yip's.
+struct KeptFile {
+    std::string name, what, git;
+};
+// The Central Office the Line reaches other workstations through: where it
+// is, and the newest entry of the Line that this workstation has verified.
+struct Office {
+    std::string address;
+    long long entry;
+};
 std::vector<Jack> jacks, incoming_jacks;
 std::vector<LineCard> line_cards, incoming_lines;
+std::vector<Bay> bays, incoming_bays;
+std::vector<KeptFile> kept, incoming_kept;
+std::string kept_for, incoming_kept_for;
+Office office{"", 0}, incoming_office{"", 0};
+// Whether the card is on screen: only then is a folder read for it.
+bool card_shown = false;
 
 // What the card shows: an Extension, a cord or a Line. An Extension is known
 // by its workstation and its name, a cord by its call, a Line by its name.
@@ -41,6 +68,9 @@ const int jack_width = 20;
 const char *const pbx_prefix = "PBX · ";
 
 std::string jack_key(const Jack &j) { return j.workstation + "\x1f" + j.name; }
+
+// The name the Line's calls and arcs know an Extension by.
+const std::string &line_name(const Jack &j) { return j.actor.empty() ? j.name : j.actor; }
 
 const Jack *jack_of(const std::string &key) {
     for (const auto &j : jacks)
@@ -91,15 +121,26 @@ std::vector<int> cords() {
 
 bool remote_name(const std::string &name) {
     for (const auto &j : jacks)
-        if (j.name == name) return !j.workstation.empty();
+        if (line_name(j) == name) return !j.workstation.empty();
     return false;
 }
 
 bool known_name(const std::string &name) {
     for (const auto &j : jacks)
-        if (j.name == name) return true;
+        if (line_name(j) == name) return true;
     return false;
 }
+
+// Whether an Extension of this workstation holds a Bay now.
+bool holds_any(const Jack &j) {
+    if (!j.workstation.empty()) return false;
+    for (const auto &b : bays)
+        if (b.holder == j.name && (b.state == "held" || b.state == "expired")) return true;
+    return false;
+}
+
+// Bays are the PBX's word; a project Line calls its own shared machines.
+const char *bay_word() { return pbx_label(live_line) ? "Bay" : "machine"; }
 
 bool any_remote() {
     for (const auto &j : jacks)
@@ -204,14 +245,19 @@ void jack_cell(const Jack &j, ImVec2 at, int rows, std::vector<Stop> &stops) {
         pen.put(lamp_of(j), contact ? ImU32(fore_green) : ImU32(fore_muted));
         pen.skip(1);
         std::string plugs;
-        for (int i : cords_of(j.name)) plugs += call_number(i);
-        const int name_room = jack_width - 3 - (plugs.empty() ? 0 : cells(plugs) + 1);
+        for (int i : cords_of(line_name(j))) plugs += call_number(i);
+        const bool holds = holds_any(j);
+        const int name_room = jack_width - 3 - (plugs.empty() ? 0 : cells(plugs) + 1) - (holds ? 2 : 0);
         const std::string name = fit(j.name, std::max(3, name_room));
         if (faded) pen.put(name, fore_muted);
         else put_name(pen, name, cells(name), contact);
         if (!plugs.empty()) {
             pen.skip(1);
             pen.put(plugs, fore_yellow);
+        }
+        if (holds) {
+            pen.skip(1);
+            pen.put("◆", fore_violet);
         }
         if (!j.assistant.empty())
             draw->AddText(ImVec2(at.x + 2, at.y + 1), fore_blue, fit(j.assistant, jack_width - 3).c_str());
@@ -224,9 +270,37 @@ void jack_cell(const Jack &j, ImVec2 at, int rows, std::vector<Stop> &stops) {
     stops.push_back(Stop{AnExtension, key});
 }
 
+// The Trunk above the cabinets of a Line that reaches other workstations: a
+// bar with a drop to each cabinet.
+struct Link {
+    bool shown, up;
+};
+
+// One bar above one row of cabinets. Where the cabinets take more rows than
+// one, the bar goes on above the next row, and ⋯ marks where it does. A
+// light runs along a link that is up.
+void link_bar(ImDrawList *draw, ImVec2 at, int length, const Link &link, bool first, bool more, const std::vector<int> &drops) {
+    const ImU32 ink = link.up ? ImU32(fore_blue) : ImU32(fore_yellow);
+    const std::string lead = first ? "TRUNK" : "⋯";
+    draw->AddText(at, first ? ImU32(fore_blue) : ImU32(fore_muted), lead.c_str());
+    const int from = cells(lead) + 1;
+    const int to = length - (more ? 2 : 0);
+    const int light = link.up && motion() ? static_cast<int>(ImGui::GetTime() * 30) % (to - from + 40) : -1;
+    for (int x = from; x < to; ++x) {
+        const bool drop = std::find(drops.begin(), drops.end(), x) != drops.end();
+        const bool lit = light >= 0 && x - from <= light && x - from > light - 3;
+        draw->AddText(ImVec2(at.x + x, at.y), lit ? ImU32(fore_bright) : ink, drop ? (link.up ? "╤" : "┬") : (link.up ? "═" : "╌"));
+        if (drop) draw->AddText(ImVec2(at.x + x, at.y + 1), ink, "│");
+    }
+    if (more) draw->AddText(ImVec2(at.x + to + 1, at.y), fore_muted, "⋯");
+}
+
 // The workstations of the Line, each a cabinet of jacks. This one comes
 // first; the others are those the Trunk brings.
-void cabinets(float width, std::vector<Stop> &stops) {
+void cabinets(float width, std::vector<Stop> &stops, const Link &link) {
+    // The bar and its drops take two rows above each row of cabinets, and a
+    // drop takes room in the top of a cabinet, after its name.
+    const int lift = link.shown ? 2 : 0, notch = link.shown ? 3 : 0;
     std::vector<Cabinet> all;
     all.push_back(Cabinet{"this workstation", "", {}, 0, 0, 0, 0, 0, 0});
     for (const auto &j : jacks) {
@@ -241,17 +315,20 @@ void cabinets(float width, std::vector<Stop> &stops) {
     for (size_t i = 0; i < all.size(); ++i) {
         auto &c = all[i];
         const int n = static_cast<int>(c.seats.size());
-        if (i > 0) c.sub = count_of(n, "Extension", "Extensions") + " · over the Trunk";
-        else if (!n) c.sub = "no Extensions here yet";
+        if (i > 0) c.sub = count_of(n, "Extension", "Extensions");
+        else if (!n) c.sub = live_error.empty() ? "no Extensions here yet" : "not read: see the message above";
         else c.sub = count_of(n, "Extension", "Extensions") + (pbx_label(live_line) ? " on its PBX" : "");
-        // A jack takes three rows where the Line says more than a name.
-        bool tall = false;
-        for (const Jack *j : c.seats) tall = tall || !j->assistant.empty() || !contact_text(*j).empty();
-        c.pitch = tall ? 4 : 2;
+        // A jack is as tall as what the Line says of it: its name, its
+        // assistant, when it was heard from. A shelf is as tall as its
+        // tallest jack, with a row between shelves.
+        int tallest_jack = 1;
+        for (const Jack *j : c.seats)
+            tallest_jack = std::max(tallest_jack, 1 + (j->assistant.empty() ? 0 : 1) + (contact_text(*j).empty() ? 0 : 1));
+        c.pitch = tallest_jack + 1;
         const int most = std::max(1, std::min(i == 0 ? 4 : 2, (room - 4) / jack_width));
         c.columns = std::max(1, std::min(n, most));
         // A cabinet is as wide as its jacks, its name and the line under it.
-        c.width = std::min(room, std::max(c.columns * jack_width + 4, std::max(cells(c.title) + 8, cells(c.sub) + 4)));
+        c.width = std::min(room, std::max(c.columns * jack_width + 4, std::max(cells(c.title) + 8 + notch, cells(c.sub) + 4)));
         const int shelves = n ? (n + c.columns - 1) / c.columns : 1;
         c.rows = 2 + (n ? shelves * c.pitch - 1 : 1) + 1;
     }
@@ -268,7 +345,7 @@ void cabinets(float width, std::vector<Stop> &stops) {
         if (x > 0 && x + c.width > room) {
             level(i);
             x = 0;
-            y += tallest + 3;
+            y += lift + tallest + 3;
             tallest = 0;
             first = i;
         }
@@ -279,19 +356,57 @@ void cabinets(float width, std::vector<Stop> &stops) {
     }
     level(all.size());
     const ImVec2 start = ImGui::GetCursorScreenPos();
+    auto *draw = ImGui::GetWindowDrawList();
+    // A drop meets its cabinet four cells before the corner.
+    const auto drop_of = [](const Cabinet &c) { return static_cast<int>(c.x) + c.width - 4; };
+    for (size_t i = 0; link.shown && i < all.size();) {
+        size_t end = i;
+        std::vector<int> drops;
+        for (; end < all.size() && all[end].y == all[i].y; ++end) drops.push_back(drop_of(all[end]));
+        link_bar(draw, ImVec2(start.x, start.y + all[i].y), room, link, i == 0, end < all.size(), drops);
+        i = end;
+    }
     for (const auto &c : all) {
-        ImGui::SetCursorScreenPos(ImVec2(start.x + c.x, start.y + c.y));
-        const ImVec2 inside = text_box(fit(c.title, c.width - 6).c_str(), c.rows, c.width);
-        auto *draw = ImGui::GetWindowDrawList();
+        const ImVec2 corner(start.x + c.x, start.y + c.y + lift);
+        ImGui::SetCursorScreenPos(corner);
+        const ImVec2 inside = text_box(fit(c.title, c.width - 6 - notch).c_str(), c.rows, c.width);
+        if (link.shown) draw->AddText(ImVec2(start.x + drop_of(c), corner.y), link.up ? ImU32(fore_blue) : ImU32(fore_yellow), "┴");
         draw->AddText(inside, fore_muted, fit(c.sub, c.width - 4).c_str());
-        if (c.seats.empty()) draw->AddText(ImVec2(inside.x, inside.y + 2), fore_muted, fit("F8 adds the first.", c.width - 4).c_str());
+        if (c.seats.empty() && live_error.empty())
+            draw->AddText(ImVec2(inside.x, inside.y + 2), fore_muted, fit("F8 adds the first.", c.width - 4).c_str());
         for (size_t k = 0; k < c.seats.size(); ++k) {
             const int column = static_cast<int>(k) % c.columns, shelf = static_cast<int>(k) / c.columns;
             jack_cell(*c.seats[k], ImVec2(inside.x + column * jack_width, inside.y + 2 + shelf * c.pitch), c.pitch - 1, stops);
         }
     }
-    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + y + tallest + 2));
+    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + y + lift + tallest + 2));
     ImGui::Dummy(ImVec2(1, 0));
+}
+
+// The Central Office a Line reaches other workstations through: where it is,
+// and what this workstation knows of the Trunk to it.
+void office_rows(float width) {
+    const bool up = trunk_lamp == "on";
+    Pen pen{};
+    const bool seen = row(width, pen);
+    if (ImGui::IsItemHovered())
+        hint("Central Office — the server a team shares. The Trunk links this workstation to it, and calls to other workstations travel over it.");
+    if (seen) {
+        const char *title = "CENTRAL OFFICE";
+        std::string state = (up ? "✓ " : "! ") + (trunk_text.empty() ? std::string("not connected") : trunk_text);
+        if (up && office.entry > 0) state += " · verified to entry " + std::to_string(office.entry);
+        const int span = static_cast<int>(width) - 1;
+        state = fit(state, std::max(8, span - cells(title) - 12));
+        const ImVec2 origin = pen.at;
+        pen.put(title, fore_blue);
+        pen.skip(2);
+        const std::string address = office.address.empty() ? "address not known here" : office.address;
+        pen.put(fit(address, std::max(4, span - cells(title) - 2 - cells(state) - 2)), office.address.empty() ? ImU32(fore_muted) : ImGui::GetColorU32(ImGuiCol_Text));
+        pen.draw->AddText(ImVec2(origin.x + span - cells(state), origin.y), up ? ImU32(fore_green) : ImU32(fore_yellow), state.c_str());
+    }
+    if (row(width, pen))
+        pen.put(fit("the server this team shares · each cabinet below is a workstation it links, each jack an Extension", static_cast<int>(width) - 1),
+                fore_muted);
 }
 
 // ---------------------------------------------------------------- the cords
@@ -380,7 +495,7 @@ void cords_table(float width, std::vector<Stop> &stops) {
     const auto rows = cords();
     if (rows.empty()) {
         Pen pen{};
-        if (row(width, pen)) pen.put("No open calls on this Line.", fore_muted);
+        if (row(width, pen)) pen.put(live_error.empty() ? "No open calls on this Line." : "Not read: see the message above.", fore_muted);
         return;
     }
     const CordColumns c = cord_columns(static_cast<int>(width), rows);
@@ -410,7 +525,7 @@ void cords_table(float width, std::vector<Stop> &stops) {
 
 std::string kind_text(const LineCard &l) {
     if (l.kind == "project") return "project Line · this workstation only";
-    if (l.kind == "relay") return "project Line · attached to a relay";
+    if (l.kind == "relay") return "project Line · on a Trunk to its team";
     if (l.kind == "pbx") return "PBX Line · this workstation only";
     if (l.kind == "trunk") return l.paused ? "PBX Line · its Trunk is disconnected" : "PBX Line · on a Trunk to its team";
     return "PBX Line · not found on this workstation";
@@ -509,6 +624,72 @@ void said(const std::string &text) {
     ImGui::PopStyleColor();
 }
 
+// What an Extension of this workstation holds, and what it waits for.
+void holds_sections(const Jack &j) {
+    bool any = false;
+    for (const auto &b : bays) {
+        if (b.holder != j.name || (b.state != "held" && b.state != "expired")) continue;
+        if (!any) section("HOLDS");
+        any = true;
+        std::string text = "◆ " + b.name;
+        const long long left = b.expires - static_cast<long long>(std::time(nullptr));
+        if (b.expires > 0) text += left > 0 ? " · " + span_text(left) + " left" : " · its lease ran out " + span_text(-left) + " ago";
+        ImGui::PushStyleColor(ImGuiCol_Text, b.state == "expired" || (b.expires > 0 && left <= 0) ? static_cast<ImVec4>(fore_red) : static_cast<ImVec4>(fore_violet));
+        ImGui::TextWrapped("%s", text.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            hint(pbx_label(live_line) ? "Bay — a machine of this workstation that one Extension works on at a time. It holds one by a lease that runs out."
+                                      : "Shared machine — one Extension works on it at a time. It holds one by a lease that runs out.");
+        if (!b.reason.empty()) said(b.reason);
+    }
+    any = false;
+    for (const auto &b : bays) {
+        for (size_t k = 0; k < b.queue.size(); ++k) {
+            if (b.queue[k].owner != j.name) continue;
+            if (!any) section("WAITS FOR");
+            any = true;
+            std::string text = "◇ " + b.name + " · ";
+            text += b.queue[k].state == "offered" ? "offered: it can claim it now" : "place " + std::to_string(k + 1) + " in the queue";
+            if (!b.holder.empty() && b.queue[k].state != "offered") text += " · held by " + b.holder;
+            ImGui::TextWrapped("%s", text.c_str());
+        }
+    }
+}
+
+// The files in the folder that carry something of Yip's, and what Git makes
+// of them. One sentence where Git treats them all alike.
+void kept_section() {
+    section("WHAT YIP KEEPS IN ITS FOLDER");
+    if (kept.empty()) {
+        said("Yip's mark is in none of the files it writes into a folder.");
+        return;
+    }
+    bool alike = true;
+    for (const auto &f : kept) alike = alike && f.git == kept.front().git;
+    const auto about = [](const std::string &git) {
+        return git == "hidden" ? "hidden from Git" : git == "tracked" ? "in the repository" : git == "shown" ? "Git lists it as untracked" : "";
+    };
+    for (const auto &f : kept) {
+        ImGui::TextWrapped("%s", f.name.c_str());
+        std::string what = "  " + f.what;
+        if (!alike && *about(f.git)) what += std::string(" · ") + about(f.git);
+        said(what);
+    }
+    const std::string &git = kept.front().git;
+    if (!alike || git.empty()) return;
+    const size_t n = kept.size();
+    const std::string all = n == 1 ? "It" : n == 2 ? "Both" : "All " + std::to_string(n);
+    const std::string them = n == 1 ? "it" : n == 2 ? "both" : "all " + std::to_string(n);
+    const char *are = n == 1 ? " is " : " are ";
+    std::string sentence;
+    if (git == "hidden") sentence = all + are + "hidden from Git.";
+    else if (git == "tracked") sentence = all + are + "in the repository.";
+    else sentence = "Git lists " + them + " as untracked.";
+    ImGui::PushStyleColor(ImGuiCol_Text, git == "shown" ? static_cast<ImVec4>(fore_yellow) : static_cast<ImVec4>(fore_green));
+    ImGui::TextWrapped("%s", sentence.c_str());
+    ImGui::PopStyleColor();
+}
+
 void extension_card(const Jack &j, int width) {
     const bool here = j.workstation.empty();
     const bool contact = j.state == "contact";
@@ -516,6 +697,7 @@ void extension_card(const Jack &j, int width) {
     ImGui::SameLine(0, 1);
     card_head(j.name, fore_yellow, "one assistant's seat on a Line");
     fact("Assistant", j.assistant, width);
+    fact("On the Trunk", j.actor.empty() ? "" : "as " + j.actor, width);
     fact("Workstation", here ? "this one" : j.workstation, width);
     fact("Folder", j.folder, width);
     fact("Profile", j.profile.empty() ? "" : j.profile + " (a Codex profile; it has no folder of its own)", width);
@@ -535,8 +717,9 @@ void extension_card(const Jack &j, int width) {
         section("SAYS IT IS BUSY WITH");
         ImGui::TextWrapped("%s", j.busy.c_str());
     }
+    const std::string &known_as = line_name(j);
     ArcNow now{};
-    const bool has_arc = arc_now(j.name, now);
+    const bool has_arc = arc_now(known_as, now);
     if (has_arc) {
         section("NOW");
         const std::string place = now.done ? "finished" : now.station.empty() ? "not started" : now.station;
@@ -550,18 +733,20 @@ void extension_card(const Jack &j, int width) {
         if (!now.note.empty() && !now.station.empty()) said(now.note);
         if (now.age >= 6 * 3600) ImGui::TextColored(now.age >= 24 * 3600 ? fore_red : fore_yellow, "said %s ago", span_text(now.age).c_str());
     }
-    const auto plugs = cords_of(j.name);
+    if (here) holds_sections(j);
+    const auto plugs = cords_of(known_as);
     if (!plugs.empty()) {
         section("CORDS");
         for (int i : plugs) {
             std::string from, to;
             const auto &call = live_calls[i];
             call_sides(call, from, to);
-            std::string text = call_number(i) + " with " + (from == j.name ? to : from);
-            text += call.floor.empty() ? "" : call.floor == j.name ? " · its turn" : " · floor " + call.floor;
+            std::string text = call_number(i) + " with " + (from == known_as ? to : from);
+            text += call.floor.empty() ? "" : call.floor == known_as ? " · its turn" : " · floor " + call.floor;
             ImGui::TextWrapped("%s", text.c_str());
         }
     }
+    if (here && !j.folder.empty() && kept_for == j.name) kept_section();
     blank();
     // The buttons stand in rows; one that does not fit begins the next row.
     float used = 0;
@@ -577,7 +762,7 @@ void extension_card(const Jack &j, int width) {
         if (ImGui::IsItemHovered()) hint(gloss);
         return pressed;
     };
-    if (has_arc && button("Roadmap", "Roadmap — the arc this Extension posted. Esc brings you back to the Board, F3 here.")) open_roadmap(j.name);
+    if (has_arc && button("Roadmap", "Roadmap — the arc this Extension posted. Esc brings you back to the Board, F3 here.")) open_roadmap(known_as);
     if (!plugs.empty() &&
         button("Open call " + call_number(plugs.front()), "Call — a conversation between two Extensions. This opens it on the Board."))
         open_call(plugs.front());
@@ -609,7 +794,8 @@ void cord_card(int index, int width) {
         fact("Floor", floor, width, call.floor.empty() ? 0 : ImU32(fore_yellow));
         fact("State", call.status, width);
         fact("Turns", call.turns > 0 ? std::to_string(call.turns) : "", width);
-        fact("Route", route_of(call) == "Trunk" ? "over the Trunk, to another workstation" : route_of(call) == "here" ? "between Extensions on this workstation" : "", width);
+        const std::string route = route_of(call);
+        fact("Route", route == "Trunk" ? "over the Trunk, to another workstation" : route == "here" ? "between Extensions on this workstation" : "", width);
     }
     fact("Last entry", call.last > 0 ? span_text(std::max<long long>(0, std::time(nullptr) - call.last)) + " ago" : "", width);
     blank();
@@ -623,7 +809,7 @@ void line_card(const LineCard &l, int width) {
     std::string kept, reach;
     if (l.kind == "project" || l.kind == "relay") {
         kept = "a project Line: its assistants are set up in checkouts of a repository, and its calls are kept in Yip's folder";
-        reach = l.kind == "relay" ? "attached to a relay, which other workstations share" : "this workstation only";
+        reach = l.kind == "relay" ? "on a Trunk to its team's Central Office" : "this workstation only";
     } else if (l.kind == "gone") {
         kept = "a PBX Line that this workstation's PBX no longer lists";
     } else {
@@ -633,7 +819,7 @@ void line_card(const LineCard &l, int width) {
     fact("Kind", kept, width);
     fact("Reach", reach, width);
     fact("Extensions", extensions_text(l), width);
-    if (current) {
+    if (current && live_error.empty()) {
         int open = 0;
         for (int i : cords()) open += is_broadcast(live_calls[i]) ? 0 : 1;
         fact("Open calls", open ? std::to_string(open) : "none", width);
@@ -667,7 +853,7 @@ const char *card_title() {
 // Whether the Line on the board can be brought onto a Trunk from here.
 bool trunk_offered() {
     const LineCard *l = line_of(live_line);
-    return l && l->kind != "trunk" && l->kind != "gone";
+    return l && (l->kind == "project" || l->kind == "pbx");
 }
 
 void act_on_chosen() {
@@ -678,7 +864,7 @@ void act_on_chosen() {
         if (l && l->kind != "gone" && l->name != live_line) switch_line(l->name);
     } else if (chosen.kind == AnExtension) {
         const Jack *j = jack_of(chosen.key);
-        if (j && has_roadmap(j->name)) open_roadmap(j->name);
+        if (j && has_roadmap(line_name(*j))) open_roadmap(line_name(*j));
     }
 }
 
@@ -730,12 +916,12 @@ void draw_exchange_room(int width, int top, int height) {
                 blank();
             }
             const LineCard *line = line_of(live_line);
-            head("WORKSTATIONS", line && (line->kind == "trunk" || line->kind == "relay")
-                                     ? "each cabinet is a workstation of this Line · each jack an Extension on it"
-                                     : "this Line is on one workstation · each jack is an Extension on it",
-                 span);
+            // A PBX Line on a Trunk, or a project Line that was brought onto one.
+            const bool linked = line && (line->kind == "trunk" || line->kind == "relay");
+            if (linked) office_rows(span);
+            else head("WORKSTATIONS", "this Line is on one workstation · each jack is an Extension on it", span);
             blank();
-            cabinets(span, stops);
+            cabinets(span, stops, Link{linked, trunk_lamp == "on"});
             blank();
             {
                 Pen pen{};
@@ -747,7 +933,12 @@ void draw_exchange_room(int width, int top, int height) {
                     pen.put("◌", fore_muted);
                     pen.put(" no session yet   ", fore_muted);
                     pen.put("①②", fore_yellow);
-                    pen.put(" the cords in a jack", fore_muted);
+                    pen.put(" its cords", fore_muted);
+                    const std::string holds = std::string(" holds a ") + bay_word();
+                    if (!bays.empty() && pen.at.x - ImGui::GetItemRectMin().x + 4 + cells(holds) < span) {
+                        pen.put("   ◆", fore_violet);
+                        pen.put(holds, fore_muted);
+                    }
                 }
             }
             blank();
@@ -775,6 +966,7 @@ void draw_exchange_room(int width, int top, int height) {
         }
     }
     end_room_pane();
+    card_shown = card_h > 0;
     if (card_h) {
         const ImVec2 card_pos(side ? width - 1 - card_w : 0, side ? top : top + height - card_h);
         if (begin_room_pane(" Selected", card_title(), card_pos, ImVec2(card_w, card_h))) {
@@ -817,10 +1009,34 @@ using namespace sb;
 extern "C" void board_exchange_begin(void) {
     incoming_jacks.clear();
     incoming_lines.clear();
+    incoming_bays.clear();
+    incoming_kept.clear();
+    incoming_kept_for.clear();
+    incoming_office = Office{"", 0};
 }
-extern "C" void board_jack(const char *name, const char *workstation, const char *assistant, const char *wake, const char *folder,
-                           const char *profile, const char *branch, const char *busy, const char *state, long long contact, int launch) {
-    incoming_jacks.push_back({name, workstation, assistant, wake, folder, profile, branch, busy, state, contact, launch != 0});
+extern "C" void board_jack(const char *name, const char *actor, const char *workstation, const char *assistant, const char *wake,
+                           const char *folder, const char *profile, const char *branch, const char *busy, const char *state,
+                           long long contact, int launch) {
+    incoming_jacks.push_back({name, actor, workstation, assistant, wake, folder, profile, branch, busy, state, contact, launch != 0});
+}
+extern "C" void board_office(const char *address, long long entry) { incoming_office = Office{address, entry}; }
+extern "C" void board_bay(const char *name, const char *state, const char *holder, const char *reason, long long expires) {
+    incoming_bays.push_back({name, state, holder, reason, expires, {}});
+}
+extern "C" void board_bay_claim(const char *owner, const char *state) {
+    if (!incoming_bays.empty()) incoming_bays.back().queue.push_back({owner, state});
+}
+extern "C" void board_kept(const char *extension) { incoming_kept_for = extension; }
+extern "C" void board_kept_file(const char *name, const char *what, const char *git) { incoming_kept.push_back({name, what, git}); }
+// The Extension whose folder the card wants read: the selected one, while
+// its card is on screen and it has a folder on this workstation.
+extern "C" const char *board_kept_wanted(void) {
+    static std::string name;
+    name.clear();
+    if (room == RoomExchange && card_shown && chosen.kind == AnExtension)
+        if (const Jack *j = jack_of(chosen.key))
+            if (j->workstation.empty() && !j->folder.empty()) name = j->name;
+    return name.c_str();
 }
 extern "C" void board_line_card(const char *name, const char *kind, int extensions, int paused) {
     incoming_lines.push_back({name, kind, extensions, paused != 0});
@@ -828,6 +1044,10 @@ extern "C" void board_line_card(const char *name, const char *kind, int extensio
 extern "C" void board_exchange_end(void) {
     jacks.swap(incoming_jacks);
     line_cards.swap(incoming_lines);
+    bays.swap(incoming_bays);
+    kept.swap(incoming_kept);
+    kept_for.swap(incoming_kept_for);
+    office = incoming_office;
     incoming_jacks.clear();
     incoming_lines.clear();
 }
