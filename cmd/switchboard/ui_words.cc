@@ -47,6 +47,8 @@ const Word words[] = {
     {"Context", "what an assistant holds of the conversation at once; a full window is compacted, summed up to make room", RoomPair},
     {"Record", "what an assistant keeps of its own conversation on this workstation; the Pair room reads it, and it goes nowhere else",
      RoomPair},
+    {"Pane", "a part of a tmux window with a terminal of its own; yip pair gives one to each assistant and one to the Switchboard",
+     RoomPair},
     {"Job", "work you began and left unfinished, in a dialog or on a page of the Team room that waits; it stands in a row under the "
             "room until you open it again",
      RoomCount},

@@ -26,8 +26,9 @@ Extension to make your first call.
 
 To pair Claude Code and Codex on one repository, run `yip pair` inside it.
 Each assistant gets its own worktree and branch, both join a new PBX Line, and
-they open side by side in tmux. The same command brings you back to them, and
-`yip pair status` says what each one is doing.
+they open side by side in tmux, with the Switchboard under them. The same
+command brings you back to them, and `yip pair status` says what each one is
+doing.
 [Pair two assistants](docs/PBX-LOCAL.md#pair-claude-code-and-codex-on-one-repository)
 
 For a team Line, pair each workstation from **Join a line**, then use
@@ -369,7 +370,10 @@ To put colleagues on a project line across machines, follow the [team relay depl
 ```sh
 yip switchboard --line myproject
 yip switchboard --line myproject --by your-name
+yip switchboard --line myproject --room roadmaps
 ```
+
+`--room` opens the board in a room other than the Board: `exchange`, `roadmaps`, `team`, `frame`, or `pair` on the Line of a pair.
 
 The Switchboard opens on the **Board**: Calls, Transcript and Line status. Drag a title bar to move a pane, use its corner to resize it, and click the title lamp to collapse it. The Follow lamp turns red when you scroll up and green when you reach the bottom. Click the switch to toggle it directly.
 
@@ -389,7 +393,7 @@ The **Team** room (F5) shows who the Line on the board is shared with. At the to
 
 The **Frame room** (F6) holds every form of the board, each single command on one of nine shelves. Open a shelf, or press `/` and type a word of a form's name, its command or what it does. The chosen form says what it does and shows the command line it would run with the values it holds; a value that is still missing stands out. **Copy command** puts a complete line on your clipboard. A form that only reads runs with F10. Any other shows its values once more with F9 before F10 runs it. Esc leads from the form back to the list, and from the list back to the Board. **Advanced ▸** leads here from the rest of the board: it is the last entry of the Line, Extension, Call and Team menus, and it stands at the end of the Exchange's row of buttons and under the workstations in the Team room. It opens this room with the shelves of that thing open and the others shut.
 
-The **Pair** room (F7) is there on a Line that `yip pair` made. Above stand Claude Code and Codex with the open call between them; the head of the cord points at the one who has the floor, and a light runs along it while that one works. Below, each has a pane: what it is doing now, its model, how full its context is, where its worktree stands, its place on the arc it posted, and the last things it was given, did and said. The room reads the record each assistant keeps of its own conversation, on this workstation, and shows only what a record holds. [Pair two assistants](docs/PBX-LOCAL.md#pair-claude-code-and-codex-on-one-repository)
+The **Pair** room (F7) is there on a Line that `yip pair` made. Above stand Claude Code and Codex with the open call between them; the head of the cord points at the one who has the floor, and a light runs along it while that one works. Below, each has a pane: what it is doing now, its model, how full its context is, where its worktree stands, its place on the arc it posted, and the last things it was given, did and said. The room reads the record each assistant keeps of its own conversation, on this workstation, and shows only what a record holds. `yip pair` opens the board in this room in a pane under the two, where the digits `1` and `2` put the keyboard in an assistant's pane; `yip switchboard --pbx LINE --room pair` opens it anywhere else. [Pair two assistants](docs/PBX-LOCAL.md#pair-claude-code-and-codex-on-one-repository)
 
 **F1** opens the **phrase book**. It says what the room on screen is and which keys work there, then lists the words of the board, each with a line on what it means here: the words of the room on screen first, then the others, and at the end a small picture of how they fit together. On a terminal of 156 columns or more the book stands beside the room, which gives it the columns. On a narrower one it lies over the right of the room. While the book has the keyboard, the arrow keys and Page Up and Page Down choose a word, Enter leads to the room that shows it, and the keys of the room rest. A click in the room or the key of another room gives the keyboard back to the room; the book stays open and follows the room. F1 on a dialog, or its framed **?** button, opens the book on that dialog. With the pointer on a thing that the line above the key bar names by a word of the book, that line ends with the key and the word, as in *F1 Line*, and F1 opens the book with that word chosen and in view. In the Exchange the same holds for the Extension, cord or Line that the arrow keys selected, while nothing is under the pointer: the line says what it is and what Enter does. While a dialog has the keyboard F1 explains the dialog, so the line promises no word then. F1 on the book, Esc, or the mark at the right end of its frame closes it.
 

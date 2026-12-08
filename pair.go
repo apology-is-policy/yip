@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,19 +20,21 @@ import (
 	"github.com/apology-is-policy/yip/internal/pbxipc"
 )
 
-const pairHelp = `yip pair [NAME] [--detach]
+const pairHelp = `yip pair [NAME] [--detach] [--no-board]
 yip pair status [NAME] [--json]
 yip pair list [--json]
 
 Run it anywhere inside a Git repository. Claude Code and Codex get a worktree
 and a branch each, a PBX Line of their own, and a tmux session where they sit
-side by side, ready for the task. Run the same command again to come back: it
+side by side, ready for the task. Under them the Switchboard shows what each
+is doing, in its Pair room. Run the same command again to come back: it
 attaches to the tmux session, or reopens both assistants with their last
 conversations when the session is gone.
 
-  NAME      names the pair (default: pair). Each name is a separate pair with
-            its own Line, worktrees and conversations.
-  --detach  set everything up and start the assistants without attaching.
+  NAME        names the pair (default: pair). Each name is a separate pair
+              with its own Line, worktrees and conversations.
+  --detach    set everything up and start the assistants without attaching.
+  --no-board  leave the Switchboard out of the tmux session.
 
 For a repository in ~/src/shop and the name login:
 
@@ -71,6 +74,20 @@ var (
 	pairThreadRE = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
 	// Tests replace this: their own executable is the test binary.
 	pairExecutable = os.Executable
+	// The size of the terminal yip pair was run in, where it was run in one.
+	// Tests replace this too.
+	pairTerminalSize = func() (columns, rows int, ok bool) {
+		cmd := exec.Command("stty", "size")
+		cmd.Stdin = os.Stdin
+		out, err := cmd.Output()
+		if err != nil {
+			return 0, 0, false
+		}
+		if _, err := fmt.Sscanf(string(out), "%d %d", &rows, &columns); err != nil || rows < 10 || columns < 40 {
+			return 0, 0, false
+		}
+		return columns, rows, true
+	}
 )
 
 // pairWord reduces a name to what a Line, a tmux session and a branch all
@@ -265,6 +282,21 @@ func (p pairPlan) commands(yip string, s pairSeat, extra []string, existed bool,
 
 func pairMarker(ext string) string { return "yip-pair:" + ext }
 
+// pairExports sets a pane's environment, in sh. A tmux server keeps the
+// environment it was started with, which may be another one.
+func pairExports(env map[string]string) string {
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&b, "export %s=%s; ", name, shellQuote(env[name]))
+	}
+	return b.String()
+}
+
 // pairPaneScript is what a tmux pane runs, as one line of sh. A pane closes
 // when its assistant ends normally. After a failure it stays until Enter, so
 // the reason can be read.
@@ -277,15 +309,7 @@ func pairPaneScript(s pairSeat, env map[string]string, resume, fresh []string, w
 		return strings.Join(quoted, " ")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, ": %s; ", pairMarker(s.Ext))
-	names := make([]string, 0, len(env))
-	for name := range env {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		fmt.Fprintf(&b, "export %s=%s; ", name, shellQuote(env[name]))
-	}
+	fmt.Fprintf(&b, ": %s; %s", pairMarker(s.Ext), pairExports(env))
 	if resume != nil {
 		fmt.Fprintf(&b, "t=$(date +%%s); %s; c=$?; ", words(resume))
 		fmt.Fprintf(&b, "if [ $c -ne 0 ] && [ $(( $(date +%%s) - t )) -lt %d ]; then echo; echo %s; %s; c=$?; fi; ",
@@ -297,11 +321,59 @@ func pairPaneScript(s pairSeat, env map[string]string, resume, fresh []string, w
 	return b.String()
 }
 
+// pairBoardScript is what the pane of the Switchboard runs: the board on the
+// pair's Line, opened in its Pair room. The board is the operator's own, so
+// it does not take the Extension of the shell that yip pair was run in.
+func pairBoardScript(yip, line string, env map[string]string) string {
+	return fmt.Sprintf(": %s; unset YIP_PBX_SESSION; %sexec %s switchboard --pbx %s --room pair",
+		pairMarker("board"), pairExports(env), shellQuote(yip), shellQuote(line))
+}
+
+// pairBoardRows is the height of the board's pane in a window of so many
+// rows: two fifths of it. A window of forty-eight rows or more gives the
+// board twenty at least, the height from which it has its line of
+// explanations under the room.
+func pairBoardRows(window int) int {
+	rows := window * 2 / 5
+	if window >= 48 && rows < 20 {
+		rows = 20
+	}
+	return rows
+}
+
+// pairWindowRows asks tmux for the height of the pair's window. Zero where
+// tmux does not say.
+func pairWindowRows(window string) int {
+	out, _ := pairRun("tmux", "display-message", "-p", "-t", window, "#{window_height}")
+	rows, _ := strconv.Atoi(strings.TrimSpace(out))
+	return rows
+}
+
+// pairSplit asks tmux for one more pane across the pair's window: the board
+// at its foot, or the assistants above a board that was left alone. A
+// height is written in rows, which every tmux takes; a share of the window
+// is not, before tmux 3.1. A window too low to share out, or one whose
+// height tmux does not say, is halved by tmux.
+func pairSplit(window string, above bool, rest ...string) error {
+	args := []string{"split-window", "-d", "-v", "-f"}
+	rows := pairWindowRows(window)
+	height := pairBoardRows(rows)
+	if above {
+		// What is left over the board and the line between them.
+		args, height = []string{"split-window", "-v", "-b", "-f"}, rows-pairBoardRows(rows)-1
+	}
+	if rows >= 10 {
+		args = append(args, "-l", strconv.Itoa(height))
+	}
+	_, err := pairRun("tmux", append(append(args, "-t", window), rest...)...)
+	return err
+}
+
 func pairCLI(args []string, out io.Writer) error {
 	if verb := first(args); verb == "status" || verb == "list" {
 		return pairObserveCLI(verb, args[1:], out)
 	}
-	detach := false
+	detach, withBoard := false, true
 	var names []string
 	for _, a := range args {
 		switch {
@@ -310,6 +382,8 @@ func pairCLI(args []string, out io.Writer) error {
 			return err
 		case a == "--detach" || a == "-d":
 			detach = true
+		case a == "--no-board":
+			withBoard = false
 		case strings.HasPrefix(a, "-"):
 			return errors.New(pairHelp)
 		default:
@@ -398,37 +472,76 @@ func pairCLI(args []string, out io.Writer) error {
 		resume, fresh := p.commands(yip, s, extra, existed, thread)
 		scripts[i] = pairPaneScript(s, env, resume, fresh, pairResumeWindow)
 	}
+	// The board is the renderer that stands beside yip. A build without one
+	// has no pane for it.
+	board := ""
+	if withBoard {
+		if real, err := filepath.EvalSymlinks(yip); err == nil {
+			if st, err := os.Stat(filepath.Join(filepath.Dir(real), switchboardRenderer)); err == nil && !st.IsDir() {
+				board = pairBoardScript(yip, p.Line, env)
+			}
+		}
+	}
 
 	// The tmux session carries the Line's name. "=" asks tmux for that exact
 	// name, where a bare name also matches a longer one that starts with it.
 	target := "=" + p.Line
+	window := target + ":" // the session's window, and in it the pane that has the keyboard
+	panes := map[string]string{}
 	if _, err = pairRun("tmux", "has-session", "-t", target); err != nil {
-		for i, s := range p.Seats {
-			open := []string{"split-window", "-h", "-t", target + ":", "-c", s.Tree}
-			if i == 0 {
-				open = []string{"new-session", "-d", "-s", p.Line, "-c", s.Tree}
-			}
-			if _, err = pairRun("tmux", append(open, "sh", "-c", scripts[i])...); err != nil {
-				return fmt.Errorf("tmux: %w", err)
-			}
+		open := []string{"new-session", "-d", "-s", p.Line}
+		// A session made in a terminal gets that terminal's size, less the
+		// row of tmux's status line. So the panes are shared out once, and
+		// stay as they are when the terminal attaches. Inside tmux the
+		// terminal is a pane, which says nothing of the window to come.
+		if columns, rows, ok := pairTerminalSize(); ok && os.Getenv("TMUX") == "" {
+			open = append(open, "-x", strconv.Itoa(columns), "-y", strconv.Itoa(rows-1))
 		}
-	} else {
-		// The session is up. Start again only an assistant whose pane is gone.
-		panes, err := pairRun("tmux", "list-panes", "-s", "-t", target, "-F", "#{pane_start_command}")
-		if err != nil {
+		if _, err = pairRun("tmux", append(open, "-c", p.Seats[0].Tree, "sh", "-c", scripts[0])...); err != nil {
 			return fmt.Errorf("tmux: %w", err)
 		}
+		if _, err = pairRun("tmux", "split-window", "-h", "-t", window, "-c", p.Seats[1].Tree, "sh", "-c", scripts[1]); err != nil {
+			return fmt.Errorf("tmux: %w", err)
+		}
+	} else {
+		// The session is up. Start again only what is gone from it.
+		if panes, err = p.tmuxPanes(); err != nil {
+			return fmt.Errorf("tmux: %w", err)
+		}
+		made := false
 		for i, s := range p.Seats {
-			if strings.Contains(panes, pairMarker(s.Ext)) {
+			if panes[s.Ext] != "" {
 				continue
 			}
-			open := []string{"split-window", "-h", "-t", target + ":", "-c", s.Tree}
-			if i == 0 {
-				open = slices.Insert(open, 2, "-b") // Claude Code keeps the left side
+			at, where := window, []string{"-c", s.Tree, "sh", "-c", scripts[i]}
+			if partner := panes[p.peer(s).Ext]; partner != "" {
+				at = partner // beside its partner, wherever the keyboard is
+			} else if !made && panes["board"] != "" {
+				// Only the board is left of the pair. The assistants go above
+				// it, across the window.
+				if err = pairSplit(window, true, where...); err != nil {
+					return fmt.Errorf("tmux: %w", err)
+				}
+				made = true
+				continue
 			}
-			if _, err = pairRun("tmux", append(open, "sh", "-c", scripts[i])...); err != nil {
+			open := []string{"split-window", "-h"}
+			if i == 0 {
+				open = append(open, "-b") // Claude Code keeps the left side
+			}
+			if _, err = pairRun("tmux", append(append(open, "-t", at), where...)...); err != nil {
 				return fmt.Errorf("tmux: %w", err)
 			}
+			made = true
+		}
+	}
+	// The board goes under the assistants, across the whole window, and the
+	// keyboard stays where it is. The pair works without the board, so one
+	// that does not open is said and nothing more.
+	boardNote := ""
+	if board != "" && panes["board"] == "" {
+		if err := pairSplit(window, false, "-c", p.Root, "sh", "-c", board); err != nil {
+			boardNote = fmt.Sprintf("The Switchboard did not get a pane (tmux: %v). Open it with: yip switchboard --pbx %s --room pair\n", err, p.Line)
 		}
 	}
 
@@ -436,6 +549,10 @@ func pairCLI(args []string, out io.Writer) error {
 	for _, s := range p.Seats {
 		fmt.Fprintf(out, "  %-12s %s   branch %s\n", s.Label, s.Tree, s.Branch)
 	}
+	if board != "" && boardNote == "" {
+		fmt.Fprintf(out, "  %-12s under them, in its Pair room\n", "Switchboard")
+	}
+	io.WriteString(out, boardNote)
 	again := "yip pair"
 	if p.Name != "pair" {
 		again += " " + p.Name

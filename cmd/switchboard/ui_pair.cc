@@ -45,6 +45,12 @@ struct Pair {
 };
 Pair pair, incoming;
 
+// A board that runs in a tmux pane can hand the keyboard to the pane of an
+// assistant. The one it was asked for waits here until it is taken.
+bool in_tmux = false;
+std::string pane_wanted;
+const char *const pane_hint = "Pane — a part of a tmux window with a terminal of its own. The key, or a click, puts the keyboard in this one.";
+
 // The names yip pair gives the two, for the moment before they are read.
 const char *const seat_names[2] = {"claude", "codex"};
 // A row begins with what it is about, in a column of this width.
@@ -52,7 +58,11 @@ const int label_cells = 10;
 
 long long ago(long long at) { return std::max<long long>(0, static_cast<long long>(std::time(nullptr)) - at); }
 
-const Seat *seat_at(int index) { return index < static_cast<int>(pair.seats.size()) ? &pair.seats[index] : nullptr; }
+const Seat *seat_at(int index) {
+    return index >= 0 && index < static_cast<int>(pair.seats.size()) ? &pair.seats[index] : nullptr;
+}
+
+bool reachable(const Seat *s) { return in_tmux && s && !s->pane.empty(); }
 
 ImU32 text_ink() { return ImGui::GetColorU32(ImGuiCol_Text); }
 
@@ -131,6 +141,28 @@ void seat_box(ImDrawList *draw, ImVec2 at, int width, const std::string &name, c
     draw->AddText(ImVec2(at.x, at.y + 2), fore_blue, (bottom + "┘").c_str());
 }
 
+// One of the two on a single row, for a room without the height for boxes:
+// its lamp and its name, the lamp at the outer end. Where a cord arrives,
+// the inner end is a jack.
+void seat_end(ImDrawList *draw, ImVec2 at, int width, const std::string &name, const Seat *seat, bool first, bool plugged) {
+    const std::string shown = fit(name, width - 4);
+    const Doing now = seat ? doing(*seat, true) : Doing{"○", "", ImU32(fore_muted)};
+    Pen pen{draw, at};
+    if (first) {
+        pen.put(now.lamp, now.ink);
+        pen.skip(1);
+        put_name(pen, shown, cells(shown), is_recent(name));
+        pen.skip(width - 3 - cells(shown));
+        pen.put(plugged ? "╞" : " ", fore_blue);
+        return;
+    }
+    pen.put(plugged ? "╡" : " ", fore_blue);
+    pen.skip(width - 3 - cells(shown));
+    put_name(pen, shown, cells(shown), is_recent(name));
+    pen.skip(1);
+    pen.put(now.lamp, now.ink);
+}
+
 // The cells between the two boxes: the cord of their open call, with its
 // number and subject and a head at the side that has the floor. A light
 // runs along it toward that side while the assistant there is working.
@@ -197,25 +229,43 @@ void draw_cord_pane(int width, int top, int height) {
     // The pair and the repository it works in, where the frame has the width.
     const std::string title = fit("Pair · " + pair.name + (pair.repository.empty() ? "" : " · " + pair.repository), std::max(12, width - 16));
     const ImVec2 size(width - 1.f, static_cast<float>(height));
-    if (begin_room_pane(" Pair", title.c_str(), ImVec2(0, static_cast<float>(top)), size)) {
+    // A pane of three rows is lower than the board lets a window be.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    const bool open = begin_room_pane(" Pair", title.c_str(), ImVec2(0, static_cast<float>(top)), size);
+    ImGui::PopStyleVar();
+    if (open) {
         const auto origin = ImGui::GetWindowPos();
         // The boxes begin where the text of a room begins, and end as far
         // from the frame.
         const int inner = static_cast<int>(size.x) - 7;
-        if (begin_body("##cord", ImVec2(origin.x + 4, origin.y + 1), ImVec2(size.x - 5, 3))) {
+        // A pane of three rows has one row for the two and their cord.
+        const bool low = height < 5;
+        const float rows = low ? 1.f : 3.f;
+        if (begin_body("##cord", ImVec2(origin.x + 4, origin.y + 1), ImVec2(size.x - 5, rows))) {
             const ImVec2 at = ImGui::GetCursorScreenPos();
             auto *draw = ImGui::GetWindowDrawList();
-            ImGui::Dummy(ImVec2(static_cast<float>(inner), 3));
-            int box = std::max(12, std::min(30, (inner - 14) / 2));
-            if (inner - 2 * box < 6) box = std::max(8, (inner - 6) / 2);
-            const int gap = inner - 2 * box;
+            ImGui::Dummy(ImVec2(static_cast<float>(inner), rows));
             const Seat *left = seat_at(0), *right = seat_at(1);
             const std::string a = left ? left->extension : seat_names[0], b = right ? right->extension : seat_names[1];
             const int call = cord_between(a, b);
             const bool plugged = call >= 0 && !(pair.read && !pair.session);
-            seat_box(draw, at, box, a, left, true, plugged);
-            seat_box(draw, ImVec2(at.x + box + gap, at.y), box, b, right, false, plugged);
-            cord(draw, ImVec2(at.x + box, at.y + 1), gap, call, left, right);
+            if (low) {
+                // Each end is as wide as its name needs, and no wider than a
+                // quarter of the row.
+                const int most = std::max(8, inner / 4);
+                const int first = std::min(most, cells(a) + 4), second = std::min(most, cells(b) + 4);
+                const int gap = inner - first - second;
+                seat_end(draw, at, first, a, left, true, plugged);
+                seat_end(draw, ImVec2(at.x + first + gap, at.y), second, b, right, false, plugged);
+                cord(draw, ImVec2(at.x + first, at.y), gap, call, left, right);
+            } else {
+                int box = std::max(12, std::min(30, (inner - 14) / 2));
+                if (inner - 2 * box < 6) box = std::max(8, (inner - 6) / 2);
+                const int gap = inner - 2 * box;
+                seat_box(draw, at, box, a, left, true, plugged);
+                seat_box(draw, ImVec2(at.x + box + gap, at.y), box, b, right, false, plugged);
+                cord(draw, ImVec2(at.x + box, at.y + 1), gap, call, left, right);
+            }
         }
         end_body();
     }
@@ -224,17 +274,39 @@ void draw_cord_pane(int width, int top, int height) {
 
 // ------------------------------------------------------- one assistant's pane
 
-void now_row(const Seat &s, float span) {
+void now_row(const Seat &s, int index, float span) {
+    const Doing now = doing(s, false);
+    // Where the board can hand the keyboard over, the key that does it
+    // stands at the end of the row and can be clicked. It keeps clear of
+    // the cells a scrollbar takes when the pane has more rows than fit.
+    const char key[2] = {static_cast<char>('1' + index), 0};
+    const char *const word = " its pane";
+    const float way = static_cast<float>(1 + cells(word)), clear = 2;
+    const bool with_way = reachable(&s) && label_cells + 2 + cells(now.text) + 2 + way + clear <= span;
+    const float text_span = with_way ? span - way - clear : span;
     Pen pen{};
-    const bool shown = row(span, pen);
+    const bool shown = row(text_span, pen);
     if (ImGui::IsItemHovered())
         hint("Now — what its record says it is doing. It works from the moment it is given something until its turn ends.");
+    if (with_way) {
+        ImGui::SameLine(0, 0);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::PushID(s.extension.c_str());
+        if (ImGui::InvisibleButton("##pane", ImVec2(way, 1))) pane_wanted = s.pane;
+        ImGui::PopID();
+        const bool over = ImGui::IsItemHovered();
+        if (over) hint(pane_hint);
+        if (ImGui::IsItemVisible()) {
+            Pen to{ImGui::GetWindowDrawList(), at};
+            to.put(key, over ? ImU32(fore_bright) : ImU32(fore_yellow));
+            to.put(word, over ? ImU32(fore_bright) : text_ink());
+        }
+    }
     if (!shown) return;
     label(pen, "Now");
-    const Doing now = doing(s, false);
     pen.put(now.lamp, now.ink);
     pen.skip(1);
-    pen.put(fit(now.text, static_cast<int>(span) - label_cells - 2), now.ink == ImU32(fore_muted) ? text_ink() : now.ink);
+    pen.put(fit(now.text, static_cast<int>(text_span) - label_cells - 2), now.ink == ImU32(fore_muted) ? text_ink() : now.ink);
 }
 
 void model_row(const Seat &s, float span) {
@@ -367,8 +439,8 @@ void event_row(const Event &e, float span) {
     pen.put(fit(e.text, static_cast<int>(span) - 22), e.failed ? ImU32(fore_red) : text_ink());
 }
 
-void seat_rows(const Seat &s, float span, int rows) {
-    now_row(s, span);
+void seat_rows(const Seat &s, int index, float span, int rows) {
+    now_row(s, index, span);
     model_row(s, span);
     context_row(s, span);
     limits_row(s, span);
@@ -404,7 +476,7 @@ void seat_pane(const char *name, int index, ImVec2 position, ImVec2 size) {
         const float inner = size.x - 5;
         const float rows = std::max(1.f, size.y - 3);
         if (begin_body("##seat", ImVec2(origin.x + 4, origin.y + 2), ImVec2(inner, rows))) {
-            if (seat) seat_rows(*seat, inner - 2, static_cast<int>(rows));
+            if (seat) seat_rows(*seat, index, inner - 2, static_cast<int>(rows));
             else ImGui::TextColored(fore_muted, "%s", "Reading its record…");
         }
         end_body();
@@ -416,14 +488,44 @@ void seat_pane(const char *name, int index, ImVec2 position, ImVec2 size) {
 
 bool pair_known() { return pair.known && pair.line == live_line; }
 
+bool pair_reach(int index) { return pair_known() && reachable(seat_at(index)); }
+
+// The possessive of the assistant's name, for the key that leads to its pane.
+std::string pair_pane_label(int index) {
+    const Seat *seat = seat_at(index);
+    return (seat ? seat->extension : std::string(seat_names[index])) + "'s pane";
+}
+
+const char *pair_pane_gloss() { return pane_hint; }
+
+// Asks for the pane of the first or the second, where the board can reach it.
+bool pair_go(int index) {
+    if (!pair_reach(index)) return false;
+    pane_wanted = pair.seats[index].pane;
+    return true;
+}
+void pair_go_first() { pair_go(0); }
+void pair_go_second() { pair_go(1); }
+
+// The room's keys: 1 and 2 lead to the panes of the two. A menu or a dialog
+// that has the keyboard keeps it.
+bool pair_key(int code, unsigned int rune) {
+    if (code != 0 || (rune != '1' && rune != '2')) return false;
+    if (dialog_has_keys() || ImGui::GetCurrentContext()->OpenPopupStack.Size) return false;
+    return pair_go(static_cast<int>(rune - '1'));
+}
+
 void draw_pair_room(int width, int top, int height) {
-    // The two with their cord stand above where the terminal is tall enough
-    // to leave each pane its rows.
-    const int above = height >= 17 ? 5 : 0;
+    // Side by side on a wide terminal, one above the other on a narrow one.
+    const bool beside = width >= 100;
+    // The two with their cord stand above where that leaves each pane its
+    // rows: in boxes where a pane keeps twelve, on one row where it keeps
+    // seven, as in the pane yip pair gives the board.
+    const int share = beside ? 1 : 2;
+    const int above = (height - 5) / share >= 12 ? 5 : (height - 3) / share >= 7 ? 3 : 0;
     if (above) draw_cord_pane(width, top, above);
     const float y = static_cast<float>(top + above), rest = static_cast<float>(height - above);
-    // Side by side on a wide terminal, one above the other on a narrow one.
-    if (width >= 100) {
+    if (beside) {
         const float first = static_cast<float>(width / 2);
         seat_pane(" Pair one", 0, ImVec2(0, y), ImVec2(first, rest));
         seat_pane(" Pair two", 1, ImVec2(first, y), ImVec2(width - 1 - first, rest));
@@ -459,3 +561,10 @@ extern "C" void board_pair_end(void) {
     incoming = Pair{};
 }
 extern "C" void board_pair_none(void) { pair = Pair{}; }
+extern "C" void board_in_tmux(int yes) { in_tmux = yes != 0; }
+extern "C" const char *board_take_pane(void) {
+    static std::string taken;
+    taken.swap(pane_wanted);
+    pane_wanted.clear();
+    return taken.c_str();
+}

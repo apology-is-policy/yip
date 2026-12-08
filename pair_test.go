@@ -204,7 +204,7 @@ func (f *pairFixture) calls(path string) [][]string {
 }
 
 // session says whether the stand-in tmux reports the pair's session as
-// running, and which pane commands it lists for it.
+// running, and which panes it lists for it: an id, a tab, the pane's command.
 func (f *pairFixture) session(up bool, panes ...string) {
 	f.t.Helper()
 	state := filepath.Join(f.root, "tmux-state")
@@ -214,6 +214,28 @@ func (f *pairFixture) session(up bool, panes ...string) {
 		f.write(filepath.Join(state, "panes"), strings.Join(panes, "\n")+"\n", 0o644)
 	}
 }
+
+// tmuxIs makes the stand-in tmux behave in a named way: "full" has no space
+// for one more pane.
+func (f *pairFixture) tmuxIs(how string) {
+	f.t.Helper()
+	f.write(filepath.Join(f.root, "tmux-state", how), "", 0o644)
+}
+
+// windowRows is what the stand-in tmux says of the height of the pair's
+// window. Without it the window has 24 rows.
+func (f *pairFixture) windowRows(rows string) {
+	f.t.Helper()
+	f.write(filepath.Join(f.root, "tmux-state", "rows"), rows+"\n", 0o644)
+}
+
+// renderer puts a stand-in for the Switchboard's renderer beside yip.
+func (f *pairFixture) renderer() {
+	f.t.Helper()
+	f.write(filepath.Join(f.root, "bin", switchboardRenderer), "#!/bin/sh\n", 0o755)
+}
+
+func pairPane(id, name string) string { return id + "\tsh -c ': " + pairMarker(name) + "; ...'" }
 
 func (f *pairFixture) pair(args ...string) string {
 	f.t.Helper()
@@ -280,15 +302,19 @@ func newPairFixture(t *testing.T) *pairFixture {
 		"case \"$1\" in\n"+
 		"has-session) [ -f \"$state/session\" ] || { echo \"can't find session\" >&2; exit 1; } ;;\n"+
 		"list-panes) cat \"$state/panes\" ;;\n"+
+		"display-message) if [ -f \"$state/rows\" ]; then cat \"$state/rows\"; else echo 24; fi ;;\n"+
+		"split-window) if [ -f \"$state/full\" ]; then echo 'no space for new pane' >&2; exit 1; fi ;;\n"+
 		"esac\n", 0o755)
 	assistant := "#!/bin/sh\nset -- \"$(pwd -P)\" \"${YIP_PBX_SESSION:-}\" \"$@\"\n" + record + shellQuote(f.launchLog) + "\n"
 	f.write(filepath.Join(bin, "claude"), assistant, 0o755)
 	f.write(filepath.Join(bin, "codex"), assistant, 0o755)
 	yip := filepath.Join(bin, "yip")
 	f.write(yip, "#!/bin/sh\nYIP_TEST_PAIR_LAUNCHER=1 exec "+shellQuote(os.Args[0])+" -test.run='^TestPairLauncherProcess$' \"$@\"\n", 0o755)
-	previous := pairExecutable
+	previous, size := pairExecutable, pairTerminalSize
 	pairExecutable = func() (string, error) { return yip, nil }
-	t.Cleanup(func() { pairExecutable = previous })
+	// No terminal, as where a program runs yip pair.
+	pairTerminalSize = func() (int, int, bool) { return 0, 0, false }
+	t.Cleanup(func() { pairExecutable, pairTerminalSize = previous, size })
 
 	f.write(filepath.Join(f.repo, "README.md"), "# Demo\n", 0o644)
 	f.write(filepath.Join(f.repo, "AGENTS.md"), "# Agents\n\nHouse rules.\n", 0o644)
@@ -388,22 +414,32 @@ func TestPairSetsUpStartsAndComesBack(t *testing.T) {
 	clean("after both assistants started")
 
 	// Again while the session is up: nothing is started.
-	f.session(true, "sh -c ': "+pairMarker("claude")+"; ...'", "sh -c ': "+pairMarker("codex")+"; ...'")
+	f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"))
 	f.pair("--detach")
-	if calls = f.calls(f.tmuxLog); len(calls) != 2 || calls[0][0] != "has-session" || !slices.Equal(calls[1], []string{"list-panes", "-s", "-t", "=demo-pair", "-F", "#{pane_start_command}"}) {
+	if calls = f.calls(f.tmuxLog); len(calls) != 2 || calls[0][0] != "has-session" || !slices.Equal(calls[1], []string{"list-panes", "-s", "-t", "=demo-pair", "-F", "#{pane_id}\t#{pane_start_command}"}) {
 		t.Fatalf("with both panes up tmux was asked: %q", calls)
 	}
 
-	// One pane was closed: only that assistant is started again.
-	f.session(true, "sh -c ': "+pairMarker("claude")+"; ...'")
+	// One pane was closed: only that assistant is started again, beside its
+	// partner and not beside whichever pane has the keyboard.
+	f.session(true, pairPane("%1", "claude"))
 	f.pair("--detach")
-	if calls = f.calls(f.tmuxLog); len(calls) != 3 || !slices.Equal(calls[2][:8], []string{"split-window", "-h", "-t", "=demo-pair:", "-c", codexTree, "sh", "-c"}) {
+	if calls = f.calls(f.tmuxLog); len(calls) != 3 || !slices.Equal(calls[2][:8], []string{"split-window", "-h", "-t", "%1", "-c", codexTree, "sh", "-c"}) {
 		t.Fatalf("with Codex's pane gone tmux was asked: %q", calls)
 	}
-	f.session(true, "sh -c ': "+pairMarker("codex")+"; ...'")
+	f.session(true, pairPane("%7", "codex"))
 	f.pair("--detach")
-	if calls = f.calls(f.tmuxLog); len(calls) != 3 || !slices.Equal(calls[2][:9], []string{"split-window", "-h", "-b", "-t", "=demo-pair:", "-c", claudeTree, "sh", "-c"}) {
+	if calls = f.calls(f.tmuxLog); len(calls) != 3 || !slices.Equal(calls[2][:9], []string{"split-window", "-h", "-b", "-t", "%7", "-c", claudeTree, "sh", "-c"}) {
 		t.Fatalf("with Claude Code's pane gone tmux was asked: %q", calls)
+	}
+	// Both closed while something else keeps the session: side by side where
+	// the keyboard is, Claude Code at the left.
+	f.session(true, "%9\tzsh")
+	f.pair("--detach")
+	if calls = f.calls(f.tmuxLog); len(calls) != 4 ||
+		!slices.Equal(calls[2][:9], []string{"split-window", "-h", "-b", "-t", "=demo-pair:", "-c", claudeTree, "sh", "-c"}) ||
+		!slices.Equal(calls[3][:8], []string{"split-window", "-h", "-t", "=demo-pair:", "-c", codexTree, "sh", "-c"}) {
+		t.Fatalf("with both panes gone tmux was asked: %q", calls)
 	}
 
 	// The session is gone and Codex's server recorded its conversation. Run
@@ -429,6 +465,175 @@ func TestPairSetsUpStartsAndComesBack(t *testing.T) {
 		t.Fatalf("Codex came back with %q", argv)
 	}
 	clean("after coming back")
+}
+
+// The Switchboard gets a pane under the two assistants wherever its renderer
+// stands beside yip.
+func TestPairOpensTheBoard(t *testing.T) {
+	f := newPairFixture(t)
+	t.Chdir(f.repo)
+	claudeTree, codexTree := f.repo+"-pair-claude", f.repo+"-pair-codex"
+	const told = "  Switchboard  under them, in its Pair room\n"
+	height := []string{"display-message", "-p", "-t", "=demo-pair:", "#{window_height}"}
+	// The board is the last thing tmux is asked for, after the height of the
+	// window. Its pane is so many rows high, or as tmux halves the window.
+	boardAt := func(calls [][]string, at int, rows ...string) {
+		t.Helper()
+		want := append(append([]string{"split-window", "-d", "-v", "-f"}, rows...), "-t", "=demo-pair:", "-c", f.repo, "sh", "-c")
+		if len(calls) != at+1 || !slices.Equal(calls[at-1], height) || !slices.Equal(calls[at][:len(want)], want) {
+			t.Fatalf("for the board tmux was asked: %q", calls)
+		}
+		yip := filepath.Join(f.root, "bin", "yip")
+		if script := calls[at][len(want)]; !strings.HasPrefix(script, ": "+pairMarker("board")+"; ") ||
+			!strings.HasSuffix(script, "; exec "+shellQuote(yip)+" switchboard --pbx 'demo-pair' --room pair") {
+			t.Fatalf("the board's pane runs: %s", script)
+		}
+	}
+
+	// A build without the renderer has no board pane and does not speak of one.
+	f.session(false)
+	if out := f.pair("--detach"); strings.Contains(out, "Switchboard") {
+		t.Fatalf("without a renderer the summary speaks of the board:\n%s", out)
+	}
+	if calls := f.calls(f.tmuxLog); len(calls) != 3 {
+		t.Fatalf("without a renderer tmux was asked: %q", calls)
+	}
+
+	// With it: the two assistants, then the board under both, and the
+	// keyboard stays with the assistants. A session nobody is attached to
+	// has 24 rows, of which the board gets two fifths.
+	f.renderer()
+	f.session(false)
+	if out := f.pair("--detach"); !strings.Contains(out, told) {
+		t.Fatalf("the summary does not say where the board is:\n%s", out)
+	}
+	calls := f.calls(f.tmuxLog)
+	if len(calls) != 5 || !slices.Equal(calls[1][:6], []string{"new-session", "-d", "-s", "demo-pair", "-c", claudeTree}) || !slices.Equal(calls[2][:2], []string{"split-window", "-h"}) {
+		t.Fatalf("tmux was asked: %q", calls)
+	}
+	boardAt(calls, 4, "-l", "9")
+
+	// Run in a terminal, the session is made in its size, less the row of
+	// tmux's status line. The board gets twenty rows of the forty-nine.
+	pairTerminalSize = func() (int, int, bool) { return 200, 50, true }
+	f.session(false)
+	f.windowRows("49")
+	f.pair("--detach")
+	calls = f.calls(f.tmuxLog)
+	if len(calls) != 5 || !slices.Equal(calls[1][:10], []string{"new-session", "-d", "-s", "demo-pair", "-x", "200", "-y", "49", "-c", claudeTree}) {
+		t.Fatalf("in a terminal of 200 by 50 tmux was asked: %q", calls)
+	}
+	boardAt(calls, 4, "-l", "20")
+	// Inside tmux the terminal is a pane, and its size is not the window's.
+	t.Setenv("TMUX", "/tmp/tmux-0/default,1,0")
+	f.session(false)
+	f.pair("--detach")
+	if calls = f.calls(f.tmuxLog); len(calls) != 5 || !slices.Equal(calls[1][:6], []string{"new-session", "-d", "-s", "demo-pair", "-c", claudeTree}) {
+		t.Fatalf("inside tmux, tmux was asked: %q", calls)
+	}
+	t.Setenv("TMUX", "")
+	pairTerminalSize = func() (int, int, bool) { return 0, 0, false }
+
+	// --no-board leaves it out.
+	f.session(false)
+	if out := f.pair("--detach", "--no-board"); strings.Contains(out, "Switchboard") {
+		t.Fatalf("--no-board:\n%s", out)
+	}
+	if calls = f.calls(f.tmuxLog); len(calls) != 3 {
+		t.Fatalf("with --no-board tmux was asked: %q", calls)
+	}
+
+	// The session is up with its board: nothing is opened.
+	f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"), pairPane("%3", "board"))
+	if out := f.pair("--detach"); !strings.Contains(out, told) {
+		t.Fatalf("the summary of a pair whose board is up:\n%s", out)
+	}
+	if calls = f.calls(f.tmuxLog); len(calls) != 2 {
+		t.Fatalf("with every pane up tmux was asked: %q", calls)
+	}
+	// The board was closed: it comes back, and nothing else is started.
+	f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"))
+	f.windowRows("60")
+	f.pair("--detach")
+	boardAt(f.calls(f.tmuxLog), 3, "-l", "24")
+	// It stays closed for --no-board.
+	f.pair("--detach", "--no-board")
+	if calls = f.calls(f.tmuxLog); len(calls) != 2 {
+		t.Fatalf("with --no-board and the session up tmux was asked: %q", calls)
+	}
+	// Ten rows are the lowest window that is shared out.
+	f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"))
+	f.windowRows("10")
+	f.pair("--detach")
+	boardAt(f.calls(f.tmuxLog), 3, "-l", "4")
+	// A window too low to share out, and a tmux that does not say how high
+	// its window is: tmux halves the window.
+	for _, rows := range []string{"9", "", "tall"} {
+		f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"))
+		f.windowRows(rows)
+		f.pair("--detach")
+		boardAt(f.calls(f.tmuxLog), 3)
+	}
+
+	// Both assistants ended and the board keeps the session. They go above
+	// it, in the rows the board's share leaves: Claude Code across the
+	// window, Codex beside it.
+	f.session(true, pairPane("%3", "board"))
+	f.windowRows("49")
+	f.pair("--detach")
+	if calls = f.calls(f.tmuxLog); len(calls) != 5 || !slices.Equal(calls[2], height) ||
+		!slices.Equal(calls[3][:11], []string{"split-window", "-v", "-b", "-f", "-l", "28", "-t", "=demo-pair:", "-c", claudeTree, "sh"}) ||
+		!slices.Equal(calls[4][:8], []string{"split-window", "-h", "-t", "=demo-pair:", "-c", codexTree, "sh", "-c"}) {
+		t.Fatalf("with only the board left tmux was asked: %q", calls)
+	}
+	// One assistant ended beside the board: it comes back beside its partner.
+	f.session(true, pairPane("%2", "codex"), pairPane("%3", "board"))
+	f.pair("--detach")
+	if calls = f.calls(f.tmuxLog); len(calls) != 3 || !slices.Equal(calls[2][:6], []string{"split-window", "-h", "-b", "-t", "%2", "-c"}) {
+		t.Fatalf("with Claude Code's pane gone beside the board tmux was asked: %q", calls)
+	}
+
+	// No space for one more pane: the pair is up all the same, and the
+	// summary says how to open the board.
+	f.session(true, pairPane("%1", "claude"), pairPane("%2", "codex"))
+	f.tmuxIs("full")
+	out := f.pair("--detach")
+	if strings.Contains(out, told) || !strings.Contains(out, "The Switchboard did not get a pane (tmux: no space for new pane). Open it with: yip switchboard --pbx demo-pair --room pair\n") ||
+		!strings.Contains(out, "Come back with: yip pair\n") {
+		t.Fatalf("the summary when tmux has no space for the board:\n%s", out)
+	}
+	f.calls(f.tmuxLog)
+}
+
+// The board's share of a window.
+func TestPairBoardRows(t *testing.T) {
+	for window, want := range map[int]int{0: 0, 10: 4, 24: 9, 30: 12, 40: 16, 47: 18, 48: 20, 49: 20, 50: 20, 52: 20, 53: 21, 60: 24, 100: 40} {
+		if got := pairBoardRows(window); got != want {
+			t.Errorf("in a window of %d rows the board gets %d, want %d", window, got, want)
+		}
+	}
+}
+
+// The board's pane runs the Switchboard on the pair's Line in its Pair room,
+// with the PATH and the PBX home of the command that made it, and without the
+// Extension of the shell that command ran in.
+func TestPairBoardScript(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	yip := filepath.Join(dir, "my yip")
+	if err := os.WriteFile(yip, []byte("#!/bin/sh\nprintf '%s\\n' \"$PATH\" \"${YIP_V2_HOME:-}\" \"${YIP_PBX_SESSION-unset}\" \"$@\" > "+shellQuote(log)+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", pairBoardScript(yip, "demo-pair", map[string]string{"PATH": "/usr/bin:/bin", "YIP_V2_HOME": "/srv/it's"}))
+	// A tmux server keeps its own environment, here with an Extension's session.
+	cmd.Env = []string{"PATH=/nonexistent", "YIP_PBX_SESSION=/srv/claude.session"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the board's pane: %v: %s", err, out)
+	}
+	got, err := os.ReadFile(log)
+	if want := "/usr/bin:/bin\n/srv/it's\nunset\nswitchboard\n--pbx\ndemo-pair\n--room\npair\n"; err != nil || string(got) != want {
+		t.Fatalf("the board was started with %q, %v, want %q", got, err, want)
+	}
 }
 
 func TestPairRefusesBeforeCreatingAnything(t *testing.T) {

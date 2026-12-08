@@ -83,20 +83,27 @@ func pairWorktreeStatus(root string, s pairSeat) pairWorktree {
 // pairPanes finds the tmux pane of each seat by the mark its command carries.
 // The answer is nil when the pair's session is not up.
 func (p pairPlan) panes() map[string]string {
+	panes, _ := p.tmuxPanes()
+	return panes
+}
+
+// tmuxPanes lists the panes of the pair in its tmux session, by what runs in
+// them: an assistant's Extension, or "board" for the Switchboard.
+func (p pairPlan) tmuxPanes() (map[string]string, error) {
 	out, err := pairRun("tmux", "list-panes", "-s", "-t", "="+p.Line, "-F", "#{pane_id}\t#{pane_start_command}")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	panes := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		id, command, _ := strings.Cut(line, "\t")
-		for _, s := range p.Seats {
-			if strings.Contains(command, pairMarker(s.Ext)) {
-				panes[s.Ext] = id
+		for _, name := range []string{p.Seats[0].Ext, p.Seats[1].Ext, "board"} {
+			if strings.Contains(command, pairMarker(name)) {
+				panes[name] = id
 			}
 		}
 	}
-	return panes
+	return panes, nil
 }
 
 // pairSources is where a status takes its parts from. yip pair status reads
