@@ -13,7 +13,7 @@ cd ~/src/shop
 yip pair
 ```
 
-Claude Code and Codex open side by side in a tmux session, each in its own worktree and on its own branch. Both have joined a new PBX Line and wait for the task. Give the task to either one. They reach each other with Yip calls, and each can read the other's branch, because the worktrees share one repository.
+Claude Code and Codex open side by side in a tmux session, each in its own worktree and on its own branch. Both have joined a new PBX Line and wait for the task. Give the task to either one. They reach each other with Yip calls, and each can read the other's branch, because the worktrees share one repository. Under the two, the Switchboard shows what each is doing.
 
 A name starts a separate pair in the same repository, with its own Line, worktrees and conversations.
 
@@ -29,9 +29,9 @@ yip pair login
 
 Without a name the pair is called `pair`. You can run `yip pair` in the main checkout or in any worktree of the repository.
 
-**Come back.** Run the same command again. If the tmux session is still running, the command attaches to it and starts again an assistant whose pane was closed. If the session is gone, for example after the machine restarted, both assistants reopen in their worktrees with their last conversations. Detach with `Ctrl-b d` to leave both running.
+**Come back.** Run the same command again. If the tmux session is still running, the command attaches to it and starts again an assistant whose pane was closed, beside its partner. A closed Switchboard comes back too. If the session is gone, for example after the machine restarted, both assistants reopen in their worktrees with their last conversations. Detach with `Ctrl-b d` to leave both running.
 
-**What it changes.** The worktrees are created beside the repository, and each branch starts at the commit the main checkout is on. Nothing is written into the repository or the worktrees. Each assistant receives its Yip settings when it starts. Watch the pair with `yip switchboard --pbx shop-login`.
+**What it changes.** The worktrees are created beside the repository, and each branch starts at the commit the main checkout is on. Nothing is written into the repository or the worktrees. Each assistant receives its Yip settings when it starts.
 
 **First start.** An assistant asks whether you trust a repository it has not opened before. Claude Code asks you to confirm the development channels flag each time it starts. A new conversation opens with a short prompt that names the partner and asks the assistant to call `ring`. Codex can be woken only after its first Yip tool call, and this prompt makes that call happen.
 
@@ -86,31 +86,32 @@ A record holds everything that was typed. Yip reads the end of it on this workst
 
 A field that a record does not hold is left out.
 
-**Watch the pair in the Switchboard.** Open `yip switchboard` on the pair's Line, `shop-login` in the example. On that Line the board has one more room, **Pair** (F7). It shows the same as `yip pair status`, read again every second while the room is on screen:
+**Watch the pair in the Switchboard.** `yip pair` opens the Switchboard in a third pane, under the two assistants and across the whole window, on the pair's Line and in its **Pair** room. Press `q` there to close it, or start the pair with `--no-board` to leave it out. In any other terminal, `yip switchboard --pbx shop-login --room pair` opens the same room. The room is there on the Line of a pair only, and F7 is its key. It shows the same as `yip pair status`, read again every second while the room is on screen:
 
 ```text
- ╔═╡Pair · login · ~/src/shop ╞═════════════════════════════════════════════════════════════════╗
- ║  ┌─ claude ──────────────┐                                     ┌─ codex ───────────────┐    ║
- ║  │ ◉ working 2 min       ╞═══ ① Review the retry loop ═══════▸╡ ○ idle 1 min          │    ║
- ║  └───────────────────────┘                                     └───────────────────────┘    ║
- ╚══════════════════════════════════════════════════════════════════════════════════════════════╝
- ╔═╡claude · Claude Code ╞══════════════════════╗ ╔═╡codex · Codex ╞═════════════════════════════╗
- ║  Now       ◉ working for 2 min               ║ ║  Now       ○ idle for 1 min                  ║
- ║  Model     claude-sonnet-5-5 · high          ║ ║  Model     gpt-5-codex · high                ║
- ║  Context   118k tokens                       ║ ║  Context   ▰▰▰▱▱▱▱▱▱▱  30% of 258k tokens    ║
- ║  Worktree  login/claude · 3 ahead · 2 changed║ ║  Limits    5 h 42% used · week 18% used      ║
- ║  ─────────────────────────────────────────── ║ ║  Worktree  login/codex · 0 ahead · clean     ║
- ║  14:02  prompt       Add a retry with backo… ║ ║  ─────────────────────────────────────────── ║
- ║  14:04  Bash       ✗ go test ./client        ║ ║  14:06  shell      ✗ go test ./client        ║
- ║  14:05  yip.say      Please review the retr… ║ ║  14:07  says         It also retries on a 4… ║
- ╚══════════════════════════════════════════════╝ ╚══════════════════════════════════════════════╝
+ ╔═╡█╞══╡Pair · login · ~/src/shop ╞══════════════════════════════════════════════════════════════╗
+ ║  ◉ claude ╞════════════════════════ ② Review the retry loop ═══════════════════════▸╡ codex ○  ║
+ ╚════════════════════════════════════════════════════════════════════════════════════════════════╝
+ ╔═╡█╞══╡claude · Claude Code ╞══════════════════╗ ╔═╡█╞══╡codex · Codex ╞════════════════════════╗
+ ║                                               ║ ║                                              ║
+ ║  Now       ◉ working for 2 min  1 its pane    ║ ║  Now       ○ idle for 1 min    2 its pane    ║
+ ║  Model     claude-sonnet-5-5 · high           ║ ║  Model     gpt-5-codex · high                ║
+ ║  Context   118k tokens                        ║ ║  Context   ▰▰▰▱▱▱▱▱▱▱  30% of 258k tokens    ║
+ ║  Worktree  login/clau… · 3 ahead · 2 changed  ║ ║  Limits    5 h 41% used · week 92% used      ║
+ ║  Arc       ◉ Add backoff · 2 of 3 · Retries   ║ ║  Worktree  login/codex · 0 ahead · clean     ║
+ ║  ──────────────────────────────────────────   ║ ║  ─────────────────────────────────────────   ║
+ ║  14:15  Read           client/http.go         ║ ║  14:17  prompt         Review the retry lo…  ║
+ ║  14:16  Bash         ✗ go test ./client       ║ ║  14:18  shell          git fetch             ║
+ ║  14:17  yip.call       Review the retry loop  ║ ║  14:19  says           It also retries on …  ║
+ ║  ▍                                            ║ ║                                              ║
+ ╚═══════════════════════════════════════════════╝ ╚══════════════════════════════════════════════╝
 ```
 
-The cord between the two boxes is their open call. Its head points at the assistant that has the floor, a light runs along it while that assistant is working, and a click on it opens the call on the Board. A click on an **Arc** row opens the arc that assistant posted in Roadmaps. Without the tmux session the room says how to start it. The gauge of the context is drawn only for Codex, whose record holds the size of the window; Claude Code's context is a number of tokens. The room only shows. It reads the two records as `yip pair status` does: on this workstation, keeping nothing, and putting nothing on the Line. On a Line that is no pair's the room is not there, and F7 opens Configuration as before.
+This is the room in a pane of twenty rows, which is what `yip pair` gives the board in a terminal of fifty rows. The cord between the two assistants is their open call. Its head points at the assistant that has the floor, a light runs along it while that assistant is working, and a click on it opens the call on the Board. A board with more rows draws the two in boxes, each with what it is doing, and a low one leaves the two and their cord out. A terminal under a hundred columns has the two panes one above the other. A click on an **Arc** row opens the arc that assistant posted in Roadmaps. Without the tmux session the room says how to start it. The gauge of the context is drawn only for Codex, whose record holds the size of the window; Claude Code's context is a number of tokens. On a board that runs in tmux, the digits `1` and `2` put the keyboard in the pane of the first and of the second assistant, and so does a click on **its pane** at the end of the row **Now**. Come back to the board with tmux's own keys, `Ctrl-b` and an arrow. Apart from that the room only shows. It reads the two records as `yip pair status` does: on this workstation, keeping nothing, and putting nothing on the Line. On a Line that is no pair's the room is not there, and F7 opens Configuration as before.
 
 **Remove a pair.** Close both assistants. Remove the worktrees with `git worktree remove ../shop-login-claude` and `git worktree remove ../shop-login-codex`, and delete the branches once you have merged what you want to keep. The PBX Line and its calls stay.
 
-`yip pair login --detach` sets everything up and starts both assistants without attaching.
+`yip pair login --detach` sets everything up and starts both assistants without attaching. `--no-board` leaves the Switchboard out of the tmux session.
 
 ## Connect this PBX to a team relay
 

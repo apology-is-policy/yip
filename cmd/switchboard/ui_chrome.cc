@@ -332,15 +332,20 @@ void bottom_rows(int width, int height) {
         // and the bar holds the book's own.
         static const Key book_keys[] = {{"Esc", "Close", nullptr, help_close}, {"↑↓", "Word", nullptr, nullptr},
                                         {"Enter", "Show it", "Phrase book — Enter leads to the room that shows the selected word.", phrase_show}};
+        // The Pair room shows, and where the board runs in tmux its two keys
+        // lead to the panes of the assistants, named for whom they lead to.
+        const std::string first_pane = pair_pane_label(0), second_pane = pair_pane_label(1);
+        const Key pair_keys[] = {{"1", first_pane.c_str(), pair_pane_gloss(), pair_go_first}, {"2", second_pane.c_str(), pair_pane_gloss(), pair_go_second}};
         const bool book = phrase_has_keys();
-        const Key *list = book ? book_keys : room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
-        // The Team room has no keys of its own: its page is a form. Nor has
-        // the Pair room, which only shows.
-        const int count = book ? 3 : room == RoomTeam || room == RoomPair ? 0 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
+        const Key *list = book ? book_keys : room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : room == RoomPair ? pair_keys : board_keys;
+        // The Team room has no keys of its own: its page is a form.
+        const int count = book ? 3 : room == RoomTeam ? 0 : room == RoomPair ? 2 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
         for (int i = 0; i < count; ++i) {
             // A key is on the bar while it does something.
             if (list[i].press == open_note && !note_possible()) continue;
             if (list[i].press == phrase_show && !phrase_can_show()) continue;
+            if (list[i].press == pair_go_first && !pair_reach(0)) continue;
+            if (list[i].press == pair_go_second && !pair_reach(1)) continue;
             if (list[i].press && !live && !book) continue;
             const float need = static_cast<float>(cells(list[i].key) + 1 + cells(list[i].label) + 2);
             ImGui::SameLine(0, 2);
@@ -364,12 +369,35 @@ extern "C" void board_lamps(const char *pbx, const char *trunk, const char *text
     trunk_text = text;
 }
 extern "C" void board_room(int index) { enter_room(static_cast<Room>(index)); }
+// The word a room is asked for with: the first of its name, in small letters.
+static std::string room_word(int index) {
+    std::string word;
+    for (const char *p = room_names[index]; *p && *p != ' '; ++p) word += static_cast<char>(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p);
+    return word;
+}
+extern "C" int board_room_named(const char *word) {
+    for (int i = 0; i < RoomCount; ++i)
+        if (room_word(i) == word) return i;
+    return -1;
+}
+extern "C" const char *board_room_words(void) {
+    static std::string words;
+    words.clear();
+    for (int i = 0; i < RoomCount; ++i) words += (i ? ", " : "") + room_word(i);
+    return words.c_str();
+}
+// An empty sentence takes back what was said.
+extern "C" void board_announce(const char *text) {
+    if (*text) announce(text);
+    else said_until = 0;
+}
 // Keys the room on screen takes for itself. The answer says whether it did.
 extern "C" int board_room_key(int code, unsigned int rune) {
     if (board_editing()) return 0;
     if (phrase_key(code, rune)) return 1;
     return (room == RoomRoadmaps && roadmaps_key(code, rune)) || (room == RoomFrames && frames_key(code, rune)) ||
-                   (room == RoomExchange && exchange_key(code, rune)) || (room == RoomBoard && board_letter(code, rune))
+                   (room == RoomExchange && exchange_key(code, rune)) || (room == RoomBoard && board_letter(code, rune)) ||
+                   (room == RoomPair && pair_key(code, rune))
                ? 1
                : 0;
 }

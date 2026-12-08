@@ -536,7 +536,8 @@ const WindowSpec windows[] = {
      "record each assistant keeps of its own conversation, on this workstation, and goes nowhere else. Only what a "
      "record holds is shown: Codex records the size of its context window and how much of the plan's limits is used, "
      "Claude Code records neither, and neither records that it waits for an approval. The room only shows; the "
-     "assistants take their work in their own panes. yip pair status prints the same in a terminal."}};
+     "assistants take their work in their own panes. On a board that runs in tmux, the digits 1 and 2 put the "
+     "keyboard in the pane of the first and of the second. yip pair status prints the same in a terminal."}};
 // What F1 says of the Board that has no Line behind it.
 const char *const demo_help =
     "A demonstration board: three sample calls and no Line behind them. Started as yip switchboard, the board shows "

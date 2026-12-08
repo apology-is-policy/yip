@@ -46,6 +46,12 @@ func launchSwitchboard(args []string) error {
 			return err
 		}
 	}
+	// The room the board opens in. The renderer knows its rooms and refuses
+	// a name that is none of them.
+	args, room := takeFlag(args, "--room", os.Getenv("YIP_SWITCHBOARD_ROOM"))
+	if err := os.Setenv("YIP_SWITCHBOARD_ROOM", room); err != nil {
+		return err
+	}
 	args, by := takeFlag(args, "--by", os.Getenv("USER"))
 	if err := os.Setenv("YIP_SWITCHBOARD_BY", by); err != nil {
 		return err

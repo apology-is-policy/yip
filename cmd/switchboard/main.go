@@ -99,9 +99,12 @@ func frame(screen tcell.Screen, in input, elapsed time.Duration) bool {
 	return quit != 0
 }
 
-func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
+func run(screen tcell.Screen, yip, dir string, wish roomWish) (foregroundArgs []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if os.Getenv("TMUX") != "" {
+		C.board_in_tmux(1)
+	}
 	team := boardTeamSession{ctx: ctx, bin: yip, dir: dir}
 	defer team.stop()
 	var selected, kept atomic.Value
@@ -121,6 +124,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 	}
 	if yip != "" {
 		applySnapshot(boardSnapshot{Error: "Connecting to Yip..."}, "")
+	} else {
+		// The demonstration has its rooms from the start.
+		wish.enter()
 	}
 	startObserver()
 	defer func() {
@@ -165,6 +171,11 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 		team.frame(screen, now)
 		if text := C.GoString(C.board_take_clipboard()); text != "" {
 			screen.SetClipboard([]byte(text))
+		}
+		if pane := C.GoString(C.board_take_pane()); pane != "" {
+			if err := goToPane(ctx, pane); err != nil {
+				say("tmux — it did not go to the pane: " + err.Error())
+			}
 		}
 		if C.board_take_cancel() != 0 && cancelAction != nil {
 			cancelAction()
@@ -344,6 +355,9 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				current = next
 			}
 			selected.Store(applySnapshot(current, selected.Load().(string)))
+			if current.Error == "" {
+				wish.enter()
+			}
 		case e, ok := <-events:
 			if !ok {
 				return
@@ -466,6 +480,10 @@ func start() error {
 	if len(os.Args) == 2 && os.Args[1] == "--check" {
 		return check()
 	}
+	wish, err := wishFor(os.Getenv("YIP_SWITCHBOARD_ROOM"))
+	if err != nil {
+		return err
+	}
 	screen, err := tcell.NewScreen()
 	if err != nil {
 		return err
@@ -481,7 +499,7 @@ func start() error {
 		defer screen.Fini()
 		initBoard()
 		defer C.board_close()
-		return run(screen, yip, os.Getenv("YIP_SWITCHBOARD_DIR"))
+		return run(screen, yip, os.Getenv("YIP_SWITCHBOARD_DIR"), wish)
 	}()
 	if len(args) > 0 {
 		return syscall.Exec(yip, append([]string{yip}, args...), os.Environ())

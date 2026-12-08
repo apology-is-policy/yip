@@ -283,6 +283,73 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return fmt.Errorf("closing the View menu left the Pair room\n%s", grid)
 	}
 
+	// A board outside tmux offers no way to a pane: none on the key bar, none
+	// in the rows, and the digits are not the room's.
+	taken := func() string { return C.GoString(C.board_take_pane()) }
+	if err := gridShows(grid, "the Pair room outside tmux", "its pane", "claude's pane", "codex's pane"); err != nil {
+		return err
+	}
+	if C.board_room_key(0, '1') != 0 || C.board_room_key(0, '2') != 0 || taken() != "" {
+		return fmt.Errorf("outside tmux the Pair room took a digit")
+	}
+	// In a tmux pane the digits 1 and 2 lead to the panes of the two. The key
+	// bar names them, and each pane has the way at the end of its first row.
+	C.board_in_tmux(1)
+	defer C.board_in_tmux(0)
+	grid = p.settle()
+	if err := gridLacks(grid, "the Pair room in tmux", "1 its pane", "2 its pane", "1 claude's pane", "2 codex's pane", "working for 2 min"); err != nil {
+		return err
+	}
+	if err := whole(grid, "the Pair room in tmux"); err != nil {
+		return err
+	}
+	for _, want := range []struct {
+		key  rune
+		pane string
+	}{{'1', "%1"}, {'2', "%2"}} {
+		p.key(0, want.key)
+		if got, again := taken(), taken(); got != want.pane || again != "" {
+			return fmt.Errorf("the digit %c asked for the pane %q, and then for %q", want.key, got, again)
+		}
+	}
+	if C.board_room_key(0, '3') != 0 || C.board_room_key(13, 0) != 0 || taken() != "" {
+		return fmt.Errorf("the Pair room took a key that is not its own")
+	}
+	// A click does what the key does, in the row and on the bar.
+	x, y = cellOf(p.settle(), "2 its pane")
+	click(x+3, y)
+	if got := taken(); got != "%2" {
+		return fmt.Errorf("a click on the way to Codex's pane asked for %q\n%s", got, p.settle())
+	}
+	x, y = cellOf(p.settle(), "1 claude's pane")
+	click(x+3, y)
+	if got := taken(); got != "%1" {
+		return fmt.Errorf("a click on the key bar asked for %q\n%s", got, p.settle())
+	}
+	if line, err := hover("1 its pane", 3); err != nil || !strings.Contains(line, "Pane — a part of a tmux window") || !strings.Contains(line, "F1 Pane") {
+		return fmt.Errorf("the hint on the way to a pane: %s, %v", line, err)
+	}
+	// A menu that is open keeps the keyboard.
+	x, y = cellOf(p.settle(), "View")
+	click(x+1, y)
+	if C.board_room_key(0, '1') != 0 || taken() != "" {
+		return fmt.Errorf("a digit went to a pane while a menu was open")
+	}
+	p.key(27, 0)
+	p.settle()
+	// So does a dialog.
+	C.board_toggle_view(4)
+	if grid = p.settle(); !strings.Contains(grid, "╡Configuration ╞") || C.board_room_key(0, '1') != 0 || taken() != "" {
+		return fmt.Errorf("a digit went to a pane while a dialog had the keyboard\n%s", grid)
+	}
+	C.board_toggle_view(4)
+	if grid = p.settle(); strings.Contains(grid, "╡Configuration ╞") || C.board_room_current() != 5 {
+		return fmt.Errorf("Configuration did not close over the Pair room\n%s", grid)
+	}
+	if p.key(0, '1'); taken() != "%1" {
+		return fmt.Errorf("after a dialog closed the digit 1 did not lead to Claude Code's pane")
+	}
+
 	// Without the tmux session the way to start it stands where the cord
 	// would, and neither assistant is said to work.
 	down := func(s boardPairSeat) boardPairSeat {
@@ -297,8 +364,11 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		"not running · last active ", "│ ◌ not running"); err != nil {
 		return err
 	}
-	if err := gridShows(grid, "a pair without its tmux session", "② Review", "▸╡", "working", "idle for"); err != nil {
+	if err := gridShows(grid, "a pair without its tmux session", "② Review", "▸╡", "working", "idle for", "its pane", "claude's pane"); err != nil {
 		return err
+	}
+	if C.board_room_key(0, '1') != 0 || taken() != "" {
+		return fmt.Errorf("a digit led to the pane of an assistant that is not running")
 	}
 	// A pair named pair is started without its name.
 	stopped.Pair.Name = "pair"
@@ -314,6 +384,19 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	}
 	if x, y = cellOf(grid, "its pane is closed ·"); ink(x, y) != yellow {
 		return fmt.Errorf("a closed pane is not in yellow\n%s", grid)
+	}
+	// The way leads to the pane that is there, and to no other.
+	if err := gridLacks(grid, "a closed pane", "1 its pane", "1 claude's pane"); err != nil {
+		return err
+	}
+	if err := gridShows(grid, "a closed pane", "2 its pane", "2 codex's pane"); err != nil {
+		return err
+	}
+	if C.board_room_key(0, '2') != 0 || taken() != "" {
+		return fmt.Errorf("a digit led to a pane that is closed")
+	}
+	if p.key(0, '1'); taken() != "%1" {
+		return fmt.Errorf("beside a closed pane the digit 1 did not lead to Claude Code's")
 	}
 
 	// An assistant without a record, and one whose worktree is gone: the
@@ -335,12 +418,17 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	}
 
 	// Narrower than a hundred columns the two panes stand one above the
-	// other. A low terminal leaves the two boxes out and keeps the panes.
+	// other. The two and their cord stand above in boxes where that leaves
+	// each pane twelve rows, on one row where it leaves each seven, as in
+	// the pane yip pair gives the board, and not at all below that.
 	applySnapshot(room(claude, codex), "0002-retry")
 	for _, size := range []struct {
-		w, h           int
-		stacked, boxes bool
-	}{{99, 34, true, true}, {100, 18, false, false}, {80, 24, true, true}, {60, 16, true, false}} {
+		w, h    int
+		stacked bool
+		cord    string
+	}{{99, 34, true, "boxes"}, {100, 18, false, "row"}, {80, 24, true, "row"}, {60, 16, true, "none"},
+		{120, 21, false, "boxes"}, {120, 20, false, "row"}, {120, 13, false, "row"}, {120, 12, false, "none"},
+		{80, 33, true, "boxes"}, {80, 32, true, "row"}, {60, 21, true, "row"}, {60, 20, true, "none"}} {
 		screen.SetSize(size.w, size.h)
 		grid = p.settle()
 		what := fmt.Sprintf("the Pair room at %dx%d", size.w, size.h)
@@ -352,10 +440,20 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		if ax < 0 || bx < 0 || (ax == bx) != size.stacked || (ay == by) == size.stacked {
 			return fmt.Errorf("%s: the panes stand at %d,%d and %d,%d\n%s", what, ax, ay, bx, by, grid)
 		}
-		if strings.Contains(grid, "╡Pair · login · ~/src/shop ╞") != size.boxes || strings.Contains(grid, "┌─ claude ") != size.boxes {
-			return fmt.Errorf("%s: the boxes\n%s", what, grid)
+		if strings.Contains(grid, "╡Pair · login · ~/src/shop ╞") != (size.cord != "none") || strings.Contains(grid, "┌─ claude ") != (size.cord == "boxes") {
+			return fmt.Errorf("%s: the two above the panes, want %s\n%s", what, size.cord, grid)
 		}
-		if err := gridLacks(grid, what, "working for 2 min", "idle for 1 min", "118k tokens", "▰▰▰▱▱▱▱▱▱▱  30%"); err != nil {
+		if size.cord == "row" {
+			// One row between the frame's two: a lamp and a name at each
+			// end, the jacks, and the cord with its head at Codex's.
+			rows := strings.Split(grid, "\n")
+			_, y := cellOf(grid, "▸╡ codex ○")
+			if y < 1 || !strings.Contains(rows[y], " claude ╞═") || !strings.Contains(rows[y], "② ") ||
+				!strings.Contains(rows[y-1], "╡Pair · login") || !strings.HasPrefix(strings.TrimLeft(rows[y+1], " "), "╚") {
+				return fmt.Errorf("%s: the two and their cord on one row\n%s", what, grid)
+			}
+		}
+		if err := gridLacks(grid, what, "working for 2 min", "idle for 1 min", "118k tokens", "▰▰▰▱▱▱▱▱▱▱  30%", "1 its pane", "2 its pane"); err != nil {
 			return err
 		}
 		// A pane with fewer rows than lines keeps the newest of them.
@@ -363,9 +461,14 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 			return fmt.Errorf("%s: a pane too low for every line does not keep the newest\n%s", what, grid)
 		}
 	}
+	// The smallest terminal has no width for the way in the row. The digit
+	// leads there all the same.
 	screen.SetSize(40, 10)
-	if grid = p.settle(); !strings.Contains(grid, "╡claude") || !strings.Contains(grid, "working") {
-		return fmt.Errorf("the smallest terminal lost the Pair room\n%s", grid)
+	if grid = p.settle(); !strings.Contains(grid, "╡claude") || !strings.Contains(grid, "working") || strings.Contains(grid, "its pane") {
+		return fmt.Errorf("the smallest terminal lost the Pair room, or cut a row for the way to a pane\n%s", grid)
+	}
+	if p.key(0, '2'); taken() != "%2" {
+		return fmt.Errorf("on the smallest terminal the digit 2 did not lead to Codex's pane")
 	}
 	screen.SetSize(140, 40)
 
@@ -417,7 +520,65 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if grid = p.settle(); C.board_room_current() != 0 || strings.Contains(tabs(grid), "Pair") || strings.Contains(bar(grid), "F7") {
 		return fmt.Errorf("the room stayed on a Line that is no pair's any more\n%s", grid)
 	}
+
+	// --room names a room by the first word of its name.
+	if got := C.GoString(C.board_room_words()); got != "board, exchange, roadmaps, team, frame, pair" {
+		return fmt.Errorf("the words for --room: %s", got)
+	}
+	for i, word := range []string{"board", "exchange", "roadmaps", "team", "frame", " Pair "} {
+		if got := roomNamed(word); got != i {
+			return fmt.Errorf("--room %q is room %d, want %d", word, got, i)
+		}
+	}
+	for _, word := range []string{"", "pairs", "frame room", "f7", "5"} {
+		if got := roomNamed(word); got != -1 {
+			return fmt.Errorf("--room %q is room %d, want none", word, got)
+		}
+	}
+	if _, err := wishFor("cellar"); err == nil || !strings.Contains(err.Error(), `no room called "cellar". Its rooms: board, exchange, roadmaps, team, frame, pair`) {
+		return fmt.Errorf("--room cellar: %v", err)
+	}
+	if none, err := wishFor(" "); err != nil || none.index != -1 {
+		return fmt.Errorf("no --room: %+v, %v", none, err)
+	}
+	// A board started for the Pair room enters it when the Line's rooms are
+	// known, and once only.
+	wish, err := wishFor("Pair")
+	if err != nil {
+		return err
+	}
+	applySnapshot(room(claude, codex), "0002-retry")
+	p.settle()
+	if wish.enter(); C.board_room_current() != 5 {
+		return fmt.Errorf("a board started with --room pair did not enter the Pair room")
+	}
+	C.board_room(0)
+	if wish.enter(); C.board_room_current() != 0 {
+		return fmt.Errorf("--room led to its room a second time")
+	}
+	// An operator who went to a room before that stays there.
+	wish, _ = wishFor("pair")
+	C.board_room(2)
+	if wish.enter(); C.board_room_current() != 2 {
+		return fmt.Errorf("--room took the operator out of the room they went to")
+	}
+	C.board_room(0)
+	if wish.enter(); C.board_room_current() != 0 {
+		return fmt.Errorf("--room led to its room after the operator had chosen one")
+	}
+	// A Line without that room says so and stays on the Board.
+	const notThere = "Not there — the room asked for with --room pair. This Line does not have it."
+	wish, _ = wishFor("pair")
 	applySnapshot(live, "first")
+	p.settle()
+	wish.enter()
+	if grid = p.settle(); C.board_room_current() != 0 || !strings.Contains(grid, notThere) {
+		return fmt.Errorf("--room pair on a Line that is no pair's\n%s", grid)
+	}
+	say("")
+	if grid = p.settle(); strings.Contains(grid, "Not there") {
+		return fmt.Errorf("a sentence that was taken back stayed on the screen\n%s", grid)
+	}
 	C.board_room(0)
 	p.settle()
 	return nil

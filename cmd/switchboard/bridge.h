@@ -27,6 +27,14 @@ void board_lamps(const char *pbx, const char *trunk, const char *trunk_text);
 /* Rooms, in the order of the tabs: Board, Exchange, Roadmaps, Team, Frame room, Pair. */
 void board_room(int index);
 int board_room_current(void);
+/* A room by the word it is asked for with, as in "--room pair": the first
+   word of its name in small letters. -1 for a word that is no room's.
+   board_room_words lists them. Neither needs board_init. */
+int board_room_named(const char *word);
+const char *board_room_words(void);
+/* Says a sentence on the line under the room, for a few seconds. An empty
+   one takes back what was said. */
+void board_announce(const char *text);
 int board_room_key(int code, unsigned int rune);
 int board_take_quit(void);
 const char *board_take_clipboard(void);
@@ -90,6 +98,11 @@ void board_pair_limit(const char *name, int used, long long resets);
 void board_pair_event(long long at, const char *kind, const char *name, const char *text, int failed);
 void board_pair_end(void);
 void board_pair_none(void);
+/* The board runs in a tmux pane, so the Pair room offers the way to an
+   assistant's pane. board_take_pane gives the tmux pane that was asked for,
+   once; empty for none. */
+void board_in_tmux(int yes);
+const char *board_take_pane(void);
 /* The Extension whose folder the open card wants read; empty for none. */
 const char *board_kept_wanted(void);
 int board_selected(void);

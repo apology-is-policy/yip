@@ -116,6 +116,14 @@ void draw_exchange_room(int width, int top, int height);
 void draw_pair_room(int width, int top, int height);
 // Whether the Line on the board is a pair's.
 bool pair_known();
+// Whether the board can hand the keyboard to the pane of the first or the
+// second assistant, the label of the key that does, and the key itself.
+bool pair_reach(int index);
+std::string pair_pane_label(int index);
+const char *pair_pane_gloss();
+void pair_go_first();
+void pair_go_second();
+bool pair_key(int code, unsigned int rune);
 // The Line as the Team room draws it. A workstation of the Line with the
 // Extensions it brings, each as the Line calls it; the first is this
 // workstation and has no name.
