@@ -106,6 +106,16 @@ bool exchange_key(int code, unsigned int rune);
 // The Exchange: the Extensions of this Line as jacks in the cabinet of their
 // workstation, its open calls as numbered cords, and the Lines kept here.
 void draw_exchange_room(int width, int top, int height);
+// The Line as the Team room draws it. A workstation of the Line with the
+// Extensions it brings, each as the Line calls it; the first is this
+// workstation and has no name.
+struct Station {
+    std::string name;
+    std::vector<std::string> extensions;
+};
+std::vector<Station> line_stations();
+// The Central Office of the Line, as far as the board knows it.
+void line_office(std::string &address, long long &entry);
 // Dialogs the Exchange opens. A name fills the dialog's Extension.
 void open_add_extension();
 void open_create_line();

@@ -6,7 +6,6 @@
 extern "C" {
 #endif
 
-void board_team_open(void);
 int board_team_visible(void);
 const char *board_team_command(void);
 const char *board_team_value(int index);

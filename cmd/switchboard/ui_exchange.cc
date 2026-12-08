@@ -891,6 +891,26 @@ void take_keys(const std::vector<Stop> &stops) {
 
 } // namespace
 
+std::vector<Station> line_stations() {
+    std::vector<Station> all;
+    all.push_back(Station{"", {}});
+    for (const auto &j : jacks) {
+        size_t at = 0;
+        if (!j.workstation.empty()) {
+            for (at = 1; at < all.size() && all[at].name != j.workstation; ++at) {}
+            if (at == all.size()) all.push_back(Station{j.workstation, {}});
+        }
+        // An Extension the Trunk knows by another name is listed with both.
+        all[at].extensions.push_back(j.actor.empty() || j.actor == j.name ? j.name : j.name + " (as " + j.actor + ")");
+    }
+    return all;
+}
+
+void line_office(std::string &address, long long &entry) {
+    address = office.address;
+    entry = office.entry;
+}
+
 void draw_exchange_room(int width, int top, int height) {
     seed();
     // Side by side on a wide terminal, stacked on a narrow one. A very low

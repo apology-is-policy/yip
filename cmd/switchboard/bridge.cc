@@ -10,6 +10,7 @@
 #include <sstream>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
@@ -480,7 +481,15 @@ const WindowSpec windows[] = {
      "A Bay is an exclusive resource on this workstation. All local PBX Extensions share its queue across Lines. "
      "Ask your Extension to hold the Bay before a build. A queue offer reserves a place; hold confirms the lease. "
      "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."},
-    {"Team administration", 88, 30, "Create or unlock your admin vault, install a relay, and resume a setup. On the host, run the displayed command using the verified Yip executable. Each recovery file has a separate phrase. Team locks after ten minutes without input or when this pane closes."},
+    {"Team", 0, 0,
+     "The team behind the Line on the board. At the top stand this workstation, the Trunk and the Central Office, "
+     "joined by a cord: whole while the Trunk is connected, broken while it is not, and absent for a Line without a "
+     "Trunk. Under them are the workstations of the Line with the Extensions each brings. The pane at the right is Team "
+     "administration. Create or unlock your admin vault there, install a relay, issue a red card and approve the "
+     "workstation that answers it, or resume a setup. Workstation and cards leads to joining a team with a red card "
+     "you were sent. On the host, run the displayed command using the verified Yip executable. Each recovery file has "
+     "a separate phrase. Team administration locks after ten minutes without input and when you leave this room. On a "
+     "narrow or low terminal the room shows Team administration alone."},
     {"Note as operator", 76, 28,
      "Your own words in the call selected on the Board, marked as from the operator and not as a turn of either "
      "assistant. The floor stays where it is and nobody owes an answer. Type the note, press F9 to read it once "
@@ -537,7 +546,9 @@ bool help_take_focus() {
     return asked;
 }
 // The text of the room on screen.
-View room_topic() { return room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : BoardRoom; }
+View room_topic() {
+    return room == RoomRoadmaps ? Roadmaps : room == RoomFrames ? Frames : room == RoomExchange ? Exchange : room == RoomTeam ? Team : BoardRoom;
+}
 bool section(View v, const std::string &group) {
     switch (v) {
     case Configuration:
@@ -1511,9 +1522,9 @@ void guide_section(const char *title, const char *body) {
     ImGui::TextColored(fore_blue, "%s", title);
     ImGui::TextWrapped("%s", body);
 }
-// The Team pages and the Frame room are parts of this file kept in files of
+// The Team room and the Frame room are parts of this file kept in files of
 // their own. They are named as headers so that the Go build sees them change.
-#include "team_window.h"
+#include "team_room.h"
 
 // A note as operator goes into the call selected on the Board. A project
 // Line takes it as it is. One that runs through a relay wants it signed with
@@ -1665,7 +1676,8 @@ void note_form(DialogFooter &footer) {
 // The head of the phrase book: what F1 was pressed on. The text of a room
 // follows the room on screen; that of a dialog stays until F1 is pressed again.
 void help_about() {
-    if (help_topic == BoardRoom || help_topic == Roadmaps || help_topic == Frames || help_topic == Exchange) help_topic = room_topic();
+    if (help_topic == BoardRoom || help_topic == Roadmaps || help_topic == Frames || help_topic == Exchange || help_topic == Team)
+        help_topic = room_topic();
     ImGui::TextColored(fore_yellow, "%s", windows[help_topic].title);
     divider();
     const bool relay_help = help_topic == Connect || help_topic == Relays ||
@@ -1693,7 +1705,6 @@ void help_about() {
 }
 
 void pane_body(View v, DialogFooter &footer) {
-    if (v == Team) { team_form(footer); return; }
     if (v == Note) { note_form(footer); return; }
     if (v == WorkstationBays) {
         if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
@@ -2453,8 +2464,11 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Team")) {
-            if (ImGui::MenuItem("Administration", "F5")) present(Team);
-            if (ImGui::MenuItem("Workstation and cards")) { present(Team); team_request = "open-desk"; }
+            if (ImGui::MenuItem("Administration", "F5")) enter_room(RoomTeam);
+            if (ImGui::MenuItem("Workstation and cards")) {
+                enter_room(RoomTeam);
+                team_request = "open-desk";
+            }
             if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
             for (View v : {SetupRelay, InviteStation, JoinLine, Connect})
                 if (ImGui::MenuItem((std::string(windows[v].title) + "…").c_str())) present(v);
@@ -2467,6 +2481,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             if (ImGui::MenuItem(mark(room == RoomBoard, "Board").c_str(), "F2")) enter_room(RoomBoard);
             if (live && ImGui::MenuItem(mark(room == RoomExchange, "Exchange").c_str(), "F3")) enter_room(RoomExchange);
             if (ImGui::MenuItem(mark(room == RoomRoadmaps, "Roadmaps").c_str(), "F4")) enter_room(RoomRoadmaps);
+            if (live && ImGui::MenuItem(mark(room == RoomTeam, "Team").c_str(), "F5")) enter_room(RoomTeam);
             if (live && ImGui::MenuItem(mark(room == RoomFrames, "Frame room").c_str(), "F6")) enter_room(RoomFrames);
             toggle_calls |= ImGui::MenuItem("  Fold Calls", "1");
             toggle_chat |= ImGui::MenuItem("  Fold Transcript", "2");
@@ -2494,6 +2509,7 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     if (room == RoomBoard) draw_board_room(room_width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
     if (room == RoomFrames) draw_frame_room(room_width, 2, static_cast<int>(pane_height));
     if (room == RoomExchange) draw_exchange_room(room_width, 2, static_cast<int>(pane_height));
+    if (room == RoomTeam) draw_team_room(room_width, 2, static_cast<int>(pane_height));
     if (live) draw_views(room_width, height);
     draw_phrase_book(width, 2, static_cast<int>(pane_height));
     // A key no form took in this frame is not kept for a later one.
@@ -2523,10 +2539,13 @@ extern "C" void board_team_assistant(const char *line, const char *name) {
     std::snprintf(fields[EXT_LINE].value.data(), fields[EXT_LINE].value.size(), "%s", label.c_str());
     std::snprintf(fields[EXT_NAME].value.data(), fields[EXT_NAME].value.size(), "%s", name);
     focus_extension_name = false;
-    desk[Team].open = false;
+    // The Team helper stops when its room is left, as it did when its
+    // window was closed.
+    if (room == RoomTeam) enter_room(RoomBoard);
 }
-extern "C" void board_team_open() { present(Team); }
-extern "C" int board_team_visible() { return desk[Team].open; }
+// Team administration is on screen while the Team room is. The helper runs
+// only then: leaving the room locks what it had unlocked.
+extern "C" int board_team_visible() { return room == RoomTeam; }
 extern "C" const char *board_team_command() { return team_request.c_str(); }
 extern "C" const char *board_team_value(int i) { return i >= 0 && i < int(team_fields.size()) ? team_fields[i].value.data() : nullptr; }
 extern "C" void board_team_sent(int waiting) { team_request.clear(); team_waiting = waiting; }

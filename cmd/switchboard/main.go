@@ -351,8 +351,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 			switch e := e.(type) {
 			case *tcell.EventKey:
 				team.touch(time.Now())
-				// F2 to F6 are the rooms, in the order of their tabs. The Team
-				// room is not built yet: F5 opens the window that stands in for it.
+				// F2 to F6 are the rooms, in the order of their tabs.
 				switch e.Key() {
 				case tcell.KeyF2:
 					C.board_room(0)
@@ -364,9 +363,7 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 					C.board_room(2)
 					continue
 				case tcell.KeyF5:
-					if yip != "" {
-						C.board_team_open()
-					}
+					C.board_room(3)
 					continue
 				case tcell.KeyF6:
 					C.board_room(4)
@@ -407,7 +404,8 @@ func run(screen tcell.Screen, yip, dir string) (foregroundArgs []string) {
 				}
 				if editing || code != 0 {
 					C.board_key(C.int(code), C.uint(e.Rune()))
-				} else {
+				} else if C.board_room_current() == 0 {
+					// The Board's own keys: n and p for the call, 1 and 2 to fold.
 					if n := len(current.Calls); n > 0 {
 						i := int(C.board_selected())
 						if e.Rune() == 'n' {

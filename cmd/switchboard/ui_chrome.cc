@@ -103,9 +103,9 @@ std::string span_text(long long seconds) {
     return std::to_string(seconds / 86400) + " d";
 }
 
-// The Exchange shows a Line and the Frame room runs commands on one, so
-// both need a Line to be on.
-bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || ((r == RoomFrames || r == RoomExchange) && live); }
+// The Exchange and the Team room show a Line and the Frame room runs
+// commands on one, so all three need a Line to be on.
+bool room_built(Room r) { return r == RoomBoard || r == RoomRoadmaps || ((r == RoomFrames || r == RoomExchange || r == RoomTeam) && live); }
 
 void enter_room(Room r) {
     if (r >= 0 && r < RoomCount && room_built(r)) room = r;
@@ -281,10 +281,11 @@ void bottom_rows(int width, int height) {
         // While the phrase book has the keyboard the keys of the room rest,
         // and the bar holds the book's own.
         static const Key book_keys[] = {{"Esc", "Close", nullptr, help_close}, {"↑↓", "Word", nullptr, nullptr},
-                                        {"Enter", "Show it on the board", "Phrase book — Enter leads to the room that shows the selected word.", phrase_show}};
+                                        {"Enter", "Show it", "Phrase book — Enter leads to the room that shows the selected word.", phrase_show}};
         const bool book = phrase_has_keys();
         const Key *list = book ? book_keys : room == RoomRoadmaps ? roadmap_keys : room == RoomFrames ? frame_keys : room == RoomExchange ? exchange_keys : board_keys;
-        const int count = book ? 3 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
+        // The Team room has no keys of its own: its page is a form.
+        const int count = book ? 3 : room == RoomTeam ? 0 : room == RoomRoadmaps || room == RoomExchange ? 4 : 5;
         for (int i = 0; i < count; ++i) {
             // A key is on the bar while it does something.
             if (list[i].press == open_note && !note_possible()) continue;
