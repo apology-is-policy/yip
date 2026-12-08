@@ -1104,6 +1104,24 @@ func checkFrames(screen tcell.SimulationScreen, draw func(input) string, click f
 		!strings.Contains(grid, dispute) || !strings.Contains(grid, "[ Back ]") || !strings.Contains(grid, "[ Apply ▸  F10 ]") {
 		return fmt.Errorf("the review does not show the values and the command\n%s", grid)
 	}
+	// Advanced changes the list alone: the form stays chosen and its review stands.
+	{
+		x, y := at(grid, "Call  Team")
+		opened := click(x+1, y)
+		if x, y = at(opened, "Advanced ▸"); x < 0 {
+			return fmt.Errorf("the Call menu has no Advanced\n%s", opened)
+		}
+		click(x+1, y)
+		grid = settle()
+		if !strings.Contains(grid, "▾ Calls and broadcasts") || !strings.Contains(grid, "╡Record dispute ╞") || !strings.Contains(grid, "Claim: it stalls") ||
+			!strings.Contains(grid, "[ Apply ▸  F10 ]") {
+			return fmt.Errorf("Advanced took the chosen form or its review away\n%s", grid)
+		}
+		// The list has the keyboard now. A click in the form gives it back.
+		x, y = at(grid, "Claim: it stalls")
+		click(x+1, y)
+		settle()
+	}
 	C.board_extension_shortcut(10)
 	settle()
 	index := int(C.board_take_action())
@@ -1152,6 +1170,23 @@ func checkFrames(screen tcell.SimulationScreen, draw func(input) string, click f
 	if grid = settle(); !strings.Contains(grid, "╡Frame room · every command ╞") || strings.Contains(grid, "╡Add Extension ╞") {
 		return fmt.Errorf("Esc did not lead back to the list on a narrow terminal\n%s", grid)
 	}
+	// F10 with the list up is for no form. It does not wait for the next
+	// form that is shown: one that only reads would run at once.
+	C.board_extension_shortcut(10)
+	settle()
+	key(0, '/')
+	settle()
+	typeText("pbx status")
+	key(262, 0)
+	key(13, 0)
+	if grid = settle(); !strings.Contains(grid, "╡PBX status ╞") || !strings.Contains(grid, "[ ‹ Forms ]") {
+		return fmt.Errorf("a form that only reads did not open on a narrow terminal\n%s", grid)
+	}
+	if index := int(C.board_take_action()); index >= 0 {
+		return fmt.Errorf("F10 that was pressed over the list ran form %d when it was shown", index)
+	}
+	key(27, 0)
+	settle()
 	screen.SetSize(40, 10)
 	if grid = settle(); !strings.Contains(grid, "Find") {
 		return fmt.Errorf("the Frame room broke at 40 by 10\n%s", grid)
@@ -2378,6 +2413,15 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		}
 		return nil
 	}
+	// A click on a text that is on the screen.
+	press := func(label string) error {
+		x, y := cellOf(p.settle(), label)
+		if x < 0 {
+			return fmt.Errorf("no %q on the screen\n%s", label, p.settle())
+		}
+		click(x+2, y)
+		return nil
+	}
 	// One cabinet for a Line on one workstation, a jack for each Extension
 	// with its lamp and the cords in it, the open calls, the Lines.
 	if err := lacks(grid, "the Exchange", "╡Exchange · harbour ╞", "WORKSTATIONS", "this Line is on one workstation", "┌─ this workstation ─", "3 Extensions",
@@ -2399,8 +2443,15 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := lacks(narrow, "the Exchange at 108 columns", "[ + Add Extension  F8 ]  [ + New Line  n ]  [ Trunk…  t ]  "); err != nil {
 		return err
 	}
-	if err := shows(narrow, "the Exchange at 108 columns", "Bring this Line onto a Trunk…  t"); err != nil {
+	if err := shows(narrow, "the Exchange at 108 columns", "Bring this Line onto a Trunk…  t", "Advanced ▸"); err != nil {
 		return err
+	}
+	// Between the two the row has the width for Advanced only beside the
+	// short name. The link is worth more than the long one.
+	screen.SetSize(140, 44)
+	between := p.settle()
+	if footer := strings.Split(between, "\n")[40]; !strings.Contains(footer, "[ + New Line  n ]  [ Trunk…  t ]  ") || !strings.Contains(footer, "[ Advanced ▸ ]  ║ ║") {
+		return fmt.Errorf("the Exchange at 140 columns does not make room for Advanced\n%s", between)
 	}
 	screen.SetSize(160, 44)
 	grid = p.settle()
@@ -2490,11 +2541,33 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	C.board_room(1)
 	p.settle()
-	p.key(262, 0)
-	if err := lacks(p.settle(), "the card of a broadcast", "╡Cord ╞", "one message to several Extensions", "regroup", "0/2 read · 0 replied"); err != nil {
+	// The button of the card does the same.
+	if err := press("[ Open on the Board ]"); err != nil {
 		return err
 	}
+	if grid = p.settle(); C.board_room_current() != 0 || C.board_selected() != 0 {
+		return fmt.Errorf("the button of a cord's card did not open its call on the Board\n%s", grid)
+	}
+	C.board_room(1)
+	p.settle()
 	p.key(262, 0)
+	grid = p.settle()
+	if err := lacks(grid, "the card of a broadcast", "╡Cord ╞", "one message to several Extensions", "regroup", "0/2 read · 0 replied"); err != nil {
+		return err
+	}
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Broadcast — one message to several Extensions. It stays here until each of them has answered it.") {
+		return fmt.Errorf("the hint line does not say that a broadcast is selected: %q", hint)
+	}
+	p.key(262, 0)
+	grid = p.settle()
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Line — a named meeting place for assistants. This is the one on the board.") || !strings.HasSuffix(hint, "  F1 Line") {
+		return fmt.Errorf("the hint line does not say that the Line on the board is selected: %q", hint)
+	}
+	C.board_help()
+	if book := p.settle(); !strings.Contains(book, "╡Phrase book ╞") || !strings.Contains(book, "▸ Line ") {
+		return fmt.Errorf("F1 on a Line the keys selected did not open the book at its word\n%s", book)
+	}
+	C.board_help()
 	grid = p.settle()
 	if err := lacks(grid, "the card of the Line on the board", "╡Line ╞", "a named meeting place", "this workstation only", "Open calls", "This Line is on the board."); err != nil {
 		return err
@@ -2508,6 +2581,9 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err := lacks(grid, "the card of another Line", "a project Line:", "on a Trunk to its team's", "1 Extension", "[ Bring it onto the board ]"); err != nil {
 		return err
 	}
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Line — a named meeting place for assistants. Enter brings this one onto the board.") {
+		return fmt.Errorf("the hint line does not say what Enter does with another Line: %q", hint)
+	}
 	// Enter brings that Line onto the board, as the Line picker does.
 	p.key(13, 0)
 	p.settle()
@@ -2516,6 +2592,45 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	}
 	actionStatus("", false, false)
 	p.settle()
+	// The button of the card does the same.
+	{
+		x, y := cellOf(p.settle(), "[ Bring it onto the board ]")
+		click(x+2, y)
+		p.settle()
+		if index := int(C.board_take_action()); index != formIndex("Manage Lines", "View another line") || C.GoString(C.board_value(0)) != "scratch" {
+			return fmt.Errorf("the button of a Line's card submitted form %d with %q", index, C.GoString(C.board_value(0)))
+		}
+		actionStatus("", false, false)
+		p.settle()
+	}
+	// A PBX Line that the PBX no longer lists is kept in the list. Its card
+	// offers nothing, the line does not promise that Enter brings it onto
+	// the board, and Enter does nothing.
+	{
+		lost := room
+		lost.LineCards = append(append([]boardLineCard{}, room.LineCards...), boardLineCard{Name: pbxLabel + "old", Kind: "gone"})
+		applySnapshot(lost, "0007-scheduler")
+		p.settle()
+		p.key(262, 0)
+		p.key(262, 0)
+		gone := p.settle()
+		if err := lacks(gone, "the card of a Line the PBX no longer lists", "╡Line ╞", "a PBX Line that this", "longer lists", "not found on this workstation"); err != nil {
+			return err
+		}
+		if err := shows(gone, "the card of a Line the PBX no longer lists", "[ Bring it onto the board ]"); err != nil {
+			return err
+		}
+		if hint := hintOf(gone); !strings.HasPrefix(hint, " ▪ Line — a named meeting place for assistants. This workstation's PBX no longer lists this one.") {
+			return fmt.Errorf("the hint line of a Line the PBX no longer lists: %q", hint)
+		}
+		p.key(13, 0)
+		p.settle()
+		if index := int(C.board_take_action()); index >= 0 {
+			return fmt.Errorf("Enter on a Line the PBX no longer lists submitted form %d", index)
+		}
+		applySnapshot(room, "0007-scheduler")
+		p.settle()
+	}
 
 	// n makes a new Line and t brings this one onto a Trunk.
 	p.key(0, 'n')
@@ -2535,14 +2650,6 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	p.settle()
 
 	// The buttons of a card open the dialog for the Extension it shows.
-	press := func(label string) error {
-		x, y := cellOf(p.settle(), label)
-		if x < 0 {
-			return fmt.Errorf("no %q on the screen\n%s", label, p.settle())
-		}
-		click(x+2, y)
-		return nil
-	}
 	// Advanced, at the right end of the footer, leads to the Frame room with
 	// the shelves of Lines open, the others shut and the search emptied.
 	C.board_room(4)
@@ -2643,8 +2750,50 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		return fmt.Errorf("a clicked selection is still pointed at with the pointer away: %q", hint)
 	}
 	p.key(261, 0)
-	if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — ") {
+	grid = p.settle()
+	if hint := hintOf(grid); !strings.HasPrefix(hint, " ▪ Extension — ") {
 		return fmt.Errorf("the keys moved the selection and the line does not say so: %q", hint)
+	}
+	// The thing under the pointer comes first, and the selection comes back
+	// when the pointer has left it.
+	{
+		x, y := cellOf(grid, "mira ⇄ otto")
+		p.draw(input{x: x + 2, y: y})
+		if hint := hintOf(p.draw(input{x: x + 2, y: y})); !strings.HasPrefix(hint, " ▪ Cord — ") {
+			return fmt.Errorf("the selection hides the thing under the pointer: %q", hint)
+		}
+		if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — ") {
+			return fmt.Errorf("the selection is not pointed at after the pointer left: %q", hint)
+		}
+		// Under an open menu the keys do not reach the room, so the line
+		// does not promise what Enter does there.
+		x, y = cellOf(grid, "Line  Extension")
+		if menu := click(x+1, y); !strings.Contains(menu, "Create a Line…") || strings.Contains(hintOf(menu), "Extension — ") {
+			return fmt.Errorf("the selection is pointed at under an open menu\n%s", menu)
+		}
+		p.key(27, 0)
+		if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — ") {
+			return fmt.Errorf("the selection is not pointed at after the menu closed: %q", hint)
+		}
+	}
+	// On another Line an Extension of the same name is another one. Nobody
+	// selected it there, though the card stays with the name.
+	{
+		C.board_room(0)
+		other := room
+		other.Line = "scratch"
+		applySnapshot(other, "0007-scheduler")
+		C.board_room(1)
+		if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Exchange — ") {
+			return fmt.Errorf("an Extension of the same name on another Line is pointed at: %q", hint)
+		}
+		applySnapshot(room, "0007-scheduler")
+		p.settle()
+		p.key(261, 0)
+		p.key(262, 0)
+		if hint := hintOf(p.settle()); !strings.HasPrefix(hint, " ▪ Extension — one assistant's seat on a Line. Enter opens the roadmap it posted.") {
+			return fmt.Errorf("the keys did not select mira again: %q", hint)
+		}
 	}
 	// When what was selected is gone, the card moves to the first Extension.
 	// Nobody selected that one, and it is not pointed at.
@@ -2737,11 +2886,23 @@ func checkExchange(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		return fmt.Errorf("a button at the end of a low card did not lead into its job\n%s", low)
 	}
 	C.board_toggle_view(8)
+	p.settle()
+	// The key of a button that was left out works all the same.
+	p.key(0, 't')
+	if low = p.settle(); !strings.Contains(low, "╡Bring this Line onto a Trunk ╞") {
+		return fmt.Errorf("t did not open the Trunk dialog where its button is left out\n%s", low)
+	}
+	C.board_toggle_view(18)
 	// Narrower still, the second button goes as well.
 	screen.SetSize(44, 29)
 	if low = p.settle(); !strings.Contains(low, "║  [ + Add Extension  F8 ]    ") || strings.Contains(low, "[ + New") {
 		return fmt.Errorf("the footer of a very narrow Exchange cuts a button\n%s", low)
 	}
+	p.key(0, 'n')
+	if low = p.settle(); !strings.Contains(low, "╡Create a Line ╞") {
+		return fmt.Errorf("n did not open Create a Line where its button is left out\n%s", low)
+	}
+	C.board_toggle_view(5)
 	screen.SetSize(160, 44)
 	p.settle()
 	if err := press("[ Remove… ]"); err != nil {
@@ -3568,7 +3729,7 @@ func checkTeam(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	}
 	// Under the workstations the room says where every single step is, and
 	// leads there: the Frame room with the shelves of a team open.
-	if err := gridLacks(grid, "the Team room of a Line on a Trunk", "Every single step of joining, hosting and keys", "is also a form in the Frame room", "[ Advanced ▸ ]"); err != nil {
+	if err := gridLacks(grid, "the Team room of a Line on a Trunk", "Every single step of joining, hosting and keys", "is also a form in the Frame room", "Going there leaves", "[ Advanced ▸ ]"); err != nil {
 		return err
 	}
 	{

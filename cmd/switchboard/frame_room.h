@@ -605,7 +605,13 @@ void draw_frame_room(int width, int top, int height) {
     take_frame_keys(rows, filtered);
     frames_reveal = false;
 
-    if (!show_form) return;
+    // F9 and F10 are for the form on screen in this frame. With the form
+    // hidden behind the list, or its pane folded, the key is dropped: it
+    // does not wait for the next form to be shown.
+    if (!show_form) {
+        frames_shortcut = 0;
+        return;
+    }
     const char *title = w.action >= 0 ? actions[w.action].label.c_str() : "Command";
     // The pane does not take the keyboard by appearing: it stays in the list.
     if (begin_room_pane(" Command", title, ImVec2(static_cast<float>(frames_narrow ? 0 : list_w), static_cast<float>(top)),
@@ -628,4 +634,5 @@ void draw_frame_room(int width, int top, int height) {
     }
     end_room_pane();
     frames_focus_form = false;
+    frames_shortcut = 0;
 }
