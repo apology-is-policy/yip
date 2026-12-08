@@ -367,6 +367,7 @@ enum View {
     WorkstationPBX,
     WorkstationBays,
     Team,
+    Note,
     Frames,
     ViewCount
 };
@@ -398,7 +399,7 @@ const WindowSpec windows[] = {
      "Manage local lines and agents with the buttons above the settings. Use Diagnostics for Doctor and "
      "Resources to inspect or apply the shared resource configuration. Review shows the settings before "
      "Apply runs the operation."},
-    {"Create a Line", 66, 20,
+    {"Create a Line", 66, 26,
      "A line is a named meeting place for agents. Choose a short lowercase name. Review and apply to "
      "create and select it. Workstation PBX Line creates an offline Line. Project Line uses the checkout-based setup. Then choose Add Extension to install the first provider. Other local checkouts can "
      "join by using the same name."},
@@ -431,7 +432,7 @@ const WindowSpec windows[] = {
      "socket for admission counters and clock state. Enroll workstation checks key fingerprints and issues "
      "a challenge. Line administration manages offline root and operator authority. Use SSH for host-local "
      "operations."},
-    {"Compose broadcast", 78, 30,
+    {"Compose broadcast", 78, 34,
      "Choose the broadcast kind and recipients. Enter the message across as many lines as you need. Review "
      "shows the full draft. Apply sends it with the selected attribution. For a relay broadcast use an "
      "authorized operator key."},
@@ -470,6 +471,10 @@ const WindowSpec windows[] = {
      "Ask your Extension to hold the Bay before a build. A queue offer reserves a place; hold confirms the lease. "
      "Release when the work finishes. Recover an expired lease only after checking the original work has stopped."},
     {"Team administration", 88, 30, "Create or unlock your admin vault, install a relay, and resume a setup. On the host, run the displayed command using the verified Yip executable. Each recovery file has a separate phrase. Team locks after ten minutes without input or when this pane closes."},
+    {"Note as operator", 76, 28,
+     "Your own words in the call selected on the Board, marked as from the operator and not as a turn of either "
+     "assistant. The floor stays where it is and nobody owes an answer. Type the note, press F9 to read it once "
+     "more, then F10 to add it. To reach several Extensions at once, compose a broadcast: press b on the Board."},
     {"Frame room", 0, 0,
      "Every form of the board stands here, on nine shelves. Open a shelf, or press / and type a word to find a form "
      "by its name, its command or what it does. The form at the right shows the command line it would run with the "
@@ -780,6 +785,7 @@ struct DialogFooter {
 };
 
 bool pbx_label(const std::string &line) { return line.rfind("PBX · ", 0) == 0; }
+bool happen_box(int index, float width, bool gap_above = true);
 void extension_form(DialogFooter &footer) {
     auto &w = desk[AddAgent];
     auto &f = actions[w.action].fields;
@@ -862,6 +868,7 @@ void extension_form(DialogFooter &footer) {
             ImGui::TextWrapped("A seat keeps its own identity and leaves the folder available for a path-based assistant.");
         }
         end_form();
+        happen_box(w.action, ImGui::GetContentRegionAvail().x - 1);
         footer.add("Back", [&w] { extension_page = ExtensionPage::Assistant; w.result.clear(); });
         footer.task("Review (F9)", EXT_REVIEW, AddAgent, shortcut);
         break;
@@ -1097,8 +1104,85 @@ void action_guide(const Action &action, bool window = true) {
     if (action.label == "Serve in this terminal")
         ImGui::TextWrapped("Apply closes this board and runs the relay in the foreground. Ctrl-C stops the relay.");
 }
-// A request to put the keyboard in the first field of the form drawn next.
+// The values a form holds, as the Go side is given them: a check box as "1"
+// or nothing, a secret only as set or empty. The key changes when they do.
+std::vector<std::string> held_values(int index, std::string *key) {
+    std::vector<std::string> held;
+    *key = std::to_string(index) + '\x1f' + live_line;
+    for (const auto &f : actions[index].fields) {
+        held.push_back(f.checkbox ? (f.checked ? "1" : "") : f.secret ? (f.value[0] ? "1" : "") : f.value.data());
+        *key += '\x1f' + held.back();
+    }
+    return held;
+}
+// "What will happen": what a form will do with the values it holds, one line
+// a change, as the Go side tells it, under a blank row unless told
+// otherwise. A form without such a list draws nothing. The answer says
+// whether a box was drawn.
+struct Happening {
+    std::string key, remark;
+    std::vector<std::string> lines;
+};
+std::map<int, Happening> happenings;
+bool happen_box(int index, float width, bool gap_above) {
+    std::string key;
+    std::vector<std::string> held = held_values(index, &key);
+    auto &h = happenings[index];
+    if (h.key != key) {
+        h.key = key;
+        h.lines.clear();
+        h.remark.clear();
+        std::vector<char *> values;
+        for (auto &value : held) values.push_back(const_cast<char *>(value.c_str()));
+        char *answer = board_effects(index, values.empty() ? nullptr : values.data(), static_cast<int>(values.size()));
+        if (answer) {
+            std::istringstream text(answer);
+            std::free(answer);
+            // A line that begins with a unit separator is the closing remark.
+            for (std::string line; std::getline(text, line);) {
+                if (line.empty()) continue;
+                if (line[0] == '\x1f') h.remark = line.substr(1);
+                else h.lines.push_back(line);
+            }
+        }
+    }
+    if (h.lines.empty()) return false;
+    const int outer = std::max(24, static_cast<int>(width)), inner = outer - 4;
+    struct Row {
+        std::string text;
+        bool bullet, remark;
+    };
+    std::vector<Row> rows;
+    for (const auto &line : h.lines) {
+        bool first = true;
+        for (const auto &part : wrap_lines(line, inner - 2)) {
+            rows.push_back({part, first, false});
+            first = false;
+        }
+    }
+    for (const auto &part : wrap_lines(h.remark, inner - 2)) rows.push_back({part, false, true});
+    if (gap_above) ImGui::Dummy(ImVec2(1, 1));
+    const ImVec2 at = text_box("What will happen", static_cast<int>(rows.size()), outer);
+    auto *draw = ImGui::GetWindowDrawList();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const float y = at.y + static_cast<float>(i);
+        if (rows[i].bullet) draw->AddText(ImVec2(at.x, y), fore_yellow, "•");
+        draw->AddText(ImVec2(at.x + 2, y), rows[i].remark ? ImU32(fore_muted) : ImGui::GetColorU32(ImGuiCol_Text), rows[i].text.c_str());
+    }
+    return true;
+}
+// F9 and F10 pressed in a dialog: Review and Apply, or Run, of the form in it.
+View shortcut_view = ViewCount;
+int shortcut_key = 0;
+int take_shortcut(View v) {
+    if (shortcut_view != v) return 0;
+    shortcut_view = ViewCount;
+    return shortcut_key;
+}
+// A request to put the keyboard in the first field of the form drawn next,
+// or in the one with this label.
 bool focus_first_field = false;
+std::string focus_field;
 // The fields of a form, or their values while it is reviewed or runs. The
 // answer is the first field whose name would be refused.
 Field *form_fields(View v, Action &action, bool summary) {
@@ -1115,6 +1199,8 @@ Field *form_fields(View v, Action &action, bool summary) {
                 show_extra = fold("Use an existing operator installation");
             if (!show_extra) continue;
         }
+        // The note dialog names its Line and its call above the form.
+        if (v == Note && (field.label == "Local line" || field.label == "Call ID")) continue;
         ImGui::PushID(field.label.c_str());
         if (summary) {
             ImGui::TextWrapped("%s: %s", field.label.c_str(),
@@ -1138,9 +1224,10 @@ Field *form_fields(View v, Action &action, bool summary) {
                               (field.label == "Registered Extension" && !launchable_extensions.empty()) ||
                               (field.label == "Local line" && !known_lines.empty());
             if (!list) label_focus();
-            if (!list && focus_first_field) {
+            if (!list && (focus_first_field || (!focus_field.empty() && focus_field == field.label))) {
                 ImGui::SetKeyboardFocusHere();
                 focus_first_field = false;
+                focus_field.clear();
             }
             if (field.secret) {
                 ImGui::InputTextWithHint("##value", hint, field.value.data(), field.value.size(), ImGuiInputTextFlags_Password);
@@ -1176,7 +1263,19 @@ Field *form_fields(View v, Action &action, bool summary) {
         ImGui::PopID();
     }
     focus_first_field = false;
+    focus_field.clear();
     return invalid_name;
+}
+// The values a form cannot run without and does not hold yet, by name.
+std::string missing_values(const Action &action) {
+    std::string names;
+    for (const auto &field : action.fields) {
+        bool optional = false;
+        const std::string name = plain_label(field.label, &optional);
+        if (field.checkbox || optional || field.value[0]) continue;
+        names += (names.empty() ? "" : ", ") + name;
+    }
+    return names;
 }
 void config_form(View v, DialogFooter &footer) {
     auto &w = desk[v];
@@ -1248,28 +1347,39 @@ void config_form(View v, DialogFooter &footer) {
         divider();
     }
     action_guide(action);
+    // A dialog with one thing to type has the keyboard in that field at once.
+    if (v == CreateLine && w.focus) focus_first_field = true;
     ImGui::PushID(active_form);
     Field *invalid_name = form_fields(v, action, reviewing || result_state == 1);
     ImGui::PopID();
     end_form();
+    if (result_state != 1) happen_box(active_form, ImGui::GetContentRegionAvail().x - 1);
+    const int shortcut = take_shortcut(v);
+    const auto run = [v, &w] {
+        if (busy) return;
+        submitted = last_action = w.action;
+        result_owner = v;
+        w.reviewing = false;
+    };
     if (busy && result_owner != v)
         ImGui::TextDisabled("Another operation is running");
     else if (result_state == 1 && result_owner == v) {
         footer.add("Cancel", [] { cancel_requested = true; });
     } else if (result_state != 1) {
-        if (reviewing) {
+        if (action.reads) {
+            // A form that only reads has nothing to review.
+            footer.add("Run (F10)", [run, invalid_name] {
+                if (invalid_name) invalid_name->touched = true;
+                else run();
+            }, shortcut != 0);
+        } else if (reviewing) {
             footer.add("Back", [&w] { w.reviewing = false; });
-            footer.add("Apply", [v, &w] {
-                if (busy) return;
-                submitted = last_action = w.action;
-                result_owner = v;
-                w.reviewing = false;
-            });
+            footer.add("Apply (F10)", run, shortcut == 10);
         } else {
-            footer.add("Review", [&w, invalid_name] {
+            footer.add("Review (F9)", [&w, invalid_name] {
                 if (invalid_name) invalid_name->touched = true;
                 else w.reviewing = true;
-            });
+            }, shortcut == 9);
         }
     }
     if (result.empty()) w.result_seen.clear();
@@ -1363,8 +1473,126 @@ void guide_section(const char *title, const char *body) {
 // their own. They are named as headers so that the Go build sees them change.
 #include "team_window.h"
 
+// A note as operator goes into the call selected on the Board. A project
+// Line takes it as it is. One that runs through a relay wants it signed with
+// the operator's key. A PBX Line has no command for it.
+LiveCall note_call;
+std::string note_needed;
+// A broadcast is a row among the calls. The snapshot names it in its route.
+bool is_broadcast(const LiveCall &call) { return call.route.rfind("Broadcast · ", 0) == 0; }
+bool note_possible() {
+    return live && !pbx_label(live_line) && selected_call >= 0 && selected_call < static_cast<int>(live_calls.size()) &&
+           !is_broadcast(live_calls[selected_call]);
+}
+void open_note() {
+    if (!note_possible() || (busy && result_owner == Note)) return;
+    const char *label = attached_dir.empty() ? "Note as operator" : "Signed note as operator";
+    for (int i = 0; i < static_cast<int>(actions.size()); ++i) {
+        if (actions[i].group != "Calls" || actions[i].label != label) continue;
+        const auto &call = live_calls[selected_call];
+        const bool same = desk[Note].action == i && note_call.id == call.id;
+        if (!same) choose_action(Note, i);
+        for (auto &field : actions[i].fields) {
+            // What was typed for another call does not follow to this one.
+            if (!same && field.label == "Message") field.value.fill(0);
+            if (field.label == "Call ID") std::snprintf(field.value.data(), field.value.size(), "%s", call.id.c_str());
+            if (field.label == "Local line") std::snprintf(field.value.data(), field.value.size(), "%s", live_line.c_str());
+        }
+        note_call = call;
+        note_needed.clear();
+        focus_field = "Message";
+        present(Note);
+        return;
+    }
+}
+void open_compose() {
+    if (live) present(Compose);
+}
+// Letters the Board takes for itself. The answer says whether it did.
+bool board_letter(int code, unsigned int rune) {
+    const auto &g = *ImGui::GetCurrentContext();
+    if (!live || code != 0 || g.OpenPopupStack.Size) return false;
+    // A dialog that has the keyboard keeps it.
+    for (int i = 0; g.NavWindow && i < ViewCount; ++i)
+        if (desk[i].open && g.NavWindow->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str()))
+            return false;
+    if (rune == 'r') {
+        open_note();
+        return true;
+    }
+    if (rune == 'b') {
+        open_compose();
+        return true;
+    }
+    return false;
+}
+void note_form(DialogFooter &footer) {
+    auto &w = desk[Note];
+    const int shortcut = take_shortcut(Note);
+    if (w.action < 0) return;
+    auto &action = actions[w.action];
+    const bool running = w.result_state == 1 && result_owner == Note;
+    ImGui::TextColored(fore_muted, "%s", "In the call");
+    ImGui::TextColored(fore_yellow, "%s", note_call.subject.c_str());
+    ImGui::TextColored(fore_blue, "%s", note_call.participants.c_str());
+    ImGui::SameLine(0, 0);
+    ImGui::TextColored(state_color(note_call), " · %s", call_state(note_call).c_str());
+    divider();
+    for (const auto &field : action.fields)
+        if (field.label == "Local line" && live_line != field.value.data()) {
+            ImGui::TextWrapped("The Line on the board changed. Close this dialog, select a call of the Line you see now and press r.");
+            return;
+        }
+    if (w.reviewing) ImGui::TextColored(fore_yellow, "%s", "Read it once more. Apply adds it to the call.");
+    std::vector<std::string> labels;
+    for (const auto &field : action.fields)
+        if (!field.checkbox && field.label != "Local line" && field.label != "Call ID") labels.push_back(field.label);
+    begin_form(labels);
+    ImGui::PushID(w.action);
+    form_fields(Note, action, w.reviewing || running);
+    ImGui::PopID();
+    end_form();
+    if (!running) happen_box(w.action, ImGui::GetContentRegionAvail().x - 1);
+    if (!note_needed.empty()) ImGui::TextColored(fore_red, "Still needed: %s", note_needed.c_str());
+    if (busy && result_owner != Note) {
+        ImGui::TextDisabled("Another operation is running");
+    } else if (running) {
+        footer.add("Cancel", [] { cancel_requested = true; });
+    } else if (w.reviewing) {
+        footer.add("Back", [&w] { w.reviewing = false; });
+        footer.add("Apply (F10)", [&w] {
+            if (busy) return;
+            submitted = last_action = w.action;
+            result_owner = Note;
+            w.reviewing = false;
+        }, shortcut == 10);
+    } else {
+        if (!w.result.empty() && w.result_state == 0) footer.add("Close", [&w] { w.open = false; });
+        footer.add("Review (F9)", [&w, &action] {
+            note_needed = missing_values(action);
+            if (note_needed.empty()) {
+                w.reviewing = true;
+                w.result.clear();
+            }
+        }, shortcut == 9);
+    }
+    if (w.result.empty()) w.result_seen.clear();
+    if (!w.result.empty()) {
+        divider();
+        // A new result is brought into view.
+        if (w.result != w.result_seen) {
+            ImGui::SetScrollHereY(1.0f);
+            w.result_seen = w.result;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : w.result_state == 1 ? fore_blue : fore_green));
+        ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
 void pane_body(View v, DialogFooter &footer) {
     if (v == Team) { team_form(footer); return; }
+    if (v == Note) { note_form(footer); return; }
     if (v == WorkstationBays) {
         if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
         else status_lines(extra_text[4], extra_inks[4], true);
@@ -1584,10 +1812,18 @@ extern "C" void board_extension_shortcut(int key) {
         return;
     }
     auto *window = ImGui::FindWindowByName(" Add Extension");
-    if (!desk[AddAgent].open || g.NavWindow->RootWindow != window)
+    if (desk[AddAgent].open && g.NavWindow->RootWindow == window) {
+        advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace || extension_page == ExtensionPage::WorktreeReady)) ||
+                            (key == 10 && extension_page == ExtensionPage::Review);
         return;
-    advance_extension = (key == 9 && (extension_page == ExtensionPage::Assistant || extension_page == ExtensionPage::Workspace || extension_page == ExtensionPage::WorktreeReady)) ||
-                        (key == 10 && extension_page == ExtensionPage::Review);
+    }
+    // Any other dialog: the form in it takes the key when it is drawn next.
+    for (int i = 0; i < ViewCount; ++i)
+        if (desk[i].open && g.NavWindow->RootWindow == ImGui::FindWindowByName((std::string(" ") + windows[i].title).c_str())) {
+            shortcut_view = static_cast<View>(i);
+            shortcut_key = key;
+            return;
+        }
 }
 extern "C" int board_extension_task() { return extension_task; }
 extern "C" int board_take_action() {
@@ -1616,6 +1852,11 @@ extern "C" void board_result(const char *text, int state) {
     w.result = text;
     w.result_state = state;
     busy = state == 1;
+    if (result_owner == Note && state == 0 && w.action >= 0) {
+        // A note that was added is not left in the field to be added again.
+        for (auto &field : actions[w.action].fields)
+            if (field.label == "Message") field.value.fill(0);
+    }
     if (result_owner == Trunk && !busy)
         trunk_pending = state == 0 && extension_task == EXT_INSPECT && w.result.find("\nPending plan ") != std::string::npos;
     if ((result_owner == WorkspaceSettings || result_owner == Trunk) && !busy) w.reviewing = state == 0 && extension_task == EXT_REVIEW;
@@ -2117,7 +2358,13 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Call")) {
-            if (ImGui::MenuItem("Compose broadcast…")) present(Compose);
+            if (ImGui::MenuItem("Note as operator…", "r", false, note_possible())) open_note();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                hint(pbx_label(live_line) ? "Note as operator — needs a project Line. On a PBX Line, a broadcast reaches its Extensions."
+                     : note_possible() ? "Note as operator — your own words in the selected call. The floor stays where it is."
+                                       : "Note as operator — goes into a call. Select one first; a broadcast takes replies, not notes.");
+            if (ImGui::MenuItem("Compose broadcast…", "b")) open_compose();
+            if (ImGui::IsItemHovered()) hint("Broadcast — one message to several Extensions at once, outside any call.");
             if (ImGui::MenuItem("Broadcasts")) board_toggle_view(Broadcasts);
             ImGui::EndMenu();
         }
@@ -2159,6 +2406,8 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
     if (room == RoomBoard) draw_board_room(width, pane_height, toggle_calls != 0, toggle_chat != 0, wheel);
     if (room == RoomFrames) draw_frame_room(width, 2, static_cast<int>(pane_height));
     if (live) draw_views(width,height);
+    // A key no form took in this frame is not kept for a later one.
+    shortcut_view = ViewCount;
     bottom_rows(width, height);
     frame_popups();
     if (board_take_quit()) quit = true;

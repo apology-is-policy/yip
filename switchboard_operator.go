@@ -34,6 +34,25 @@ func switchboardOperator(action string, args []string) (string, error) {
 		return v.flash, nil
 	}
 	args, callID := takeFlag(args, "--call", "")
+	if action == "--note" {
+		// A note as the operator: into the call named, whoever its sides are.
+		// The floor and pending byes stay as they are.
+		if !filepath.IsLocal(callID) || filepath.Base(callID) != callID {
+			return "", errors.New("select a local call ID")
+		}
+		if len(args) != 0 {
+			return "", errors.New("unexpected note arguments")
+		}
+		call, err := LoadCall(callID)
+		if err != nil {
+			return "", fmt.Errorf("no such call %q", callID)
+		}
+		n, err := AppendNote(call, by, AuthorHuman, stdinBody())
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Note %d added to %s as %s (human)", n, call.ID, by), nil
+	}
 	args, dispute := takeFlag(args, "--dispute", "")
 	if !filepath.IsLocal(callID) || filepath.Base(callID) != callID || !filepath.IsLocal(dispute) || filepath.Base(dispute) != dispute {
 		return "", errors.New("select a local call ID and dispute ID")

@@ -441,3 +441,63 @@ func TestNoCallMeansNoWrite(t *testing.T) {
 		t.Fatalf("keys created something out of nothing: %d entries", len(ents))
 	}
 }
+
+// The board's note as operator goes into the call it names, whoever its two
+// sides are and wherever the board runs. It is marked as a human's, moves no
+// floor and clears no bye.
+func TestSwitchboardNoteGoesIntoTheNamedCall(t *testing.T) {
+	tmpLine(t)
+	c, _ := NewCall("aux", "main", "note path")
+	if _, err := AppendTurn(c, "aux", "first turn", false); err != nil {
+		t.Fatal(err)
+	}
+	before := floorOf(c)
+	stdin := os.Stdin
+	t.Cleanup(func() { os.Stdin = stdin })
+	feed := func(text string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "body")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		os.Stdin = f
+	}
+	feed("Hold the long suite until I say so.\n")
+	message, err := switchboardOperator("--note", []string{"--call", c.ID, "--by", "mira-at-the-board"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, _ := Notes(c)
+	if len(notes) != 1 || notes[0].From != "mira-at-the-board" || notes[0].Kind != AuthorHuman ||
+		strings.TrimSpace(notes[0].Body) != "Hold the long suite until I say so." {
+		t.Fatalf("note was not recorded as the operator's: %+v", notes)
+	}
+	if !strings.Contains(message, c.ID) || !strings.Contains(message, "mira-at-the-board") {
+		t.Fatalf("message does not name the call and the author: %q", message)
+	}
+	if after := floorOf(c); after != before {
+		t.Fatalf("a note moved the floor from %q to %q", before, after)
+	}
+	// Without a name it is the operator's.
+	feed("Second.")
+	if _, err := switchboardOperator("--note", []string{"--call", c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ = Notes(c); len(notes) != 2 || notes[1].From != "operator" {
+		t.Fatalf("default author: %+v", notes)
+	}
+	for _, bad := range [][]string{{"--call", "no-such-call"}, {"--call", "../" + c.ID}, {"--call", c.ID, "extra"}, {}} {
+		feed("x")
+		if _, err := switchboardOperator("--note", bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if notes, _ = Notes(c); len(notes) != 2 {
+		t.Fatalf("a refused note was recorded: %d notes", len(notes))
+	}
+}

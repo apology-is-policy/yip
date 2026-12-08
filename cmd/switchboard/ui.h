@@ -95,6 +95,12 @@ bool roadmaps_wanted();
 // Keys a room takes for itself. The answer says whether it did.
 bool roadmaps_key(int code, unsigned int rune);
 bool frames_key(int code, unsigned int rune);
+// Letters of the Board: r for a note as operator in the selected call, b for
+// a broadcast. They rest while a dialog has the keyboard.
+bool board_letter(int code, unsigned int rune);
+bool note_possible();
+void open_note();
+void open_compose();
 // Text for the operator's clipboard, taken by the Go side.
 void copy_text(const std::string &text);
 
@@ -121,6 +127,12 @@ float form_column();
 bool fold(const char *label);
 // A label as shown: without the " (optional)" a field's name may end with.
 std::string plain_label(const std::string &label, bool *optional = nullptr);
+// Text broken into lines of at most a number of cells, at its spaces.
+std::vector<std::string> wrap_lines(const std::string &text, int cells);
+// A frame of its own inside a form, "┌─ Title ───┐", around a number of rows
+// and as wide as given. The answer is the first cell inside it. The cursor is
+// left under the frame.
+ImVec2 text_box(const char *title, int rows, int outer);
 
 } // namespace sb
 
