@@ -286,8 +286,14 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 os.write(master, b'\x1b')
                 wait_for(lambda: not extension_text('╡Compose broadcast ╞'), 'the broadcast dialog to close')
 
-                os.write(master,b'\x1b[15~')  # F5 opens Team administration.
+                # F5 is the Team room: the stages of the team, the workstations
+                # of the Line, and the page its private helper sends.
+                os.write(master,b'\x1b[15~')
                 wait_for(lambda: extension_text('Create an admin vault'), 'fresh Team page')
+                for label in ['╡Team · isolated-ui-fixture ╞', '┌─ This workstation ─', '┌─ Trunk ─', '┌─ Central Office ─', '╡Workstations of this Line ╞',
+                              '╡Team administration ╞']:
+                    assert extension_text(label), label
+                (evidence/'team-room.txt').write_text('\n'.join(terminal_rows(output, 160, 44)))
                 click_label('Create an admin vault')
                 wait_for(lambda: extension_text('Repeat master password'), 'masked admin creation form')
                 click_label('Master password')
@@ -301,8 +307,8 @@ with tempfile.TemporaryDirectory(prefix='yip-pty-', dir='/tmp') as tmp, ExitStac
                 wait_for(lambda: extension_text('Install a relay'), 'unlocked Team page')
                 click_label('Lock admin')
                 wait_for(lambda: extension_text('Unlock this desk'), 'locked Team page')
-                os.write(master,b'\x1b')
-                drain(.3)
+                os.write(master,b'\x1b')  # Esc leads from the room back to the Board
+                wait_for(lambda: not extension_text('╡Team administration ╞') and extension_text('╡Transcript ╞'), 'the Board after the Team room')
 
                 os.write(master, b'\x1b[19~')  # F8 opens Add Extension
                 wait_for(lambda: extension_text('Name others will call'), 'extension name field')

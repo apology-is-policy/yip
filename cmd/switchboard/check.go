@@ -446,6 +446,9 @@ func check() error {
 	if err := checkPhraseBook(screen, live, draw, click); err != nil {
 		return err
 	}
+	if err := checkTeam(screen, live, draw, click); err != nil {
+		return err
+	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
 	for _, size := range [][2]int{{124, 36}, {80, 24}, {40, 10}} {
 		screen.SetSize(size[0], size[1])
@@ -1897,7 +1900,7 @@ func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw fun
 		p.key(262, 0)
 	}
 	grid = p.settle()
-	if err := gridLacks(grid, "three words further", "▸ Line", "Enter Show it on the board"); err != nil {
+	if err := gridLacks(grid, "three words further", "▸ Line", "Enter Show it"); err != nil {
 		return err
 	}
 	// Enter leads to the room of the word. Beside the room the book stays,
@@ -2024,7 +2027,7 @@ func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw fun
 	// Enter there closes the book to show the room, also for a word of this room.
 	C.board_help()
 	grid = p.settle()
-	if err := gridLacks(row(grid, 35), "the key bar of a phrase book over the room", "Esc Close", "Enter Show it on the board"); err != nil {
+	if err := gridLacks(row(grid, 35), "the key bar of a phrase book over the room", "Esc Close", "Enter Show it"); err != nil {
 		return err
 	}
 	p.key(13, 0)
@@ -2045,5 +2048,186 @@ func checkPhraseBook(screen tcell.SimulationScreen, live boardSnapshot, draw fun
 	if grid = p.settle(); strings.Contains(grid, "Phrase book") {
 		return fmt.Errorf("the phrase book did not close\n%s", grid)
 	}
+	return nil
+}
+
+// The Team room: this workstation, the Trunk and the Central Office joined by
+// a cord, the workstations of the Line, and the page of the Team helper drawn
+// as a form. The helper is wanted only while the room is on screen.
+func checkTeam(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(160, 44)
+	C.board_room(0)
+	p.settle()
+	if C.board_team_visible() != 0 {
+		return fmt.Errorf("Team administration is wanted outside its room")
+	}
+	row := func(grid, label string) string {
+		for _, r := range strings.Split(grid, "\n") {
+			if strings.Contains(r, label) {
+				return r
+			}
+		}
+		return ""
+	}
+	team := live
+	team.Line = pbxLabel + "quay"
+	team.Jacks = []boardJack{{Name: "mira", State: "contact"}, {Name: "otto", Actor: "otto-at-atlas", State: "quiet"},
+		{Name: "juno", Workstation: "lab-mac", State: "remote"}, {Name: "kai", Workstation: "lab-mac", State: "remote"},
+		{Name: "bolt", Workstation: "rhel-build", State: "remote"}}
+	team.PBXLamp, team.TrunkLamp, team.TrunkText = "on", "on", "connected"
+	team.Office = &boardOffice{Address: "studio-co.example.net", Entry: 412}
+	applySnapshot(team, "first")
+	// A page as the helper sends it: a locked vault.
+	locked := nativeTeamPage{Title: "Team administration", Detail: "Admin locked. Unlock this desk to manage your teams."}
+	locked.Fields = []struct {
+		Label, Value string
+		Secret       bool
+	}{{"Master password", "", true}}
+	locked.Buttons = []struct{ ID, Label string }{{"unlock", "Unlock"}, {"open-desk", "Workstation and cards"}}
+	showTeamPage(locked)
+	C.board_room(3)
+	grid := p.settle()
+	rows := strings.Split(grid, "\n")
+	if C.board_room_current() != 3 || C.board_team_visible() == 0 || !strings.Contains(rows[1], "Team") || !strings.Contains(rows[43], "F5 Team") {
+		return fmt.Errorf("the Team room did not open\n%s", grid)
+	}
+	if err := gridLacks(grid, "the Team room of a Line on a Trunk", "╡Team · quay ╞", "┌─ This workstation ─", "● PBX running", "mira, otto work here",
+		"┌─ Trunk ─", "⇅ connected", "verified to entry 412", "┌─ Central Office ─", "studio-co.example.net", "the server this team shares",
+		"This Line is shared: its Central Office links the workstations listed below.",
+		"╡Workstations of this Line ╞", "WORKSTATION", "EXTENSIONS", "this workstation", "mira, otto (as", "otto-at-atlas)", "lab-mac", "juno, kai", "rhel-build", "bolt",
+		"Of another workstation the board knows the",
+		"╡Team administration ╞", "Admin locked. Unlock this desk to manage your teams.", "Master password", "[ Unlock ]", "[ Workstation and cards ]"); err != nil {
+		return err
+	}
+	// The cord leaves the side of one stage and enters the next, twice.
+	if stage := row(grid, "● PBX running"); strings.Count(stage, "╞══") != 2 || strings.Count(stage, "══╡") != 2 || strings.Contains(stage, "╌") {
+		return fmt.Errorf("the cord of a connected Trunk\n%s", grid)
+	}
+	// The page is named like its pane, so the name stands once: on the frame.
+	if strings.Count(grid, "Team administration") != 1 {
+		return fmt.Errorf("the page repeats the title of its pane\n%s", grid)
+	}
+	// The room has no keys of its own, and the Board's are not offered in it.
+	if err := gridShows(rows[43], "the key bar of the Team room", "n p Call", "Note as operator", "Fold panes"); err != nil {
+		return err
+	}
+	// A click on a label puts the keyboard in its field. A password is not shown.
+	x, y := cellOf(grid, "Master password")
+	click(x+2, y)
+	p.settle()
+	if C.board_editing() == 0 {
+		return fmt.Errorf("a click on the label did not reach the password field\n%s", p.settle())
+	}
+	p.typeText("larch-9-harbour")
+	grid = p.settle()
+	if strings.Contains(grid, "larch-9") || C.GoString(C.board_team_value(0)) != "larch-9-harbour" {
+		return fmt.Errorf("the password field: holds %q\n%s", C.GoString(C.board_team_value(0)), grid)
+	}
+	// A button of the page asks the helper for its action.
+	x, y = cellOf(grid, "[ Unlock ]")
+	click(x+3, y)
+	if action := C.GoString(C.board_team_command()); action != "unlock" {
+		return fmt.Errorf("the button asked for %q, want unlock\n%s", action, p.settle())
+	}
+	C.board_team_sent(1)
+	if err := gridLacks(p.settle(), "a page that waits for the helper", "Working…"); err != nil {
+		return err
+	}
+	// The next page has a name of its own, which stands above it. The
+	// password is gone with the page that asked for it.
+	card := nativeTeamPage{Title: "Red card · lab-mac", Detail: "Line  quay\nWorkstation  lab-mac\nStatus  Request received", Unlocked: true}
+	card.Buttons = []struct{ ID, Label string }{{"approve-card", "Codes match · approve"}, {"lock", "Lock admin"}}
+	showTeamPage(card)
+	grid = p.settle()
+	if err := gridLacks(grid, "a page with a name of its own", "Red card · lab-mac", "Status  Request received", "[ Codes match · approve ]", "[ Lock admin ]"); err != nil {
+		return err
+	}
+	if C.board_team_value(0) != nil || strings.Contains(grid, "Master password") {
+		return fmt.Errorf("the next page kept a field of the last one\n%s", grid)
+	}
+
+	// F1: the book is about the room, which keeps its stages beside it.
+	C.board_help()
+	grid = p.settle()
+	if err := gridLacks(grid, "the phrase book in the Team room", "╡Phrase book ╞", "The team behind the Line on the board", "┌─ This workstation ─",
+		"╡Team administration ╞"); err != nil {
+		return err
+	}
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 3 || strings.Contains(grid, "╡Phrase book ╞") {
+		return fmt.Errorf("Esc on the phrase book left the Team room\n%s", grid)
+	}
+
+	// A Trunk that is down: the cord is broken and the lamp's text says why.
+	down := team
+	down.Jacks, down.Office = nil, nil
+	down.Error, down.TrunkLamp, down.TrunkText = "Trunk disconnected", "warn", "disconnected · no route to the office"
+	applySnapshot(down, "")
+	grid = p.settle()
+	if err := gridLacks(grid, "the Team room of a Line whose Trunk is down", "! disconnected", "no route to the office", "address not known here",
+		"its Extensions were not read", "Trunk disconnected"); err != nil {
+		return err
+	}
+	if stage := row(grid, "! disconnected"); strings.Count(stage, "╞╌╌") != 2 || strings.Contains(stage, "═") {
+		return fmt.Errorf("the cord of a Trunk that is down\n%s", grid)
+	}
+	// A stopped PBX says so.
+	stopped := down
+	stopped.PBXLamp, stopped.TrunkLamp, stopped.TrunkText, stopped.Error = "off", "", "", "Workstation PBX is stopped."
+	applySnapshot(stopped, "")
+	if err := gridLacks(p.settle(), "the Team room over a stopped PBX", "● PBX stopped"); err != nil {
+		return err
+	}
+	// A Line without a Trunk: three stages and no cord.
+	applySnapshot(live, "first")
+	grid = p.settle()
+	if err := gridLacks(grid, "the Team room of a Line without a Trunk", "╡Team · test-live-line ╞", "a project Line", "○ none",
+		"this Line stays on this workstation", "a server that a team shares", "This Line has no Trunk.", "This Line has no Trunk, and so no other"); err != nil {
+		return err
+	}
+	if stage := row(grid, "○ none"); strings.ContainsAny(stage, "╞╡═╌") {
+		return fmt.Errorf("a Line without a Trunk has a cord\n%s", grid)
+	}
+
+	// On a narrower or a lower terminal Team administration has the room.
+	for _, size := range [][2]int{{100, 40}, {160, 28}, {80, 24}} {
+		screen.SetSize(size[0], size[1])
+		grid = p.settle()
+		if err := gridLacks(grid, fmt.Sprintf("the Team room at %dx%d", size[0], size[1]), "╡Team administration ╞", "Red card · lab-mac", "[ Lock admin ]"); err != nil {
+			return err
+		}
+		if err := gridShows(grid, fmt.Sprintf("the Team room at %dx%d", size[0], size[1]), "┌─ This workstation ─", "╡Workstations of this Line ╞"); err != nil {
+			return err
+		}
+	}
+	screen.SetSize(160, 44)
+	p.settle()
+
+	// The helper hands a new Extension to its dialog, and the room is left.
+	v, free := cstrings("quay", "reviewer")
+	C.board_team_assistant(v[0], v[1])
+	free()
+	grid = p.settle()
+	if C.board_room_current() != 0 || C.board_team_visible() != 0 || !strings.Contains(grid, "╡Add Extension ╞") || !strings.Contains(grid, "reviewer") {
+		return fmt.Errorf("the Extension the Team helper asked for: room %d\n%s", int(C.board_room_current()), grid)
+	}
+	p.key(27, 0)
+	if p.settle(); C.board_editing() != 0 {
+		p.key(27, 0)
+	}
+	if grid = p.settle(); strings.Contains(grid, "╡Add Extension ╞") {
+		return fmt.Errorf("the Add Extension dialog stayed open\n%s", grid)
+	}
+	// Esc leads from the room to the Board, and the helper is no longer wanted.
+	C.board_room(3)
+	p.settle()
+	p.key(27, 0)
+	if grid = p.settle(); C.board_room_current() != 0 || C.board_team_visible() != 0 {
+		return fmt.Errorf("Esc did not lead from the Team room to the Board\n%s", grid)
+	}
+	showTeamPage(nativeTeamPage{})
+	C.board_team_sent(0)
+	p.settle()
 	return nil
 }
