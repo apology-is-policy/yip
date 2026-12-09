@@ -149,6 +149,12 @@ func TestPairLauncherProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "unexpected launcher arguments:", args)
 		os.Exit(3)
 	}
+	// A pane that lost its environment would have the launcher start a PBX
+	// of its own under the fixture's HOME, which nothing stops afterwards.
+	if os.Getenv("YIP_V2_HOME") == "" {
+		fmt.Fprintln(os.Stderr, "launcher: the pane did not bring YIP_V2_HOME")
+		os.Exit(5)
+	}
 	err := pbxCLI(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	// The launcher replaces this process with the assistant. Returning means
 	// it did not.
