@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 )
 
 const (
@@ -183,10 +184,53 @@ func littleEndianToBigInt(b []byte) *big.Int {
 //  3. x^2 = (y^2 - 1)/(d*y^2 + 1) mod p has a square root x
 //  4. if x == 0, sign bit must be 0 (RFC 8032 §5.1.3)
 //  5. [8]P != (0, 1) (rejects all 8 small-order / torsion points)
+//
+// The answer depends on the 32 bytes alone, and the arithmetic below is slow:
+// an inverse and a square root in math/big. A replica that opens its log
+// checks the same few keys and the R of every signature in it, each time it
+// opens. So a point that passed is remembered, and only such a point: one
+// that fails is computed again and fails with its own words.
 func validateEd25519PointStrict(b []byte) error {
 	if len(b) != Ed25519PublicKeySize {
 		return fmt.Errorf("%w: ed25519 point length %d != 32", ErrInvalidKey, len(b))
 	}
+	point := [Ed25519PublicKeySize]byte(b)
+	strictPoints.RLock()
+	_, passed := strictPoints.passed[point]
+	strictPoints.RUnlock()
+	if passed {
+		return nil
+	}
+	if err := strictPointCheck(b); err != nil {
+		return err
+	}
+	strictPoints.Lock()
+	// A peer can sign with as many keys and nonces as it likes, so the
+	// memory has an end. Forgetting everything costs the next checks their
+	// arithmetic once more and nothing else.
+	if len(strictPoints.passed) >= strictPointsKept {
+		clear(strictPoints.passed)
+	}
+	strictPoints.passed[point] = struct{}{}
+	strictPoints.Unlock()
+	return nil
+}
+
+// strictPointsKept is how many points that passed are remembered: about a
+// megabyte and a half at most.
+var strictPointsKept = 1 << 15
+
+var strictPoints = struct {
+	sync.RWMutex
+	passed map[[Ed25519PublicKeySize]byte]struct{}
+}{passed: map[[Ed25519PublicKeySize]byte]struct{}{}}
+
+// strictPointCheck is the check a point that is not remembered goes through.
+// A test counts how often that happens.
+var strictPointCheck = checkEd25519PointStrict
+
+// checkEd25519PointStrict is the check itself, for 32 bytes.
+func checkEd25519PointStrict(b []byte) error {
 	signBit := (b[31] >> 7) & 1
 	yBytes := bytes.Clone(b)
 	yBytes[31] &^= 0x80
