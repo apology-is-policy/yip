@@ -28,7 +28,8 @@ To pair Claude Code and Codex on one repository, run `yip pair` inside it.
 Each assistant gets its own worktree and branch, both join a new PBX Line, and
 they open side by side in tmux, with the Switchboard under them. The same
 command brings you back to them, and `yip pair status` says what each one is
-doing.
+doing. A name makes another pair in the same repository, `yip pair list` names
+them, and `yip pair --rewake` is for a workplace without Claude Code channels.
 [Pair two assistants](docs/PBX-LOCAL.md#pair-claude-code-and-codex-on-one-repository)
 
 For a team Line, pair each workstation from **Join a line**, then use
