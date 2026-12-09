@@ -32,6 +32,12 @@ func TestPairPlanNames(t *testing.T) {
 	if p.peer(p.Seats[0]).Ext != "codex" || p.peer(p.Seats[1]).Ext != "claude" {
 		t.Fatal("each seat's partner is the other seat")
 	}
+	if got := p.again(); got != "yip pair login-flow" {
+		t.Fatalf("the way back to a named pair: %q", got)
+	}
+	if unnamed, err := newPairPlan("/src/Shop.Web", "pair"); err != nil || unnamed.again() != "yip pair" {
+		t.Fatalf("the way back to the pair without a name: %q, %v", unnamed.again(), err)
+	}
 	for _, bad := range []string{"", "---", "!?"} {
 		if _, err := newPairPlan("/src/shop", bad); err == nil {
 			t.Fatalf("name %q was accepted", bad)
@@ -297,6 +303,7 @@ func newPairFixture(t *testing.T) *pairFixture {
 	t.Setenv("YIP_PBX_SESSION", "")
 	t.Setenv("YIP_PAIR_CLAUDE_ARGS", "")
 	t.Setenv("YIP_PAIR_CODEX_ARGS", "")
+	t.Setenv("YIP_PAIR_CLAUDE", "")
 	t.Setenv("TMUX", "")
 	bin := filepath.Join(root, "bin")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

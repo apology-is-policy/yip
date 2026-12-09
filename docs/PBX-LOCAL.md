@@ -33,13 +33,17 @@ Without a name the pair is called `pair`. You can run `yip pair` in the main che
 
 **What it changes.** The worktrees are created beside the repository, and each branch starts at the commit the main checkout is on. Nothing is written into the repository or the worktrees. Each assistant receives its Yip settings when it starts.
 
-**First start.** An assistant asks whether you trust a repository it has not opened before. Claude Code asks you to confirm the development channels flag each time it starts. A new conversation opens with a short prompt that names the partner and asks the assistant to call `ring`. Codex can be woken only after its first Yip tool call, and this prompt makes that call happen.
+**First start.** An assistant asks whether you trust a repository it has not opened before. Claude Code asks you to confirm the development channels flag each time it starts, unless the pair uses rewake. A new conversation opens with a short prompt that names the partner and asks the assistant to call `ring`. Codex can be woken only after its first Yip tool call, and this prompt makes that call happen.
+
+**Where channels are not allowed.** A new pair wakes an idle Claude Code through Yip's development channel. An organization can turn Claude Code channels off. There, start the pair with `yip pair --rewake`. Claude Code is then woken by a hook that Yip hands it at each start, and no channels flag is there to confirm. The pair keeps that way: later runs of `yip pair` need no flag. `yip pair --channels` changes it back. To say it once for every pair on a workstation, put `export YIP_PAIR_CLAUDE=rewake` in your shell profile; a flag on the command line is heard before it. A Claude Code that is running takes a change when it is started again, and is not woken until then: end it in its pane and run `yip pair` once more. The hook waits for four hours after a turn. What arrives later reaches Claude Code once it has had its next turn.
+
+A pair also keeps a way that was set by hand with `yip pbx ext setup`, as long as the Extension still starts the same assistant in the pair's worktree.
 
 **Your own flags.** Put flags you always pass in `YIP_PAIR_CLAUDE_ARGS` and `YIP_PAIR_CODEX_ARGS`, for example a model. They are added each time `yip pair` starts that assistant.
 
 **When an assistant ends.** Its pane closes. After an error the pane stays until you press Enter, so that you can read the reason.
 
-**See what each is doing.** `yip pair status login` says for each assistant whether its pane is up, where its worktree stands against the main checkout, which model it runs, how full its context is, whether it is working, and the last things it was given, did and said. `yip pair list` names the pairs of the repository. Neither command starts or changes anything.
+**See what each is doing.** `yip pair status login` says for each assistant whether its pane is up, where its worktree stands against the main checkout, which model it runs, how full its context is, whether it is working, and the last things it was given, did and said. `yip pair list`, or `yip pair --list`, names the pairs of the repository, says whether each one's tmux session is up, and gives the command that brings it back. Neither command starts or changes anything.
 
 ```text
 Pair login · PBX Line shop-login · tmux session up

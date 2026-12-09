@@ -566,9 +566,19 @@ func TestPairStatusAndList(t *testing.T) {
 	// A worktree beside the repository that yip pair could not have named is
 	// not a pair.
 	f.git(f.repo, "worktree", "add", "-q", "-b", "notes", f.repo+"-Old_Notes-codex")
-	if out, err = run("list"); err != nil || !strings.HasPrefix(out, "pair ") || !strings.Contains(out, "PBX Line demo-pair") || !strings.Contains(out, "tmux session up") ||
+	if out, err = run("list"); err != nil || !strings.HasPrefix(out, "pair ") || !strings.Contains(out, "PBX Line demo-pair") || !strings.HasSuffix(out, "tmux session up · come back with: yip pair\n") ||
 		strings.Count(out, "\n") != 1 {
 		t.Fatalf("list: %v\n%s", err, out)
+	}
+	// The list is also asked for as a flag, and a program gets the command too.
+	if flagged, err := run("--list"); err != nil || flagged != out {
+		t.Fatalf("--list: %v\n%s", err, flagged)
+	}
+	if asJSON, err := run("--json", "--list"); err != nil || !strings.Contains(asJSON, `"command": "yip pair"`) || !strings.Contains(asJSON, `"session": true`) {
+		t.Fatalf("--list --json: %v\n%s", err, asJSON)
+	}
+	if _, err := run("--list", "pair"); err == nil || !strings.Contains(err.Error(), "yip pair list [--json]") {
+		t.Fatalf("--list with a name: %v", err)
 	}
 	// Looking asked tmux for its panes and nothing else, and wrote nothing.
 	for _, call := range f.calls(f.tmuxLog) {
@@ -585,7 +595,7 @@ func TestPairStatusAndList(t *testing.T) {
 	if out, err = run("status"); err != nil || !strings.Contains(out, "no tmux session. Start it with: yip pair\n") || strings.Contains(out, "its pane is closed") {
 		t.Fatalf("status without a session: %v\n%s", err, out)
 	}
-	if out, err = run("list"); err != nil || !strings.Contains(out, "no tmux session") {
+	if out, err = run("list"); err != nil || !strings.HasSuffix(out, "no tmux session · start it with: yip pair\n") {
 		t.Fatalf("list without a session: %v\n%s", err, out)
 	}
 	// A seat whose record is not there yet says so, and one whose worktree is gone.

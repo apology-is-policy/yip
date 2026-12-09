@@ -22,7 +22,8 @@ Run them anywhere inside the repository of the pair.
           its worktree stands, and what its own record of the conversation
           holds: the model, how full the context is, whether it is working,
           and the last things it was given, did and said.
-  list    names the pairs of this repository.
+  list    names the pairs of this repository, and for each one the command
+          that attaches to it or starts it again. yip pair --list is the same.
   --json  prints the same as one JSON object, for a program or an agent.
 
 The record is Claude Code's transcript and Codex's rollout, read on this
@@ -369,6 +370,7 @@ func pairObserveCLI(verb string, args []string, out io.Writer) error {
 			Pair    string `json:"pair"`
 			Line    string `json:"line"`
 			Session bool   `json:"session"`
+			Command string `json:"command"`
 		}
 		rows := []row{}
 		for _, name := range found {
@@ -376,7 +378,7 @@ func pairObserveCLI(verb string, args []string, out io.Writer) error {
 			if err != nil {
 				continue
 			}
-			rows = append(rows, row{p.Name, p.Line, p.panes() != nil})
+			rows = append(rows, row{p.Name, p.Line, p.panes() != nil, p.again()})
 		}
 		if asJSON {
 			return emit(rows)
@@ -386,11 +388,11 @@ func pairObserveCLI(verb string, args []string, out io.Writer) error {
 			return err
 		}
 		for _, r := range rows {
-			session := "tmux session up"
+			session := "tmux session up · come back with: "
 			if !r.Session {
-				session = "no tmux session"
+				session = "no tmux session · start it with: "
 			}
-			fmt.Fprintf(out, "%-16s PBX Line %-24s %s\n", r.Pair, r.Line, session)
+			fmt.Fprintf(out, "%-16s PBX Line %-24s %s%s\n", r.Pair, r.Line, session, r.Command)
 		}
 		return nil
 	}

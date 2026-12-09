@@ -20,7 +20,7 @@ import (
 	"github.com/apology-is-policy/yip/internal/pbxipc"
 )
 
-const pairHelp = `yip pair [NAME] [--detach] [--no-board]
+const pairHelp = `yip pair [NAME] [--detach] [--no-board] [--rewake | --channels]
 yip pair status [NAME] [--json]
 yip pair list [--json]
 
@@ -35,6 +35,10 @@ conversations when the session is gone.
               with its own Line, worktrees and conversations.
   --detach    set everything up and start the assistants without attaching.
   --no-board  leave the Switchboard out of the tmux session.
+  --rewake    wake an idle Claude Code through a hook of its own. Use it
+              where Claude Code channels are not allowed.
+  --channels  wake it through Yip's development channel. A new pair does
+              that unless it is told otherwise.
 
 For a repository in ~/src/shop and the name login:
 
@@ -47,9 +51,15 @@ settings when it starts. Put flags you always pass to an assistant in
 YIP_PAIR_CLAUDE_ARGS and YIP_PAIR_CODEX_ARGS. It needs git, tmux, claude and
 codex on the PATH.
 
+A pair keeps the way its Claude Code is woken until --rewake or --channels
+names the other one. YIP_PAIR_CLAUDE=rewake, or channels, says the same for
+every pair this workstation starts. A Claude Code that is running takes the
+change when it is started again.
+
 yip pair status says what each assistant of a pair is doing, from the record
 it keeps of its own conversation. yip pair list names the pairs of this
-repository. Neither starts anything: yip pair status --help.
+repository and the command that brings each one back. Neither starts
+anything: yip pair status --help.
 `
 
 // A resume that fails within this many seconds found no conversation to pick
@@ -120,6 +130,14 @@ func newPairPlan(root, name string) (pairPlan, error) {
 	return p, nil
 }
 
+// again is the command that attaches to the pair, or starts it again.
+func (p pairPlan) again() string {
+	if p.Name == "pair" {
+		return "yip pair"
+	}
+	return "yip pair " + p.Name
+}
+
 func pairRun(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()
 	if err != nil {
@@ -188,35 +206,93 @@ func (p pairPlan) addWorktree(s pairSeat) error {
 	return nil
 }
 
-// pairExtension makes sure the seat's Extension is set up for launch and
-// returns its private session file. Setup is launcher-only: the PBX records
-// the provider and the worktree, and nothing is written into the worktree.
-func pairExtension(ctx context.Context, admin, line string, s pairSeat) (session string, existed bool, err error) {
+// The ways yip pair has of waking an idle Claude Code, by the word the
+// command line and YIP_PAIR_CLAUDE use for each.
+var pairWakes = map[string]string{"channels": "claude-channels", "rewake": "claude-rewake"}
+
+// pairWake is the provider that the command line, or else the environment,
+// names for Claude Code. It is empty where neither names one.
+func pairWake(flag string) (string, error) {
+	if flag != "" {
+		return pairWakes[flag], nil
+	}
+	word := strings.ToLower(strings.TrimSpace(os.Getenv("YIP_PAIR_CLAUDE")))
+	if word == "" {
+		return "", nil
+	}
+	if provider, ok := pairWakes[word]; ok {
+		return provider, nil
+	}
+	return "", fmt.Errorf("YIP_PAIR_CLAUDE is %q. It takes rewake or channels", os.Getenv("YIP_PAIR_CLAUDE"))
+}
+
+// pairProgram is the assistant a provider starts: Claude Code has several
+// providers, one for each way of reaching it while it is idle.
+func pairProgram(provider string) string {
+	program, _, _ := strings.Cut(provider, "-")
+	return program
+}
+
+// pairWoken says how an idle Claude Code is reached under a provider.
+func pairWoken(provider string) string {
+	switch provider {
+	case "claude-channels":
+		return "through Yip's development channel"
+	case "claude-rewake":
+		return "by its rewake hook"
+	}
+	return "only by its next turn"
+}
+
+// pairSetup is how a seat's Extension stands after pairExtension.
+type pairSetup struct {
+	Session  string // its private session file
+	Provider string // the provider it is set up with now
+	Was      string // the provider it had before, empty for a new Extension
+}
+
+// pairExtension makes sure the seat's Extension is set up for launch. Setup
+// is launcher-only: the PBX records the provider and the worktree, and
+// nothing is written into the worktree. An Extension that is there keeps the
+// provider it has, as long as that starts the seat's assistant, unless want
+// names another one for it.
+func pairExtension(ctx context.Context, admin, line string, s pairSeat, want string) (pairSetup, error) {
+	set := pairSetup{Provider: s.Provider}
+	if want != "" {
+		set.Provider = want
+	}
 	if rep, err := pbxRPC(ctx, "/v2/admin", admin, &pbxRequest{Op: "launch-info", Line: line, Ext: s.Ext}); err == nil {
 		workspace := rep.Workspace
 		if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
 			workspace = resolved
 		}
-		if rep.Provider != s.Provider || workspace != s.Tree {
-			return "", true, fmt.Errorf("Extension %s on Line %s is set up as %s in %s, and this pair needs %s in %s. Run yip pbx ext unbind %s %s and try again", s.Ext, line, rep.Provider, rep.Workspace, s.Provider, s.Tree, line, s.Ext)
+		if pairProgram(rep.Provider) != pairProgram(s.Provider) || workspace != s.Tree {
+			return set, fmt.Errorf("Extension %s on Line %s is set up as %s in %s, and this pair needs %s in %s. Run yip pbx ext unbind %s %s and try again", s.Ext, line, rep.Provider, rep.Workspace, set.Provider, s.Tree, line, s.Ext)
 		}
-		return rep.SessionFile, true, nil
+		set.Session, set.Was = rep.SessionFile, rep.Provider
+		if want == "" || want == rep.Provider {
+			set.Provider = rep.Provider
+			return set, nil
+		}
+		// The Extension and its session stay. Only its provider changes.
 	}
-	// Not set up yet, or in a state the review explains.
-	setup := pbxRequest{Op: "review-setup", Line: line, Ext: s.Ext, Provider: s.Provider, Workspace: s.Tree}
+	// Not set up yet, due for another provider, or in a state the review
+	// explains.
+	setup := pbxRequest{Op: "review-setup", Line: line, Ext: s.Ext, Provider: set.Provider, Workspace: s.Tree}
 	rep, err := pbxRPC(ctx, "/v2/admin", admin, &setup)
 	if err != nil {
-		return "", false, fmt.Errorf("Extension %s on Line %s: %w", s.Ext, line, err)
+		return set, fmt.Errorf("Extension %s on Line %s: %w", s.Ext, line, err)
 	}
 	plan, _, _ := strings.Cut(strings.TrimPrefix(rep.Message, "Plan "), "\n")
 	if !strings.HasPrefix(rep.Message, "Plan ") || !pbxHex(plan, 32) {
-		return "", false, errors.New("the PBX returned no setup plan. Update yip and restart the PBX")
+		return set, errors.New("the PBX returned no setup plan. Update yip and restart the PBX")
 	}
 	setup.Op, setup.Expect = "apply-setup", plan
 	if _, err = pbxRPC(ctx, "/v2/admin", admin, &setup); err != nil {
-		return "", false, fmt.Errorf("Extension %s on Line %s: %w", s.Ext, line, err)
+		return set, fmt.Errorf("Extension %s on Line %s: %w", s.Ext, line, err)
 	}
-	return rep.SessionFile, false, nil
+	set.Session = rep.SessionFile
+	return set, nil
 }
 
 // pairCodexThread is the Codex conversation that last used the Extension.
@@ -373,7 +449,11 @@ func pairCLI(args []string, out io.Writer) error {
 	if verb := first(args); verb == "status" || verb == "list" {
 		return pairObserveCLI(verb, args[1:], out)
 	}
-	detach, withBoard := false, true
+	// The list is also asked for as a flag.
+	if i := slices.Index(args, "--list"); i >= 0 {
+		return pairObserveCLI("list", slices.Delete(slices.Clone(args), i, i+1), out)
+	}
+	detach, withBoard, wake := false, true, ""
 	var names []string
 	for _, a := range args {
 		switch {
@@ -384,6 +464,11 @@ func pairCLI(args []string, out io.Writer) error {
 			detach = true
 		case a == "--no-board":
 			withBoard = false
+		case a == "--rewake" || a == "--channels":
+			if wake != "" && wake != a[2:] {
+				return errors.New(pairHelp)
+			}
+			wake = a[2:]
 		case strings.HasPrefix(a, "-"):
 			return errors.New(pairHelp)
 		default:
@@ -396,6 +481,10 @@ func pairCLI(args []string, out io.Writer) error {
 	name := "pair"
 	if len(names) == 1 {
 		name = names[0]
+	}
+	want, err := pairWake(wake)
+	if err != nil {
+		return err
 	}
 
 	// Find out what is missing before anything is created.
@@ -454,19 +543,28 @@ func pairCLI(args []string, out io.Writer) error {
 		env["YIP_V2_HOME"] = v
 	}
 	scripts := make([]string, len(p.Seats))
+	var claude pairSetup
 	for i, s := range p.Seats {
 		if !have[i] {
 			if err = p.addWorktree(s); err != nil {
 				return err
 			}
 		}
-		session, existed, err := pairExtension(ctx, admin, p.Line, s)
+		choice := ""
+		if s.Ext == "claude" {
+			choice = want
+		}
+		set, err := pairExtension(ctx, admin, p.Line, s, choice)
 		if err != nil {
 			return err
 		}
+		if s.Ext == "claude" {
+			claude = set
+		}
+		existed := set.Was != ""
 		thread := ""
 		if s.Ext == "codex" && existed {
-			thread = pairCodexThread(home, session)
+			thread = pairCodexThread(home, set.Session)
 		}
 		extra := strings.Fields(os.Getenv("YIP_PAIR_" + strings.ToUpper(s.Ext) + "_ARGS"))
 		resume, fresh := p.commands(yip, s, extra, existed, thread)
@@ -488,6 +586,7 @@ func pairCLI(args []string, out io.Writer) error {
 	target := "=" + p.Line
 	window := target + ":" // the session's window, and in it the pane that has the keyboard
 	panes := map[string]string{}
+	claudeRuns := false // Claude Code's pane was there before this run
 	if _, err = pairRun("tmux", "has-session", "-t", target); err != nil {
 		open := []string{"new-session", "-d", "-s", p.Line}
 		// A session made in a terminal gets that terminal's size, less the
@@ -508,6 +607,7 @@ func pairCLI(args []string, out io.Writer) error {
 		if panes, err = p.tmuxPanes(); err != nil {
 			return fmt.Errorf("tmux: %w", err)
 		}
+		claudeRuns = panes["claude"] != ""
 		made := false
 		for i, s := range p.Seats {
 			if panes[s.Ext] != "" {
@@ -553,11 +653,18 @@ func pairCLI(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "  %-12s under them, in its Pair room\n", "Switchboard")
 	}
 	io.WriteString(out, boardNote)
-	again := "yip pair"
-	if p.Name != "pair" {
-		again += " " + p.Name
+	// How Claude Code is woken is said where it is not the usual way, and
+	// where this run changed it.
+	label := p.Seats[0].Label
+	switch changed := claude.Was != "" && claude.Was != claude.Provider; {
+	case changed && claudeRuns:
+		fmt.Fprintf(out, "%s is set up to be woken %s from its next start. The one that is running was started the other way and is not woken until then: end it in its pane and run this command again.\n", label, pairWoken(claude.Provider))
+	case changed:
+		fmt.Fprintf(out, "%s is now woken %s.\n", label, pairWoken(claude.Provider))
+	case claude.Provider != p.Seats[0].Provider:
+		fmt.Fprintf(out, "%s is woken %s.\n", label, pairWoken(claude.Provider))
 	}
-	fmt.Fprintf(out, "Come back with: %s\n", again)
+	fmt.Fprintf(out, "Come back with: %s\n", p.again())
 	if detach {
 		fmt.Fprintf(out, "Attach with: tmux attach -t %s\n", shellQuote(target))
 		return nil
