@@ -361,13 +361,9 @@ void frame_form(float width, DialogFooter &footer) {
         ImGui::SetScrollHereY(0.0f);
         w.result_seen = w.result;
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : w.result_state == 1 ? fore_blue : fore_green));
-    std::istringstream output(w.result);
-    for (std::string line; std::getline(output, line);) {
-        if (line.empty()) ImGui::Dummy(ImVec2(0, 1));
-        else ImGui::TextWrapped("%s", line.c_str());
-    }
-    ImGui::PopStyleColor();
+    // A command the result names stands in a copy block of its own.
+    result_text(w.result, static_cast<ImVec4>(w.result_state == 2 ? fore_red : w.result_state == 1 ? fore_blue : fore_green),
+                ImGui::GetContentRegionAvail().x - 1);
 }
 
 // One row of the list: the form's name, and the command it runs at the right.

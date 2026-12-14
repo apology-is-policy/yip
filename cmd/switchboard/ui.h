@@ -302,6 +302,16 @@ std::vector<std::string> wrap_lines(const std::string &text, int cells);
 // and as wide as given. The answer is the first cell inside it. The cursor is
 // left under the frame.
 ImVec2 text_box(const char *title, int rows, int outer);
+// A command in a frame of its own with a button under it that copies it as
+// it stands. The answer is whether the button was pressed; unless told
+// otherwise the block puts the command on the clipboard itself.
+bool copy_block(const std::string &command, float width, bool copies = true);
+// Where a line of a result names a command to run: the words before it, the
+// command alone, and the words after it. A line can begin with the command.
+bool split_command(const std::string &line, std::string &before, std::string &command, std::string &after);
+// A result as a dialog shows it: its words wrapped in the ink given, and each
+// command it names in a copy block of its own.
+void result_text(const std::string &text, const ImVec4 &ink, float width);
 
 } // namespace sb
 

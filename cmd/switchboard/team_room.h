@@ -44,10 +44,10 @@ void team_form(DialogFooter &footer) {
         divider();
     }
     if (!team_detail.empty()) ImGui::TextWrapped("%s", team_detail.c_str());
+    // The copy goes through the Team session, which checks that the page still offers it.
     if (!team_copy.empty()) {
         ImGui::Spacing();
-        ImGui::TextWrapped("%s", team_copy.c_str());
-        if (ImGui::Button("Copy command")) team_request = "@copy";
+        if (copy_block(team_copy, ImGui::GetContentRegionAvail().x - 1, false)) team_request = "@copy";
     }
     if (!team_error.empty()) ImGui::TextColored(fore_red, "%s", team_error.c_str());
     if (team_waiting) {

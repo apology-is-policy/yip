@@ -1,6 +1,7 @@
 // Widgets the vendored toolkit does not draw for a terminal: the frame around
 // a menu, a list or a tooltip.
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -173,6 +174,105 @@ ImVec2 text_box(const char *title, int rows, int outer) {
     draw->AddText(ImVec2(at.x, at.y + rows + 1), fore_blue, (bottom + "┘").c_str());
     ImGui::Dummy(ImVec2(static_cast<float>(outer), static_cast<float>(rows + 2)));
     return ImVec2(at.x + 2, at.y + 1);
+}
+
+bool copy_block(const std::string &command, float width, bool copies) {
+    // Each block keeps its own "Copied ✓", by where it stands in its window.
+    static std::map<ImGuiID, double> copied_until;
+    ImGui::PushID(command.c_str());
+    const ImGuiID id = ImGui::GetID("##copy-block");
+    const int outer = std::max(24, static_cast<int>(width));
+    const auto lines = wrap_lines(command, outer - 4);
+    const int rows = static_cast<int>(lines.size()) + 1;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 first = text_box("Command", rows, outer);
+    auto *draw = ImGui::GetWindowDrawList();
+    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+    for (size_t i = 0; i < lines.size(); ++i) draw->AddText(ImVec2(first.x, first.y + i), ink, lines[i].c_str());
+    const auto until = copied_until.find(id);
+    const bool copied = until != copied_until.end() && ImGui::GetTime() < until->second;
+    const std::string label = copied ? "Copied ✓" : "Copy command";
+    ImGui::SetCursorScreenPos(ImVec2(at.x + outer - 2 - (cells(label) + 4), at.y + rows));
+    if (copied) ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(fore_green));
+    const bool pressed = ImGui::Button((label + "###copy").c_str());
+    if (copied) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) hint("Copies this command line to your clipboard, to run it in a terminal yourself.");
+    if (pressed) {
+        if (copies) copy_text(command);
+        copied_until[id] = ImGui::GetTime() + 1.5;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + rows + 2));
+    ImGui::Dummy(ImVec2(0, 0));
+    ImGui::PopID();
+    return pressed;
+}
+
+namespace {
+
+bool starts(const std::string &text, size_t at, const char *word) {
+    return text.compare(at, std::char_traits<char>::length(word), word) == 0;
+}
+
+// A command for the shell: yip itself, or a few tools the results name.
+bool command_at(const std::string &text, size_t at) {
+    for (const char *word : {"yip ", "./yip ", "git ", "tmux ", "chmod "})
+        if (starts(text, at, word)) return true;
+    return false;
+}
+
+} // namespace
+
+bool split_command(const std::string &line, std::string &before, std::string &command, std::string &after) {
+    size_t at = line.find_first_not_of(' ');
+    if (at == std::string::npos) return false;
+    if (!command_at(line, at)) {
+        // Within a sentence a command follows the word that asks for it.
+        size_t found = std::string::npos;
+        for (const char *lead : {"run ", "Run ", "with ", "with: ", "Launch: ", "Command: ", "Run: "}) {
+            for (size_t p = line.find(lead); p != std::string::npos; p = line.find(lead, p + 1)) {
+                const size_t after = p + std::char_traits<char>::length(lead);
+                if ((p == 0 || line[p - 1] == ' ' || line[p - 1] == '-') && command_at(line, after)) {
+                    if (after < found) found = after;
+                    break;
+                }
+            }
+        }
+        if (found == std::string::npos) return false;
+        at = found;
+    }
+    before = line.substr(0, at);
+    while (!before.empty() && before.back() == ' ') before.pop_back();
+    command = line.substr(at);
+    after.clear();
+    // The sentence goes on after a full stop, a comma or a semicolon.
+    size_t cut = std::string::npos;
+    for (const char *end : {". ", ", ", "; "}) cut = std::min(cut, command.find(end));
+    if (cut != std::string::npos) {
+        after = command.substr(cut + 2);
+        command.resize(cut);
+    }
+    while (!command.empty() && (command.back() == '.' || command.back() == ' ')) command.pop_back();
+    return !command.empty();
+}
+
+void result_text(const std::string &text, const ImVec4 &ink, float width) {
+    size_t start = 0;
+    for (;;) {
+        const size_t end = std::min(text.find('\n', start), text.size());
+        const std::string line = text.substr(start, end - start);
+        std::string before, command, after;
+        const bool named = split_command(line, before, command, after);
+        ImGui::PushStyleColor(ImGuiCol_Text, ink);
+        if (!named) ImGui::TextWrapped("%s", line.c_str());
+        else if (!before.empty()) ImGui::TextWrapped("%s", before.c_str());
+        ImGui::PopStyleColor();
+        if (named) {
+            copy_block(command, width);
+            if (!after.empty()) result_text(after, ink, width);
+        }
+        if (end >= text.size()) break;
+        start = end + 1;
+    }
 }
 
 } // namespace sb

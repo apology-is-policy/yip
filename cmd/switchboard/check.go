@@ -2040,7 +2040,7 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 			key, task    int
 			result, page string
 		}{{9, int(C.EXT_NEXT), "", "Step 2 of 4 · Workspace for otto on PBX · quay"}, {9, int(C.EXT_REVIEW), "Register the Extension", "otto on PBX · quay"},
-			{10, int(C.EXT_APPLY), "Launch: claude", "Installed: otto on PBX · quay"}} {
+			{10, int(C.EXT_APPLY), "Ready on PBX Line quay. Open another terminal to run yip pbx ext launch quay otto", "Installed: otto on PBX · quay"}} {
 			if err = submit(step.key, step.task, "a step of the PBX Extension"); err != nil {
 				return err
 			}
@@ -2051,6 +2051,20 @@ func checkJobs(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		}
 		if grid = p.settle(); !strings.Contains(grid, "Launch assistant") || !strings.Contains(grid, "[ Done ]") {
 			return fmt.Errorf("the PBX Extension is not installed\n%s", grid)
+		}
+		// The command that starts it stands in a block of its own, which
+		// copies it as it stands, and the sentence that leads to it stays.
+		const launch = "yip pbx ext launch quay otto"
+		if err = gridLacks(grid, "the launch command of an installed Extension", "Open another terminal to run", "─ Command ─", "│ "+launch); err != nil {
+			return err
+		}
+		if x, y := cellOf(grid, "Copy command"); x < 0 {
+			return fmt.Errorf("the launch command has no Copy command\n%s", grid)
+		} else {
+			click(x+2, y)
+		}
+		if grid = p.settle(); C.GoString(C.board_take_clipboard()) != launch || !strings.Contains(grid, "Copied ✓") {
+			return fmt.Errorf("Copy command did not copy %q\n%s", launch, grid)
 		}
 		grid, err = closeDialog("Add Extension")
 		return err
@@ -3836,6 +3850,23 @@ func checkTeam(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if C.board_team_value(0) != nil || strings.Contains(grid, "Master password") {
 		return fmt.Errorf("the next page kept a field of the last one\n%s", grid)
 	}
+	// A command the page gives to run elsewhere is a copy block like any
+	// other; the Team session does the copying.
+	agent := nativeTeamPage{Title: "Start the host agent", Detail: "Run this on the relay host.", Copy: "./yip relay agent --owner yip-admin:3f2a", Unlocked: true}
+	showTeamPage(agent)
+	grid = p.settle()
+	if err := gridLacks(grid, "a Team page with a command", "─ Command ─", "│ ./yip relay agent --owner yip-admin:3f2a", "Copy command"); err != nil {
+		return err
+	}
+	if x, y := cellOf(grid, "Copy command"); x >= 0 {
+		click(x+2, y)
+	}
+	if asked := C.GoString(C.board_team_command()); asked != "@copy" {
+		return fmt.Errorf("Copy command on a Team page asked for %q\n%s", asked, p.settle())
+	}
+	C.board_team_sent(0)
+	showTeamPage(card)
+	grid = p.settle()
 
 	// F1: the book is about the room, which keeps its stages beside it.
 	C.board_help()

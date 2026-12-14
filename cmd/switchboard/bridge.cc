@@ -1082,7 +1082,7 @@ void extension_form(DialogFooter &footer) {
         if (created_worktree)
             ImGui::TextColored(fore_green, "Worktree created: %s", f[EXT_FOLDER].value.data());
         divider();
-        ImGui::TextWrapped("%s", w.result.c_str());
+        result_text(w.result, ImGui::GetStyleColorVec4(ImGuiCol_Text), ImGui::GetContentRegionAvail().x - 1);
         footer.add(created_worktree ? "Edit settings" : "Back", [&w] {
             created_worktree = false;
             extension_page = ExtensionPage::Workspace;
@@ -1114,9 +1114,7 @@ void extension_form(DialogFooter &footer) {
     }
     if (!w.result.empty()) {
         divider();
-        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
-        ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::PopStyleColor();
+        result_text(w.result, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue), ImGui::GetContentRegionAvail().x - 1);
     }
 }
 // Extension settings and the Trunk are for the Line on the board. A dialog
@@ -1145,7 +1143,7 @@ void workspace_settings_form(DialogFooter &footer) {
     if (w.reviewing) {
         ImGui::TextColored(fore_yellow, "Review settings for %s", f[1].value.data());
         divider();
-        ImGui::TextWrapped("%s", w.result.c_str());
+        result_text(w.result, ImGui::GetStyleColorVec4(ImGuiCol_Text), ImGui::GetContentRegionAvail().x - 1);
         footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
         footer.task("Apply settings (F10)", EXT_APPLY, WorkspaceSettings, shortcut == 10);
         return;
@@ -1172,9 +1170,7 @@ void workspace_settings_form(DialogFooter &footer) {
     }
     if (!w.result.empty()) {
         divider();
-        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
-        ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::PopStyleColor();
+        result_text(w.result, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue), ImGui::GetContentRegionAvail().x - 1);
     }
 }
 void trunk_form(DialogFooter &footer) {
@@ -1187,7 +1183,7 @@ void trunk_form(DialogFooter &footer) {
     divider();
     if (busy && result_owner == Trunk) { ImGui::TextWrapped("%s", w.result.c_str()); return; }
     if (w.reviewing) {
-        ImGui::TextWrapped("%s", w.result.c_str());
+        result_text(w.result, ImGui::GetStyleColorVec4(ImGuiCol_Text), ImGui::GetContentRegionAvail().x - 1);
         footer.add("Back", [&w] { w.reviewing = false; w.result.clear(); });
         footer.task("Connect Line (F10)", EXT_APPLY, Trunk, shortcut == 10);
         return;
@@ -1230,9 +1226,7 @@ void trunk_form(DialogFooter &footer) {
     }
     if (!w.result.empty()) {
         divider();
-        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue));
-        ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::PopStyleColor();
+        result_text(w.result, static_cast<ImVec4>(w.result_state == 2 ? fore_red : fore_blue), ImGui::GetContentRegionAvail().x - 1);
     }
     footer.task("Status", EXT_INSPECT, Trunk);
     if (fits) footer.task("Review Trunk (F9)", EXT_REVIEW, Trunk, shortcut == 9);
@@ -1675,7 +1669,7 @@ void line_picker(View owner, const std::vector<std::string> &lines) {
     }
     auto &w = desk[owner];
     if (w.result_state == 2)
-        ImGui::TextWrapped("%s", w.result.c_str());
+        result_text(w.result, ImGui::GetStyleColorVec4(ImGuiCol_Text), ImGui::GetContentRegionAvail().x - 1);
 }
 void guide_section(const char *title, const char *body) {
     ImGui::Dummy(ImVec2(0, 1));
@@ -1850,9 +1844,7 @@ void note_form(DialogFooter &footer) {
             ImGui::SetScrollHereY(1.0f);
             w.result_seen = w.result;
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(w.result_state == 2 ? fore_red : w.result_state == 1 ? fore_blue : fore_green));
-        ImGui::TextWrapped("%s", w.result.c_str());
-        ImGui::PopStyleColor();
+        result_text(w.result, static_cast<ImVec4>(w.result_state == 2 ? fore_red : w.result_state == 1 ? fore_blue : fore_green), ImGui::GetContentRegionAvail().x - 1);
     }
 }
 
