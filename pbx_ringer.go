@@ -86,6 +86,18 @@ func pbxRingerCLI(ctx context.Context, home, op string, args []string, in io.Rea
 	if op == "mcp-config" {
 		return pbxRingerConfig(out, home, path, mode)
 	}
+	// One session speaks for an Extension. Another one started where it is
+	// registered is told so and touches nothing of it.
+	if op == "mcp" {
+		release, holder, err := holdPBXExtension(home, s, mode, pbxHolderWait)
+		if err != nil {
+			return err
+		}
+		if holder != nil {
+			return serveOccupiedMCP(holder.occupiedText(s), in, out)
+		}
+		defer release()
+	}
 	if _, err = pbxStart(ctx, home, "extension-calls", "extension-delivery"); err != nil {
 		return err
 	}
