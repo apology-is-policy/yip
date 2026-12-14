@@ -207,7 +207,7 @@ void header_status(int width) {
     if (show_pbx) {
         ImGui::SameLine(0, 3);
         lamp("●", "PBX", pbx_lamp,
-             pbx_lamp == "off" ? "PBX — this workstation's own exchange. It is stopped; start it from Line, Workstation PBX."
+             pbx_lamp == "off" ? "PBX — this workstation's own exchange. It is stopped; Start workstation PBX in the Frame room starts it."
                                : "PBX — this workstation's own exchange. It keeps the Line running here, with or without a team.");
     }
     if (show_trunk) {

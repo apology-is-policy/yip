@@ -127,9 +127,10 @@ void status_lines(const std::string &text, const std::string &inks, bool wrap) {
 bool live = false;
 bool follow = true;
 bool transcript_changed = false;
-// What Line status shows: the overview, the topology, or the health of the
-// Line's connection, which is read only while it is shown.
-enum StatusShown { StatusOverview, StatusTopology, StatusHealth };
+// What Line status shows: the overview, the topology, the health of the
+// Line's connection, or its broadcasts. The last two are read only while
+// they are shown.
+enum StatusShown { StatusOverview, StatusTopology, StatusHealth, StatusBroadcasts };
 int status_shown = StatusOverview;
 
 const char *const calls[] = {
@@ -527,7 +528,7 @@ const WindowSpec windows[] = {
      "pointer, and the Transcript shows it. A call is a conversation between two Extensions; its floor says whose turn "
      "it is. Follow keeps the newest entry in view, and scrolling up pauses it. On a project Line r adds a note as "
      "operator to the selected call: your own words, and the floor stays where it is. b composes a broadcast, one "
-     "message to several Extensions at once. Line status holds an overview of the Line, its topology, or its health. Under the "
+     "message to several Extensions at once. Line status holds an overview of the Line, its topology, health or broadcasts. Under the "
      "Transcript, Where everyone is shows each Extension's place on its arc; a click on a lane opens it in Roadmaps. "
      "The digits 1 and 2 fold Calls and the Transcript."},
     {"Pair", 0, 0,
@@ -2378,7 +2379,7 @@ extern "C" void board_toggle_view(int i) {
 extern "C" int board_views() {
     // The width is for the drawn rows an older PBX sends in place of data.
     // The assistants of a pair are read while their room is on screen.
-    return (desk[Broadcasts].open ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open || (room == RoomBoard && status_shown == StatusHealth) ? 4 : 0) |
+    return (desk[Broadcasts].open || (room == RoomBoard && status_shown == StatusBroadcasts) ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open || (room == RoomBoard && status_shown == StatusHealth) ? 4 : 0) |
            (desk[WorkstationBays].open ? 8 : 0) | (room == RoomPair ? 16 : 0) | (100 << 8);
 }
 extern "C" void board_help() {
@@ -2771,22 +2772,25 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
             ImGui::TextColored(fore_blue, "%s", live_line.c_str());
             if (!live_error.empty())
                 ImGui::TextColored(fore_red, "%s", live_error.c_str());
-            static const char *const shown_names[] = {"Overview", "Topology", "Health"};
+            static const char *const shown_names[] = {"Overview", "Topology", "Health", "Broadcasts"};
             if (ImGui::BeginCombo("##status", shown_names[status_shown])) {
-                for (int i = StatusOverview; i <= StatusHealth; ++i) {
+                for (int i = StatusOverview; i <= StatusBroadcasts; ++i) {
                     if (i == StatusTopology && live_topology.empty()) continue;
                     if (ImGui::Selectable(shown_names[i], status_shown == i)) status_shown = i;
                 }
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
-                hint("Line status — the Line's overview; its topology, who is attached where; or its health: this workstation's PBX, "
-                     "the relay of an attached Line and the checkpoint verified last.");
+                hint("Line status — the Line's overview; its topology, who is attached where; its health: this workstation's PBX, "
+                     "the relay of an attached Line and the checkpoint verified last; or its broadcasts with their replies.");
             divider();
             if (status_shown == StatusTopology && !live_topology.empty()) status_lines(live_topology, topology_colors);
             else if (status_shown == StatusHealth) {
                 if (extra_text[Relays].empty()) ImGui::TextDisabled("Reading the Line's health...");
                 else status_lines(extra_text[Relays], extra_inks[Relays], true);
+            } else if (status_shown == StatusBroadcasts) {
+                if (extra_text[Broadcasts].empty()) ImGui::TextDisabled("No broadcasts");
+                else status_lines(extra_text[Broadcasts], extra_inks[Broadcasts], true);
             } else status_lines(live_overview, overview_colors, pbx_label(live_line));
             ImGui::PopClipRect();
         }

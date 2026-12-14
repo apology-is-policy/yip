@@ -416,6 +416,16 @@ func check() error {
 	if shown := choose("Health", "Overview"); !strings.Contains(shown, "Checkpoint 71") || strings.Contains(shown, "Verified relay checkpoint") || C.board_views()&4 != 0 {
 		return fmt.Errorf("Overview in Line status did not come back, or the health was still asked for\n%s", shown)
 	}
+	// The broadcasts of the Line are there too, as no menu opens their window.
+	if C.board_views()&1 != 0 {
+		return fmt.Errorf("the board asked for the broadcasts while nothing showed them")
+	}
+	if shown := choose("Overview", "Broadcasts"); !strings.Contains(shown, "Operator briefing") || strings.Contains(shown, "Checkpoint 71") || C.board_views()&1 == 0 {
+		return fmt.Errorf("Broadcasts in Line status did not show the broadcasts or ask for them\n%s", shown)
+	}
+	if shown := choose("Broadcasts", "Overview"); !strings.Contains(shown, "Checkpoint 71") || C.board_views()&1 != 0 {
+		return fmt.Errorf("Overview in Line status did not come back from the broadcasts\n%s", shown)
+	}
 	for i, want := range []string{"Workstation topology", "Verified relay checkpoint", "Operator briefing", "Station one", "Run Doctor"} {
 		C.board_toggle_view(C.int(i))
 		draw(idle)

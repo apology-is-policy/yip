@@ -262,7 +262,7 @@ yip pbx broadcast read trial-ready
 printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
 ```
 
-A broadcast is a row among the calls on the Board. Reading it there as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
+**Line status → Broadcasts** on the Board lists the Line's broadcasts with their replies. Reading them there as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
 ## Work with a call
 
