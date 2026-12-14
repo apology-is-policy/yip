@@ -193,6 +193,20 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="yip-team-") as tmp:
             assert "Can you read this?" in pbx(bob, "read", call)
             pbx(bob, "say", call, body="The reply crossed the relay.")
             assert "The reply crossed the relay." in pbx(alice, "read", call)
+            # A parcel between the two desks. Their keys live only in the
+            # unlocked workstation vaults that their PBXs hold.
+            parcel = installers[0][1] / "parcel.bin"
+            parcel.write_bytes(os.urandom(70000))
+            def modem(config, *args):
+                return subprocess.Popen([binary, "modem", *args], cwd=installers[0][1] if config is alice else installers[1][1],
+                                        env=config, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            sender = modem(alice, "send", "reviewer", "parcel.bin")
+            receiver = modem(bob, "receive", "alice")
+            sent, received = sender.communicate(timeout=60), receiver.communicate(timeout=60)
+            assert (sender.returncode, receiver.returncode) == (0, 0), (sent, received)
+            drops = list((peer_root/"v2"/"drops").glob("*.parcel"))
+            assert [d.read_bytes() for d in drops] == [parcel.read_bytes()], drops
+            assert drops[0].name in received[0], received
             # Explicit locking disables the member. Unlocking preserves the binding.
             peer = launch(peer_env)
             opened = peer_step("open-desk")

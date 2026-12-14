@@ -58,6 +58,11 @@ func (p *pbxService) handleModem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stale Extension binding", 403)
 		return
 	}
+	// A team Line's keys are in the unlocked workstation vault, which the PBX
+	// holds. Locking the workstation ends the circuit, as it ends that
+	// member's other connections.
+	ctx, release := p.workstation.subscription(ctx, line.ClientDir)
+	defer release()
 	cl, sess, err := openPBXClient(ctx, dir, line)
 	if err != nil {
 		http.Error(w, err.Error(), 409)
