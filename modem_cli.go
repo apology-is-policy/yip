@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,11 +26,44 @@ yip modem receive PEER
 yip modem dial PEER --proto pipe:NAME
 yip modem accept PEER --proto pipe:NAME
 yip modem export PEER DEDICATED_BARE_REPOSITORY
+yip modem offer PEER BRANCH
 yip modem fetch PEER BRANCH
 Select a bound Extension with --session FILE or YIP_PBX_SESSION.
-Start the two complementary commands within 30 seconds. A parcel is limited to
-256 MiB. Completed parcels are saved under the receiving PBX's private drops.
+Start the two complementary commands within 30 seconds, or give the first one
+--wait SECONDS (up to 300) to keep offering the meeting that long.
+offer exports one branch of the checkout in the current directory, with its
+history, through a fresh export that is removed afterwards. A parcel is limited
+to 256 MiB. Completed parcels are saved under the receiving PBX's private drops.
 `
+
+// An unmatched request waits 30 seconds at the relay. An attempt that ended
+// after at least modemMissed without a circuit met no one, and with time left
+// the next one starts at once. An attempt refused sooner is not the peer's
+// absence and is reported.
+const modemWaitLimit = 300
+
+var (
+	modemMissed = 25 * time.Second
+	modemClock  = time.Now
+)
+
+func modemMeet(until time.Time, attempt func() error) error {
+	for {
+		began := modemClock()
+		err := attempt()
+		now := modemClock()
+		if err == nil || now.Sub(began) < modemMissed || !now.Before(until) {
+			return err
+		}
+	}
+}
+
+func modemBranch(ctx context.Context, branch string) error {
+	if branch == "" || strings.HasPrefix(branch, "-") || exec.CommandContext(ctx, "git", "check-ref-format", "refs/heads/"+branch).Run() != nil {
+		return errors.New("choose a valid branch name")
+	}
+	return nil
+}
 
 func modemCLI(args []string, in io.Reader, out, diag io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
@@ -52,6 +86,15 @@ func modemCLI(args []string, in io.Reader, out, diag io.Writer) error {
 }
 func modemCommand(s pbxSession, args []string, in io.Reader, out, diag io.Writer) error {
 	args, profile := takeFlag(args, "--proto", "")
+	args, waitText := takeFlag(args, "--wait", "")
+	var wait time.Duration
+	if waitText != "" {
+		n, err := strconv.Atoi(waitText)
+		if err != nil || n < 0 || n > modemWaitLimit {
+			return fmt.Errorf("choose --wait from 0 to %d seconds", modemWaitLimit)
+		}
+		wait = time.Duration(n) * time.Second
+	}
 	if len(args) < 2 || !validComponent(args[1]) {
 		return errors.New(modemHelp)
 	}
@@ -64,12 +107,12 @@ func modemCommand(s pbxSession, args []string, in io.Reader, out, diag io.Writer
 			return errors.New("choose --proto pipe:NAME")
 		}
 		dial = op == "dial"
-	case "send", "receive", "export", "fetch":
+	case "send", "receive", "export", "offer", "fetch":
 		if profile != "" {
 			return errors.New(modemHelp)
 		}
 		profile = "parcel"
-		if op == "fetch" || op == "export" {
+		if op != "send" && op != "receive" {
 			profile = "git-ro"
 		}
 		dial = op == "send" || op == "fetch"
@@ -82,12 +125,37 @@ func modemCommand(s pbxSession, args []string, in io.Reader, out, diag io.Writer
 	if len(args) != need {
 		return errors.New(modemHelp)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute+wait)
 	defer cancel()
-	if op == "fetch" {
-		return modemFetch(ctx, s, peer, args[2], out, diag)
+	until := modemClock().Add(wait)
+	// The journal keeps each request that was valid enough to offer a meeting,
+	// with how it ended.
+	rec := modemRecord{Peer: peer, Op: op}
+	journal := func(err error) error {
+		if err != nil {
+			rec.Error = terminalText(strings.TrimSpace(err.Error()))
+		}
+		if jerr := recordModem(s, rec); jerr != nil {
+			fmt.Fprintf(diag, "Yip: the Modem journal was not written: %v\n", jerr)
+		}
+		return err
 	}
-	if op == "export" {
+	switch op {
+	case "fetch", "offer":
+		branch := args[2]
+		if err := modemBranch(ctx, branch); err != nil {
+			return err
+		}
+		rec.Name = branch
+		if op == "offer" {
+			return modemOffer(ctx, s, peer, branch, until, out, diag, &rec, journal)
+		}
+		err := modemMeet(until, func() error { return modemFetch(ctx, s, peer, branch, out, diag) })
+		if err == nil {
+			rec.Commit = gitCommit(ctx, "refs/yip/"+peer+"/"+branch)
+		}
+		return journal(err)
+	case "export":
 		repo, err := filepath.Abs(args[2])
 		if err != nil {
 			return err
@@ -96,48 +164,114 @@ func modemCommand(s pbxSession, args []string, in io.Reader, out, diag io.Writer
 		if err != nil || strings.TrimSpace(string(flag)) != "true" {
 			return errors.New("select a dedicated bare export repository")
 		}
-		return withGitExport(ctx, s, peer, repo, diag)
+		rec.Name = filepath.Base(repo)
+		if err = withGitExport(ctx, s, peer, repo, until, diag); err != nil {
+			return journal(err)
+		}
+		fmt.Fprintf(out, "Served the Git export %s to %s\n", rec.Name, peer)
+		return journal(nil)
 	}
 	var src *os.File
-	if op == "send" {
+	switch op {
+	case "send":
 		var err error
 		src, err = openModemFile(args[2])
 		if err != nil {
 			return err
 		}
 		defer src.Close()
+		if info, err := src.Stat(); err == nil {
+			rec.Bytes = info.Size()
+		}
+		rec.Name = filepath.Clean(args[2])
+		if filepath.IsAbs(rec.Name) {
+			rec.Name = filepath.Base(rec.Name)
+		}
+	case "receive":
+	default:
+		rec.Name = strings.TrimPrefix(profile, "pipe:")
 	}
-	rw, err := openModem(ctx, s, peer, profile, dial)
-	if err != nil {
+	var rw io.ReadWriteCloser
+	err := modemMeet(until, func() (err error) {
+		rw, err = openModem(ctx, s, peer, profile, dial)
 		return err
+	})
+	if err != nil {
+		return journal(err)
 	}
 	defer rw.Close()
 	switch op {
 	case "send":
 		sum, err := modem.Send(rw, src)
 		if err != nil {
-			return err
+			return journal(err)
 		}
+		rec.SHA256 = hex.EncodeToString(sum[:])
 		var receipt [33]byte
 		if _, err = io.ReadFull(rw, receipt[:]); err != nil {
-			return fmt.Errorf("parcel receipt unavailable: %w", err)
+			return journal(fmt.Errorf("parcel receipt unavailable: %w", err))
 		}
 		if receipt[0] != 1 || !bytes.Equal(sum[:], receipt[1:]) {
-			return errors.New("parcel receipt mismatch")
+			return journal(errors.New("parcel receipt mismatch"))
 		}
 		fmt.Fprintf(out, "Delivered · SHA-256 %x\n", sum)
-		return nil
+		return journal(nil)
 	case "receive":
 		path, sum, err := modemDrop(rw, s)
 		if err != nil {
-			return err
+			return journal(err)
+		}
+		rec.Name, rec.SHA256 = filepath.Base(path), hex.EncodeToString(sum[:])
+		if info, err := os.Stat(path); err == nil {
+			rec.Bytes = info.Size()
 		}
 		fmt.Fprintf(out, "Received %s · SHA-256 %x\n", path, sum)
 		_, err = rw.Write(append([]byte{1}, sum[:]...))
-		return err
+		return journal(err)
 	default:
-		return modemDuplex(rw, in, out, nil)
+		return journal(modemDuplex(rw, in, out, nil))
 	}
+}
+
+// gitCommit names the commit a ref of the checkout in the current directory
+// points at, or nothing.
+func gitCommit(ctx context.Context, ref string) string {
+	head, err := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "--short=12", ref+"^{commit}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(head))
+}
+
+// modemOffer exports one branch of the checkout in the current directory. A
+// fresh bare repository receives that branch and its history, serves one
+// fetch and is removed; nothing else of the checkout is within reach.
+func modemOffer(ctx context.Context, s pbxSession, peer, branch string, until time.Time, out, diag io.Writer, rec *modemRecord, journal func(error) error) error {
+	rec.Commit = gitCommit(ctx, "refs/heads/"+branch)
+	if rec.Commit == "" {
+		return fmt.Errorf("this checkout has no branch %s", branch)
+	}
+	dir, err := os.MkdirTemp("", "yip-offer-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	repo := filepath.Join(dir, "export.git")
+	// No hooks run: neither the checkout's pre-push nor any in the export.
+	steps := [][]string{
+		{"git", "init", "--quiet", "--bare", "--template=", repo},
+		{"git", "-c", "core.hooksPath=" + os.DevNull, "push", "--quiet", "--no-verify", repo, "refs/heads/" + branch + ":refs/heads/" + branch},
+	}
+	for _, step := range steps {
+		if text, err := exec.CommandContext(ctx, step[0], step[1:]...).CombinedOutput(); err != nil {
+			return fmt.Errorf("the branch could not be prepared for export: %s", strings.TrimSpace(terminalText(string(text))))
+		}
+	}
+	if err = withGitExport(ctx, s, peer, repo, until, diag); err != nil {
+		return journal(err)
+	}
+	fmt.Fprintf(out, "Served branch %s at %s to %s\n", branch, rec.Commit, peer)
+	return journal(nil)
 }
 func openModemFile(path string) (*os.File, error) {
 	// Only files in the caller's checkout can be offered by an agent.
@@ -270,8 +404,12 @@ func modemDuplex(rw io.ReadWriteCloser, src io.Reader, dst io.Writer, closeOutpu
 	}
 	return nil
 }
-func withGitExport(ctx context.Context, s pbxSession, peer, repo string, diag io.Writer) error {
-	rw, err := openModem(ctx, s, peer, "git-ro", false)
+func withGitExport(ctx context.Context, s pbxSession, peer, repo string, until time.Time, diag io.Writer) error {
+	var rw io.ReadWriteCloser
+	err := modemMeet(until, func() (err error) {
+		rw, err = openModem(ctx, s, peer, "git-ro", false)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -298,9 +436,6 @@ func withGitExport(ctx context.Context, s pbxSession, peer, repo string, diag io
 	return errors.Join(err, proc.Wait())
 }
 func modemFetch(ctx context.Context, s pbxSession, peer, branch string, out, diag io.Writer) error {
-	if branch == "" || strings.HasPrefix(branch, "-") || exec.CommandContext(ctx, "git", "check-ref-format", "refs/heads/"+branch).Run() != nil {
-		return errors.New("choose a valid branch name")
-	}
 	helper, err := os.MkdirTemp("", "yip-git-")
 	if err != nil {
 		return err

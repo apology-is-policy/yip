@@ -475,13 +475,13 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	// room stays, with what it had.
 	applySnapshot(room(claude, codex), "0002-retry")
 	p.settle()
-	applySnapshot(boardSnapshot{Line: line, PBXLines: []string{line}, Error: "Workstation PBX is stopped. Start it in Line → Workstation PBX."}, "")
+	applySnapshot(boardSnapshot{Line: line, PBXLines: []string{line}, Error: "Workstation PBX is stopped. Start it with Start workstation PBX in the Frame room (F6)."}, "")
 	if grid = p.settle(); C.board_room_current() != 5 || !strings.Contains(grid, "working for 2 min") {
 		return fmt.Errorf("a problem with the PBX closed the Pair room\n%s", grid)
 	}
 	// The pair is the Line's. A problem on another Line does not bring it there.
 	other := pbxLabel + "quay"
-	applySnapshot(boardSnapshot{Line: other, PBXLines: []string{line, other}, Error: "Workstation PBX is stopped. Start it in Line → Workstation PBX."}, "")
+	applySnapshot(boardSnapshot{Line: other, PBXLines: []string{line, other}, Error: "Workstation PBX is stopped. Start it with Start workstation PBX in the Frame room (F6)."}, "")
 	if grid = p.settle(); C.board_room_current() != 0 || strings.Contains(tabs(grid), "Pair") {
 		return fmt.Errorf("the pair of one Line followed to another\n%s", grid)
 	}

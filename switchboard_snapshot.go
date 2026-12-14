@@ -523,9 +523,9 @@ func fillBoardConversations(snapshot *switchboardSnapshot, view *view, selected,
 				}
 				ink := byte('b')
 				switch {
-				case entry.kind == "BARGE":
+				case entry.kind == "BARGE" || entry.kind == "MODEM FAILED":
 					ink = 'r'
-				case entry.kind == "HUMAN" || entry.kind == "STATE":
+				case entry.kind == "HUMAN" || entry.kind == "STATE" || entry.kind == "MODEM":
 					ink = 'y'
 				case entry.kind == "TURN" && entry.from == call.call.To:
 					ink = 'g'

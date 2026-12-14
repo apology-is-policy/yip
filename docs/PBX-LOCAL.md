@@ -361,9 +361,12 @@ For a live checkpoint, leave both assistants idle after their first `ring`. Plac
 ## Transfer a file or a Git branch
 
 Two bound Extensions can open a Modem on their PBX Line or shared Trunk. Use
-a parcel for a file, `git-ro` for a fetch from a dedicated bare repository, or
-a named pipe for explicitly attached processes. Start the matching action at
-both ends. The [Modem guide](MODEMS.md) includes commands for each role.
+a parcel for a file, `git-ro` for a fetch of an offered branch or a dedicated
+bare repository, or a named pipe for explicitly attached processes. Start the
+matching action at both ends; `--wait` gives the second one time to come.
+Agents have Modem tools of their own, and the Board shows each transfer in
+the conversation of its two Extensions. The [Modem guide](MODEMS.md) includes
+commands for each role.
 
 ## Move an offline Line onto an existing team Line
 

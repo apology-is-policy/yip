@@ -86,7 +86,9 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 		}
 	}
 	slices.Sort(recent)
-	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail, r.Broadcasts, r.Roadmaps, r.RoadmapWidth, registers, refresh, recent})
+	// Modem transfers are journaled on this workstation, outside the Line.
+	transfers, journal := readModemJournal(p.home, line.ID)
+	key, _ := json.Marshal([]any{line.ID, status.CheckpointHd, status.HasEpochKeys, line.Extensions, r.Call, detail, r.Broadcasts, r.Roadmaps, r.RoadmapWidth, registers, refresh, recent, journal})
 	tag := pbxTokenHash(string(key))
 	if tag == r.Expect {
 		return pbxReply{Tag: tag}, nil
@@ -104,6 +106,7 @@ func (p *pbxService) observe(ctx context.Context, dir string, line pbxLine, r pb
 	}
 	snap := switchboardSnapshot{Line: pbxBoardPrefix + line.Name}
 	state := observedCallState(&sbRelay{CallObservation: obs})
+	addModemEntries(&state, transfers)
 	source := "Workstation PBX"
 	if line.ClientDir != "" {
 		source = "Workstation PBX · Trunk"
@@ -370,7 +373,7 @@ func (b *pbxBoardReader) read(ctx context.Context, name, selected string, views 
 	}
 	b.tag = ""
 	if pbxOffline(err) {
-		out.Error = "Workstation PBX is stopped. Start it in Line → Workstation PBX."
+		out.Error = "Workstation PBX is stopped. Start it with Start workstation PBX in the Frame room (F6)."
 		out.PBXLamp = "off"
 	} else {
 		out.Error = err.Error()

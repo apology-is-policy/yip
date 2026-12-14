@@ -97,6 +97,11 @@ func samePBXRegistration(old []string, cfg pbxMCPConfig) bool {
 
 const codexYipApproval = "default_tools_approval_mode = \"approve\"\n"
 
+// Codex ends a tool call after 60 seconds unless told otherwise. A Modem tool
+// may wait five minutes for its peer and then transfer for ten.
+const codexYipTimeoutSeconds = 900
+const codexYipTimeout = "tool_timeout_sec = 900\n"
+
 func pbxClaudeToolRules(channels bool) []string {
 	var rules []string
 	for _, tool := range pbxTools(channels, true, true, true, true) {
@@ -108,7 +113,7 @@ func pbxClaudeToolRules(channels bool) []string {
 func pbxCheckoutTOML(cfg pbxMCPConfig) string {
 	cmd, args, home := cfg.tomlValues()
 	return "[mcp_servers.yip]\ncommand = " + cmd + "\nargs = " + args +
-		"\n" + codexYipApproval + "env_vars = [\"CODEX_HOME\"]\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = " + home + "\n"
+		"\n" + codexYipApproval + codexYipTimeout + "env_vars = [\"CODEX_HOME\"]\n\n[mcp_servers.yip.env]\nYIP_V2_HOME = " + home + "\n"
 }
 func pbxProjectCodex(content string, cfg pbxMCPConfig) (string, error) {
 	const begin = "# BEGIN YIP PBX MCP\n"
@@ -133,8 +138,17 @@ func pbxProjectCodex(content string, cfg pbxMCPConfig) (string, error) {
 			}
 		}
 		prior := pbxCheckoutTOML(old)
-		// Upgrade an intact checkout registration written before Yip tool approvals.
-		if prior != marked && strings.Replace(prior, codexYipApproval, "", 1) != marked {
+		// Upgrade an intact checkout registration written before Yip tool
+		// approvals or before the longer tool timeout.
+		intact := false
+		for _, earlier := range [][]string{nil, {codexYipApproval}, {codexYipTimeout}, {codexYipApproval, codexYipTimeout}} {
+			text := prior
+			for _, line := range earlier {
+				text = strings.Replace(text, line, "", 1)
+			}
+			intact = intact || text == marked
+		}
+		if !intact {
 			return "", errors.New("the managed Codex registration was edited. Preserve your changes before updating the entry")
 		}
 

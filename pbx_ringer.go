@@ -207,7 +207,7 @@ func pbxRingerConfig(out io.Writer, home, path, mode string) error {
 	}
 	if mode == serveCodex {
 		bin, args, root := cfg.tomlValues()
-		_, err = fmt.Fprintf(out, "[mcp_servers.yip]\ncommand = %s\nargs = %s\n%s\n[mcp_servers.yip.env]\nYIP_V2_HOME = %s\n", bin, args, codexYipApproval, root)
+		_, err = fmt.Fprintf(out, "[mcp_servers.yip]\ncommand = %s\nargs = %s\n%s%s\n[mcp_servers.yip.env]\nYIP_V2_HOME = %s\n", bin, args, codexYipApproval, codexYipTimeout, root)
 	} else {
 		var data []byte
 		data, err = cfg.claudeJSON()
@@ -301,7 +301,7 @@ func launchPBXAssistant(ctx context.Context, home string, args []string) error {
 		}
 	} else if mode == serveCodex {
 		cmd, mcpArgs, root := cfg.tomlValues()
-		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", `mcp_servers.yip.default_tools_approval_mode="approve"`, "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
+		argv = append(argv, "-c", "mcp_servers.yip.command="+cmd, "-c", "mcp_servers.yip.args="+mcpArgs, "-c", `mcp_servers.yip.default_tools_approval_mode="approve"`, "-c", "mcp_servers.yip.tool_timeout_sec="+strconv.Itoa(codexYipTimeoutSeconds), "-c", "mcp_servers.yip.env.YIP_V2_HOME="+root)
 	} else {
 		data, err := cfg.claudeJSON()
 		if err != nil {
@@ -336,10 +336,12 @@ func pbxTools(channels, collaboration, bays, calls, modems bool) []toolDef {
 	}
 	if modems {
 		peer := str("The consenting peer Extension on this Line")
+		wait := num("Seconds to keep offering the meeting until the peer makes the matching call, up to 300. Without it the peer has 30 seconds.")
 		defs = append(defs,
-			toolDef{Name: "modem_send_file", Description: "Send one regular file from this checkout to the named Extension after it accepts a parcel.", InputSchema: obj(map[string]any{"peer": peer, "path": str("File in this checkout")}, "peer", "path")},
-			toolDef{Name: "modem_receive_file", Description: "Accept one parcel from the named Extension into the private workstation inbox.", InputSchema: obj(map[string]any{"peer": peer}, "peer")},
-			toolDef{Name: "modem_git_fetch", Description: "Fetch one branch from a consenting peer's dedicated export into refs/yip/PEER/BRANCH.", InputSchema: obj(map[string]any{"peer": peer, "branch": str("Branch on the export")}, "peer", "branch")})
+			toolDef{Name: "modem_send_file", Description: "Send one regular file from this checkout to the named Extension, which calls modem_receive_file.", InputSchema: obj(map[string]any{"peer": peer, "path": str("File in this checkout"), "wait_seconds": wait}, "peer", "path")},
+			toolDef{Name: "modem_receive_file", Description: "Accept one parcel from the named Extension, which calls modem_send_file, into the private workstation inbox.", InputSchema: obj(map[string]any{"peer": peer, "wait_seconds": wait}, "peer")},
+			toolDef{Name: "modem_offer_git", Description: "Offer one branch of this checkout, with its history, to the named Extension for one modem_git_fetch. Nothing else of the checkout is offered.", InputSchema: obj(map[string]any{"peer": peer, "branch": str("Branch of this checkout"), "wait_seconds": wait}, "peer", "branch")},
+			toolDef{Name: "modem_git_fetch", Description: "Fetch one branch the named Extension offers (modem_offer_git) into refs/yip/PEER/BRANCH.", InputSchema: obj(map[string]any{"peer": peer, "branch": str("Branch on the export"), "wait_seconds": wait}, "peer", "branch")})
 	}
 	if calls {
 		defs = append(defs, pbxCallTools(request)...)
@@ -407,10 +409,15 @@ func (s *server) pbxTool(name string, a map[string]any) (string, error) {
 			argv = []string{"send", r.Peer, argStr(a, "path")}
 		case "modem_receive_file":
 			argv = []string{"receive", r.Peer}
+		case "modem_offer_git":
+			argv = []string{"offer", r.Peer, argStr(a, "branch")}
 		case "modem_git_fetch":
 			argv = []string{"fetch", r.Peer, argStr(a, "branch")}
 		default:
 			return "", errors.New("unknown Modem operation")
+		}
+		if wait := argInt(a, "wait_seconds", 0); wait != 0 {
+			argv = append(argv, "--wait", strconv.Itoa(wait))
 		}
 		var output modemToolOutput
 		err := modemCommand(*s.pbx, argv, strings.NewReader(""), &output, &output)

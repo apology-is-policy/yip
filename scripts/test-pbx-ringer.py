@@ -31,9 +31,10 @@ if args[:1] == ['queue']:
 assert os.path.samefile(os.getcwd(), os.environ['TRIAL_CHECKOUT'])
 assert Path(os.environ['YIP_PBX_SESSION']).is_file()
 if Path(sys.argv[0]).name == 'codex':
-    assert args[::2] == ['-c'] * 4
+    assert args[::2] == ['-c'] * 5
     config = dict(s.split('=', 1) for s in args[1::2])
     assert json.loads(config['mcp_servers.yip.default_tools_approval_mode']) == 'approve'
+    assert json.loads(config['mcp_servers.yip.tool_timeout_sec']) == 900
     cmd = json.loads(config['mcp_servers.yip.command'])
     argv = json.loads(config['mcp_servers.yip.args'])
     env = {'YIP_V2_HOME': json.loads(config['mcp_servers.yip.env.YIP_V2_HOME'])}
@@ -42,7 +43,7 @@ else:
     assert args[2] == '--allowedTools'
     tools = args[3].split(',')
     expected = {'ring', 'read', 'call', 'say', 'bye', 'result', 'deliveries', 'delivery_ack', 'note', 'busy', 'presence',
-                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history', 'dispute', 'measure', 'attach', 'inbox', 'wait', 'call_status', 'modem_send_file', 'modem_receive_file', 'modem_git_fetch'}
+                'roadmap_post', 'roadmap_at', 'roadmap_clear', 'roadmaps', 'broadcasts', 'broadcast_read', 'broadcast_reply', 'resources', 'hold', 'release', 'renew', 'cancel_request', 'queue_history', 'dispute', 'measure', 'attach', 'inbox', 'wait', 'call_status', 'modem_send_file', 'modem_receive_file', 'modem_offer_git', 'modem_git_fetch'}
     if '--dangerously-load-development-channels' in args:
         expected.add('channel_ack')
     assert set(tools) == {'mcp__yip__' + name for name in expected}
@@ -95,18 +96,18 @@ class Peer:
         self.proc.stdin.write(json.dumps(frame) + '\n')
         self.proc.stdin.flush()
 
-    def receive(self):
-        msg = self.inbox.get(timeout=25)
+    def receive(self, timeout=25):
+        msg = self.inbox.get(timeout=timeout)
         if msg is None:
             raise RuntimeError('Unexpected end of MCP connection')
         if msg.get('method') == 'notifications/claude/channel':
             self.notices.extend(msg['params']['content'].splitlines()[1:])
         return msg
 
-    def request(self, method, params):
+    def request(self, method, params, timeout=25):
         self.send(method, params, True)
         while True:
-            msg = self.receive()
+            msg = self.receive(timeout)
             if msg.get('id') == self.number:
                 return msg['result']
 
@@ -117,11 +118,11 @@ class Peer:
                     return self.notices.pop(i).split()[0]
             self.receive()
 
-    def tool(self, name, *, fail=False, **args):
+    def tool(self, name, *, fail=False, _timeout=25, **args):
         params = {'name': name, 'arguments': args}
         if self.mode == 'codex':
             params['_meta'] = {'threadId': thread_id}
-        out = self.request('tools/call', params)
+        out = self.request('tools/call', params, _timeout)
         text = out['content'][0]['text']
         assert bool(out.get('isError')) == fail, (name, text)
         return text
@@ -264,6 +265,19 @@ with tempfile.TemporaryDirectory(prefix='yip-ring-', dir='/tmp') as tmp, ExitSta
     expected = (checkout/'result.bin').read_bytes()
     assert digest == hashlib.sha256(expected).hexdigest() and digest in receipt
     assert Path(destination).is_relative_to(root/'v2'/'drops') and Path(destination).read_bytes() == expected
+    # A branch offered through the tools reaches the peer's fetch, which comes
+    # after the offer's first half-minute meeting has expired.
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', *args],
+                              cwd=checkout, env=env, capture_output=True, text=True, check=True).stdout.strip()
+    git('init', '-q', '-b', 'shared'); git('add', 'result.bin'); git('commit', '-qm', 'result')
+    head = git('rev-parse', 'HEAD')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        offer = pool.submit(alice.tool, 'modem_offer_git', peer='bob', branch='shared', wait_seconds=80, _timeout=110)
+        time.sleep(33)
+        assert 'refs/yip/alice/shared' in bob.tool('modem_git_fetch', peer='alice', branch='shared', _timeout=60)
+        assert offer.result(timeout=60).startswith('Served branch shared at ' + head[:12] + ' to bob')
+    assert git('rev-parse', 'refs/yip/alice/shared') == head
     attachment=dict(call=cid,path='result.bin',request_id=secrets.token_hex(16))
     assert alice.tool('attach',**attachment) == alice.tool('attach',**attachment)
     assert 'result.bin' in bob.tool('read',call=cid)

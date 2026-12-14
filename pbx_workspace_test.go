@@ -71,6 +71,22 @@ func TestPBXCheckoutPlans(t *testing.T) {
 	if next := mustPlan("codex", "review"); next.tag() != upgrade.tag() {
 		t.Fatal("unstable Codex permission upgrade")
 	}
+	installed = readWorkspaceText(t, filepath.Join(dir, ".codex", "config.toml"))
+	if strings.Count(installed, codexYipTimeout) != 1 || strings.Count(installed, codexYipApproval) != 1 {
+		t.Fatal(installed)
+	}
+	// A registration written before the longer tool timeout is upgraded; one
+	// whose timeout was edited is not overwritten.
+	touch(".codex/config.toml", strings.Replace(installed, codexYipTimeout, "", 1))
+	apply(mustPlan("codex", "review"))
+	if readWorkspaceText(t, filepath.Join(dir, ".codex", "config.toml")) != installed {
+		t.Fatal("the Codex tool timeout was not added")
+	}
+	touch(".codex/config.toml", strings.Replace(installed, codexYipTimeout, "tool_timeout_sec = 30\n", 1))
+	if _, err := plan("codex", "review"); err == nil {
+		t.Fatal("an edited Codex registration was overwritten")
+	}
+	touch(".codex/config.toml", installed)
 	touch("CLAUDE.md", "Claude instructions\n")
 	touch(".mcp.json", `{"mcpServers":{"tools":{"command":"other"}},"unrelated":10000000000000000001}`)
 	claude := mustPlan("claude-channels", "writer")
