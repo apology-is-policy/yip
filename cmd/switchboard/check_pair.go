@@ -39,12 +39,8 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return fmt.Errorf("a Line that is no pair's offers the Pair room\n%s", grid)
 	}
 	pressF7()
-	if grid = p.settle(); !strings.Contains(grid, "╡Configuration ╞") || C.board_room_current() != 0 {
-		return fmt.Errorf("F7 did not open Configuration on a Line that is no pair's\n%s", grid)
-	}
-	pressF7()
-	if grid = p.settle(); strings.Contains(grid, "╡Configuration ╞") {
-		return fmt.Errorf("F7 did not close Configuration\n%s", grid)
+	if grid = p.settle(); strings.Contains(grid, "╡Configuration ╞") || C.board_room_current() != 0 {
+		return fmt.Errorf("F7 did something on a Line that is no pair's\n%s", grid)
 	}
 
 	now := time.Now().Unix()
@@ -263,20 +259,17 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 	if grid = p.settle(); strings.Contains(grid, "╡Phrase book ╞") || C.board_room_current() != 5 {
 		return fmt.Errorf("Esc did not close the phrase book over the Pair room\n%s", grid)
 	}
-	// The View menu names the room with its key, and Configuration without.
+	// The View menu names the room with its key.
 	x, y = cellOf(p.settle(), "View")
 	grid = click(x+1, y)
-	var pairRow, configRow string
+	var pairRow string
 	for _, row := range strings.Split(grid, "\n") {
 		if strings.Contains(row, "✓ Pair") {
 			pairRow = row
 		}
-		if strings.Contains(row, "  Configuration") {
-			configRow = row
-		}
 	}
-	if !strings.Contains(pairRow, "F7") || configRow == "" || strings.Contains(configRow, "F7") {
-		return fmt.Errorf("the View menu on the Line of a pair: %q, %q\n%s", pairRow, configRow, grid)
+	if !strings.Contains(pairRow, "F7") || strings.Count(grid, "F7") != 2 {
+		return fmt.Errorf("the View menu on the Line of a pair: %q\n%s", pairRow, grid)
 	}
 	p.key(27, 0)
 	if grid = p.settle(); C.board_room_current() != 5 {
@@ -493,10 +486,9 @@ func checkPair(screen tcell.SimulationScreen, live boardSnapshot, draw func(inpu
 		return fmt.Errorf("the pair of one Line followed to another\n%s", grid)
 	}
 	pressF7()
-	if grid = p.settle(); !strings.Contains(grid, "╡Configuration ╞") {
-		return fmt.Errorf("F7 did not open Configuration on the other Line\n%s", grid)
+	if grid = p.settle(); strings.Contains(grid, "╡Configuration ╞") || C.board_room_current() != 0 {
+		return fmt.Errorf("F7 did something on the other Line\n%s", grid)
 	}
-	pressF7()
 	// Back on its Line the room has its tab again, and is not entered unasked.
 	applySnapshot(room(claude, codex), "0002-retry")
 	if grid = p.settle(); C.board_room_current() != 0 || !strings.Contains(tabs(grid), "Pair") {

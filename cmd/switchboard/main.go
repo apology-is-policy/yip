@@ -454,12 +454,10 @@ func run(screen tcell.Screen, yip, dir string, wish roomWish) (foregroundArgs []
 	}
 }
 
-// F7 is the Pair room on the Line of a pair. On any other Line it opens
-// Configuration, which the View menu holds on every Line.
+// F7 is the Pair room on the Line of a pair. On any other Line it does
+// nothing: the diagnostics it once opened are in the Frame room.
 func pressF7() {
-	if C.board_room(5); C.board_room_current() != 5 {
-		C.board_toggle_view(4)
-	}
+	C.board_room(5)
 }
 
 // Project-scoped commands must never fall through to an underlying local Line

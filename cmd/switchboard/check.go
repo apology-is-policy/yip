@@ -203,6 +203,16 @@ func check() error {
 	for i := 0; i < 6; i++ {
 		draw(idle)
 	}
+	// A drag inside a pane leaves it where it is, so the pointer can be used
+	// on what the pane holds. Only its title row moves it.
+	placed := strings.Split(draw(idle), "\n")
+	still := strings.Split(drag(10, 20, 15, 21), "\n")
+	if at := cell(placed[2], "Calls"); at < 0 || cell(still[2], "Calls") != at || strings.Contains(still[3], "Calls") {
+		return fmt.Errorf("a drag inside the Calls pane moved it\n%s", strings.Join(still, "\n"))
+	}
+	for i := 0; i < 6; i++ {
+		draw(idle)
+	}
 	moved := drag(8, 2, 11, 3)
 	if strings.Index(strings.Split(moved, "\n")[3], "Calls") < 0 {
 		return fmt.Errorf("drag did not move the Calls pane\n%s", moved)
@@ -4305,5 +4315,35 @@ func checkTeamWait(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 	if err = flag("desk", false); err != nil {
 		return err
 	}
+	// The menus lead to the rooms and the Frame room. None opens a window of
+	// the earlier design.
+	earlier := []string{"Manage Lines…", "Workstation PBX…", "Workstation Bays", "Line topology", "onto a Trunk…", "Manage Agents…",
+		"Extension settings…", "Broadcasts ", "Set up a relay…", "Invite a workstation…", "Join a line…", "Connect to a Relay…", "Relays", "Configuration"}
+	for _, menu := range []struct{ at, wants string }{{"Line  Ext", "Create a Line…"}, {"Extension  Call", "Add Extension…"}, {"Call  Team", "Compose broadcast…"}, {"Team  View", "Workstation and cards"}, {"View  Help", "Reset layout"}} {
+		grid = turn()
+		x, y = cellOf(grid, menu.at)
+		if x < 0 {
+			return fmt.Errorf("no menu at %q\n%s", menu.at, grid)
+		}
+		grid = click(x+1, y)
+		if !strings.Contains(grid, menu.wants) || !strings.Contains(grid, "Lines and Extensions") && menu.at[:4] == "Line" {
+			return fmt.Errorf("the menu %q did not open as expected\n%s", menu.at, grid)
+		}
+		for _, label := range earlier {
+			if strings.Contains(grid, label) {
+				return fmt.Errorf("the menu %q still offers %q\n%s", menu.at, label, grid)
+			}
+		}
+		p.key(27, 0)
+	}
+	grid = turn()
+	x, y = cellOf(grid, "Line  Ext")
+	click(x+1, y)
+	x, y = cellOf(turn(), "Lines and Extensions")
+	click(x+2, y)
+	if turn(); C.board_room_current() != 1 {
+		return fmt.Errorf("Lines and Extensions did not lead to the Exchange\n%s", turn())
+	}
+	C.board_room(0)
 	return nil
 }

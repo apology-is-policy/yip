@@ -2468,6 +2468,9 @@ extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256],
     io.KeyMap[ImGuiKey_Delete] = 260;
     io.KeyMap[ImGuiKey_Tab] = 9;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // A window moves only when its title row is dragged. A press anywhere
+    // else in it is left to what lies under the pointer.
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
     io.KeyMap[ImGuiKey_Space] = 32;
     io.KeyMap[ImGuiKey_UpArrow] = 261;
     io.KeyMap[ImGuiKey_DownArrow] = 262;
@@ -2830,20 +2833,18 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             ImGui::PopStyleColor();
             ImGui::EndMenu();
         }
+        // The rooms hold what the earlier windows did: the Exchange the Lines
+        // and Extensions with their cards, the Team room the relay and its
+        // cards, the Frame room every single command.
         if (live && ImGui::BeginMenu("Line")) {
             if (ImGui::MenuItem("Create a Line…")) present(CreateLine);
-            if (ImGui::MenuItem("Manage Lines…")) present(ManageLines);
-            if (ImGui::MenuItem("Bring this Line onto a Trunk…")) launch_form(Trunk, windows[Trunk].title);
-            if (ImGui::MenuItem("Workstation PBX…")) present(WorkstationPBX);
-            if (ImGui::MenuItem("Workstation Bays")) board_toggle_view(WorkstationBays);
-            if (ImGui::MenuItem("Line topology")) board_toggle_view(Topology);
+            if (ImGui::MenuItem("Lines and Extensions", "F3")) enter_room(RoomExchange);
             advanced_entry(OfLines);
             ImGui::EndMenu();
         }
         if (live && ImGui::BeginMenu("Extension")) {
             if (ImGui::MenuItem("Add Extension…", "F8")) launch_form(AddAgent, windows[AddAgent].title);
-            if (ImGui::MenuItem("Manage Agents…")) present(ManageAgents);
-            if (ImGui::MenuItem("Extension settings…")) launch_form(WorkspaceSettings, "Extension settings");
+            if (ImGui::MenuItem("Lines and Extensions", "F3")) enter_room(RoomExchange);
             advanced_entry(OfExtensions);
             ImGui::EndMenu();
         }
@@ -2855,7 +2856,6 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
                                        : "Note as operator — goes into a call. Select one first; a broadcast takes replies, not notes.");
             if (ImGui::MenuItem("Compose broadcast…", "b")) open_compose();
             if (ImGui::IsItemHovered()) hint("Broadcast — one message to several Extensions at once, outside any call.");
-            if (ImGui::MenuItem("Broadcasts")) board_toggle_view(Broadcasts);
             advanced_entry(OfCalls);
             ImGui::EndMenu();
         }
@@ -2869,9 +2869,6 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             // screen, whichever vault it holds open.
             if (team_unlocked && ImGui::MenuItem("Lock admin")) team_request = "@lock";
             else if (!team_unlocked && (team_parked == 1 || team_parked == 2) && ImGui::MenuItem("Lock the Team room")) team_request = "@lock";
-            for (View v : {SetupRelay, InviteStation, JoinLine, Connect})
-                if (ImGui::MenuItem((std::string(windows[v].title) + "…").c_str())) present(v);
-            if (ImGui::MenuItem("Relays")) board_toggle_view(Relays);
             advanced_entry(OfTeam);
             ImGui::EndMenu();
         }
@@ -2889,7 +2886,6 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             toggle_calls |= ImGui::MenuItem("  Fold Calls", "1");
             toggle_chat |= ImGui::MenuItem("  Fold Transcript", "2");
             if (live && ImGui::MenuItem(mark(dock_open, "Where everyone is").c_str())) toggle_dock();
-            if (live && ImGui::MenuItem("  Configuration", paired ? nullptr : "F7")) board_toggle_view(Configuration);
             if (!parked_jobs().empty() && ImGui::MenuItem("  Newest job", "F12")) board_jobs();
             reset_layout |= ImGui::MenuItem("  Reset layout");
             ImGui::EndMenu();
