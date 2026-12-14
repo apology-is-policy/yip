@@ -290,6 +290,9 @@ float form_column();
 // A part of a form that opens and closes: "▸ More", "▾ More". It carries no
 // bar; the label lights up under the pointer.
 bool fold(const char *label);
+// The How-To library's body: a field to find a recipe, then the recipes, each
+// folded until opened.
+void howto_body();
 // The heading of a page of work that goes in steps: which step it is and the
 // page's own title at the left, the way through at the right, "✓━━②┄┄③┄┄④".
 // The rail gives way where the window has no width for both.

@@ -385,6 +385,7 @@ enum View {
     Exchange,
     BoardRoom,
     PairRoom,
+    HowTo,
     ViewCount
 };
 struct WindowSpec {
@@ -541,7 +542,12 @@ const WindowSpec windows[] = {
      "record holds is shown: Codex records the size of its context window and how much of the plan's limits is used, "
      "Claude Code records neither, and neither records that it waits for an approval. The room only shows; the "
      "assistants take their work in their own panes. On a board that runs in tmux, the digits 1 and 2 put the "
-     "keyboard in the pane of the first and of the second. yip pair status prints the same in a terminal."}};
+     "keyboard in the pane of the first and of the second. yip pair status prints the same in a terminal."},
+    {"How-To", 96, 36,
+     "Recipes for what people ask how to do: move an assistant with its conversation to another folder, add a second "
+     "assistant beside one that runs, start again after a restart, send a file or a branch. Find narrows the list to the "
+     "recipes that have every word typed. A command stands in a copy block; words in capitals, such as LINE and NAME, "
+     "are yours to fill in."}};
 // What F1 says of the Board that has no Line behind it.
 const char *const demo_help =
     "A demonstration board: three sample calls and no Line behind them. Started as yip switchboard, the board shows "
@@ -1883,6 +1889,7 @@ void help_about() {
 
 void pane_body(View v, DialogFooter &footer) {
     if (v == Note) { note_form(footer); return; }
+    if (v == HowTo) { howto_body(); return; }
     if (v == WorkstationBays) {
         if (extra_text[4].empty()) ImGui::TextUnformatted("Reading workstation Bays...");
         else status_lines(extra_text[4], extra_inks[4], true);
@@ -2896,8 +2903,14 @@ extern "C" int board_frame(int width, int height, float seconds, int mouse_x, in
             reset_layout |= ImGui::MenuItem("  Reset layout");
             ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Help", "F1"))
-            board_help();
+        // Help holds the phrase book, which F1 opens anywhere, and the How-To
+        // library of recipes.
+        if (ImGui::BeginMenu("Help")) {
+            if (ImGui::MenuItem("Phrase book", "F1")) board_help();
+            if (ImGui::MenuItem("How-To…")) present(HowTo);
+            if (ImGui::IsItemHovered()) hint("How-To — recipes for what people ask how to do, with the commands to copy.");
+            ImGui::EndMenu();
+        }
         header_status(width);
         ImGui::EndMainMenuBar();
     }

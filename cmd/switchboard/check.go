@@ -506,6 +506,9 @@ func check() error {
 	if err := checkTeamWait(screen, live, draw, click); err != nil {
 		return err
 	}
+	if err := checkHowTo(screen, live, draw, click); err != nil {
+		return err
+	}
 	titles := []string{"Line topology", "Relays", "Broadcasts", "Roadmaps", "Configuration", "Create a Line", "Add Extension", "Manage Lines", "Manage Agents", "Connect to a Relay", "Relay client", "Relay operator", "Compose broadcast"}
 	for _, size := range [][2]int{{124, 36}, {80, 24}, {40, 10}} {
 		screen.SetSize(size[0], size[1])
@@ -4412,5 +4415,67 @@ func checkTeamWait(screen tcell.SimulationScreen, live boardSnapshot, draw func(
 		return fmt.Errorf("Lines and Extensions did not lead to the Exchange\n%s", turn())
 	}
 	C.board_room(0)
+	return nil
+}
+
+// The How-To library opens from the menu bar with its recipes folded. An
+// opened recipe shows its steps with each command in a copy block, and Find
+// keeps the recipes that have every word typed.
+func checkHowTo(screen tcell.SimulationScreen, live boardSnapshot, draw func(input) string, click func(int, int) string) error {
+	p := boardProbe{draw}
+	screen.SetSize(124, 44)
+	C.board_room(0)
+	applySnapshot(live, "first")
+	grid := p.settle()
+	x, y := cellOf(grid, "View  Help")
+	if x < 0 {
+		return fmt.Errorf("the menu bar has no Help\n%s", grid)
+	}
+	grid = click(x+7, y)
+	if !strings.Contains(grid, "Phrase book") || !strings.Contains(grid, "How-To…") {
+		return fmt.Errorf("the Help menu does not offer the phrase book and How-To\n%s", grid)
+	}
+	x, y = cellOf(grid, "How-To…")
+	click(x+1, y)
+	grid = p.settle()
+	titles := []string{"Move an assistant and its conversation to another folder", "Add a second assistant beside one that is running",
+		"After this computer restarts", "Send a file or a branch to another assistant"}
+	if !strings.Contains(grid, "╡How-To ╞") || strings.Contains(grid, "─ Command ─") {
+		return fmt.Errorf("How-To did not open with its recipes folded\n%s", grid)
+	}
+	for _, title := range titles {
+		if !strings.Contains(grid, title) {
+			return fmt.Errorf("How-To lacks the recipe %q\n%s", title, grid)
+		}
+	}
+	x, y = cellOf(grid, titles[0])
+	click(x+2, y)
+	grid = p.settle()
+	setup := "yip pbx ext setup LINE NAME --provider claude-rewake --workspace NEW_FOLDER --preview"
+	if !strings.Contains(grid, "─ Command ─") || !strings.Contains(grid, "yip pbx ext setup LINE NAME") || !strings.Contains(grid, "Yip moves the Extension") {
+		return fmt.Errorf("the opened recipe shows no steps with copy blocks\n%s", grid)
+	}
+	x, y = cellOf(grid, "Copy command")
+	click(x+2, y)
+	if grid = p.settle(); C.GoString(C.board_take_clipboard()) != setup || !strings.Contains(grid, "Copied ✓") {
+		return fmt.Errorf("the recipe's first copy block did not copy its command\n%s", grid)
+	}
+	x, y = cellOf(grid, "Find a recipe")
+	click(x+1, y)
+	p.typeText("relay")
+	grid = p.settle()
+	if !strings.Contains(grid, titles[2]) || strings.Contains(grid, titles[0]) || strings.Contains(grid, titles[3]) {
+		return fmt.Errorf("Find relay did not keep the restart recipe alone\n%s", grid)
+	}
+	p.typeText(" zebra")
+	if grid = p.settle(); !strings.Contains(grid, "No recipe has those words.") || strings.Contains(grid, titles[2]) {
+		return fmt.Errorf("Find with a word no recipe has still lists one\n%s", grid)
+	}
+	// Esc leaves the field, and the next one closes the window.
+	p.key(27, 0)
+	p.key(27, 0)
+	if grid = p.settle(); strings.Contains(grid, "╡How-To ╞") {
+		return fmt.Errorf("Esc did not close How-To\n%s", grid)
+	}
 	return nil
 }
