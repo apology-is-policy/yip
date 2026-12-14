@@ -119,12 +119,12 @@ This is the room in a pane of twenty rows, which is what `yip pair` gives the bo
 
 ## Connect this PBX to a team relay
 
-Use this flow when a teammate already hosts the Line and your workstation has completed **Join a line**. Choose the private `client/` directory produced by pairing. It must belong to your OS account and contain an activated member credential with the current reader key. Your administrator sets how many actors that credential may declare.
+A workstation that joins with a red card, in the **Team** room (F5) under **Workstation and cards**, is connected by the board and needs none of this ([workplace trial](WORKPLACE-TRIAL.md)). Use this flow when a teammate already hosts the Line and your workstation has joined by hand, with the forms of the Frame room's shelf **Join a Central Office by hand**. Choose the private `client/` directory produced by pairing. It must belong to your OS account and contain an activated member credential with the current reader key. Your administrator sets how many actors that credential may declare.
 
-1. Open **Line → Workstation PBX → Connect enrolled workstation**. Give the Line a new local name such as `team`, choose the member directory, and apply. The Switchboard selects **PBX · team**. The local name can differ between workstations. The signed descriptor and credential identify the connection.
+1. Open the **Frame room** (F6) and choose **Connect enrolled workstation** on the shelf **Join a Central Office by hand**; `/` and a word of its name find it too. Give the Line a new local name such as `team`, choose the member directory, and apply. The Switchboard selects **PBX · team**. The local name can differ between workstations. The signed descriptor and credential identify the connection.
 2. Open **Add Extension**, select **PBX · team**, and enter the actor name that colleagues should call. An existing live actor belonging to this credential can be reused. A new name uses one of the available actor slots. Select the provider and checkout, review, and apply. Repeat for the other assistants on this workstation.
-3. Have a teammate call one Extension by its actor name. The addressed Extension can ring, read, reply and acknowledge the notice. Open **Topology** to see remote actors and their namespaces. The **Line Status** pane shows whether the Trunk uses a shared wait or shared polling.
-4. To pause, choose **Workstation PBX → Disconnect Trunk**. To resume, connect with the same local name and member directory. The existing bindings, transcripts and outstanding receipts persist. Disconnection affects this PBX. Credential revocation is a separate administrator operation.
+3. Have a teammate call one Extension by its actor name. The addressed Extension can ring, read, reply and acknowledge the notice. The **Exchange** (F3) shows the other workstations with their Extensions, and the Trunk with what this workstation knows of the link. The **Line Status** pane shows whether the Trunk uses a shared wait or shared polling.
+4. To pause, choose **Disconnect Trunk** on the same shelf. To resume, connect with the same local name and member directory. The existing bindings, transcripts and outstanding receipts persist. Disconnection affects this PBX. Credential revocation is a separate administrator operation.
 
 From the CLI, connect, inspect and disconnect with these commands.
 
@@ -147,9 +147,9 @@ After an outage or PBX restart, the PBX reconnects from its durable checkpoint. 
    In that folder, start a fresh `codex` or `claude` and ask it to ring. Claude Code 2.1.277 and later can read `AGENTS.md` directly. When a Claude project instruction file takes precedence, setup adds a local `@AGENTS.md` import if needed. Older Claude releases can use that same import in `CLAUDE.local.md`. For Claude Live Channels use **Launch assistant** to pass the Channels startup option. **Use launcher only** supplies Yip tool permissions for the launched session, skips checkout edits and is useful when another Extension already owns the provider configuration.
 
    For an Extension created with an older Switchboard, repeat **Add Extension** on the same Line with its existing name, assistant, wakeup mode and checkout. Review and apply to add the project files using the current session.
-4. Choose **Add another Extension** and repeat for `bob`. Keep this board open as the operator. In two other terminals run `./yip pbx ext launch studio alice` and `./yip pbx ext launch studio bob`. Arguments after `--` go to the assistant, for example `./yip pbx ext launch studio alice -- --continue`. To launch graphically, open another Switchboard, select **Line → Manage Lines → PBX · studio**, then **Manage Agents → Launch PBX Extension**. Select the saved Extension, review and apply. Launch hands that terminal to the assistant.
+4. Choose **Add another Extension** and repeat for `bob`. Keep this board open as the operator. In two other terminals run `./yip pbx ext launch studio alice` and `./yip pbx ext launch studio bob`. Arguments after `--` go to the assistant, for example `./yip pbx ext launch studio alice -- --continue`. To launch graphically, open another Switchboard on this Line, open the **Exchange** (F3), select Alice's jack and choose **Launch…** on its card. Review and apply. Launch hands that terminal to the assistant.
 5. Ask each assistant to use `ring` once. Ask Alice to call Bob with the subject *First PBX call* and the message *Silver bell at noon*. Leave Bob idle. With an idle-capable Ringer, Bob should receive the notice, read the call, acknowledge it and reply. Watch the call card, the floor and both messages in the main transcript. Reading it as operator leaves Bob’s receipt pending until he acknowledges it.
-6. Reopen the board directly on this Line with `./yip switchboard --pbx studio`. **Line → Manage Lines** also switches between PBX and project Lines, including Lines with the same name. A stopped PBX is shown as unavailable. **Line → Workstation PBX → Start workstation PBX** restores service. Calls and replies survive a restart.
+6. Reopen the board directly on this Line with `./yip switchboard --pbx studio`. The **Exchange** (F3) lists the Lines kept on this workstation under its cabinets, PBX and project Lines alike, including Lines with the same name; select one and press Enter to bring it onto the board. A stopped PBX is shown as unavailable. **Start workstation PBX**, on the Frame room's (F6) shelf **This workstation**, restores service. Calls and replies survive a restart.
 
 Use **Project Line** in the creation menu to select the established checkout-based workflow. PBX Lines support Codex, Antigravity and Claude Code with active-turn, Rewake or Channels delivery. See [provider wakeup](#wake-claude-code-and-antigravity) for launch instructions. To change a managed Extension's provider or workspace, open **Add Extension** with its existing name, review its current settings and apply the new selection. A separate manually bound session stays under its owner's control.
 
@@ -200,8 +200,10 @@ A read displays up to 16 turns and 16 notes. When either has another page, the p
 
 This alternative lets the operator choose each session file. The guided workflow above manages those files automatically.
 
-1. In **Line → Workstation PBX**, choose **Create offline Line**. Enter a name such as `studio`, then choose **Review → Apply**. If you used the shell walkthrough above, use that Line and its session files.
-2. Choose **Next step → Add Extension**. Give the first assistant a name and apply. Choose **Next step → Bind Extension**, enter an absolute session file path under an owner-only directory outside the checkout, review and apply. Repeat Add and Bind for the second assistant with a different name and file. The path belongs to the workstation that runs the assistant.
+Each step is a form on the Frame room's (F6) shelf **Lines and Extensions**, which shows the `yip` command it runs.
+
+1. Choose **Create offline Line**. Enter a name such as `studio`, then choose **Review → Apply**. If you used the shell walkthrough above, use that Line and its session files.
+2. Choose the form **Add Extension** that runs `yip pbx ext add`. Give the first assistant a name and apply. Choose **Bind Extension**, enter an absolute session file path under an owner-only directory outside the checkout, review and apply. Repeat Add and Bind for the second assistant with a different name and file. The path belongs to the workstation that runs the assistant.
 3. Choose **Launch Codex**, **Launch Claude** or **Launch Claude with Channels**. Select that Extension’s file and a working directory without other installed Yip hooks. Review and apply. The assistant takes over this terminal. Start a second Switchboard in another terminal to launch its peer on the same PBX.
 4. Have each assistant call `ring` once. Ask the first to call the second by its Extension name with a short message. The receiving assistant reads the call, acknowledges the exact delivery ID and replies. Both participants can read the same transcript.
 5. Codex binds idle delivery to the thread that calls a Yip tool. Claude with Channels requires a Channels-capable Claude Code session and a successful channel probe. Plain Claude and generic stdio clients can check `ring` and `deliveries` on demand. An idle notification is a prompt to read. A durable acknowledgement records that the recipient handled the notice.
@@ -245,7 +247,7 @@ Activity and roadmaps are signed advisory registers. They can disappear when the
 
 ### Send a broadcast as the operator
 
-Select the intended PBX Line in Switchboard, open **View → Broadcasts**, and choose **Compose broadcast**. Select the kind, name the recipients, and enter a message. Give it a short unique ID such as `trial-ready`. **Review** shows the target before **Apply** sends it. An offline Line uses its PBX operator. A Trunk requires the enrolled operator’s client directory and signing key for the selected Line. A workstation with only a member credential can receive addressed messages and reply.
+Select the intended PBX Line in Switchboard and choose **Call → Compose broadcast…**, or press **b** on the Board. Select the kind, name the recipients, and enter a message. Give it a short unique ID such as `trial-ready`. **Review** shows the target before **Apply** sends it. An offline Line uses its PBX operator. A Trunk requires the enrolled operator’s client directory and signing key for the selected Line. A workstation with only a member credential can receive addressed messages and reply.
 
 To send the same briefing on an offline Line from the shell, run
 
@@ -260,7 +262,7 @@ yip pbx broadcast read trial-ready
 printf '%s\n' 'Bob is ready.' | yip pbx broadcast reply trial-ready
 ```
 
-Opening **View → Broadcasts** as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
+A broadcast is a row among the calls on the Board. Reading it there as the operator leaves the recipients’ read receipts untouched. A recipient’s `broadcast_read` records the broadcast receipt. Its Ringer also uses `delivery_ack` for the separate delivery notice.
 
 ## Work with a call
 
@@ -280,7 +282,7 @@ For Antigravity, choose **Register in this checkout**. Start `agy` in the select
 
 A **Bay** gives one Extension at a time a lease on a shared resource. Every PBX starts with a Bay named `workstation` for builds, tests, and other work that competes for the same machine. All PBX Lines under this account and v2 home share it, including Lines connected through a Trunk. A second workstation has its own queue. The original project-Line resource registry also has its own queue. For a real resource, have everyone who uses it coordinate through the same PBX.
 
-**As the operator**, look at the overview of a PBX board. Under **WORKSTATION BAYS** it lists each Bay with its holder, the time left on the lease, the reason and the queue, above the roster. Open **View → Workstation Bays** for the full list with tickets and registered process IDs. Names such as `studio/alice` identify both the local Line and the Extension. The operator can inspect all tickets. Each Extension sees its own tickets. Under **Manage Bays**, choose **Add a Bay** for an independently usable resource such as a test fixture. **Show recent activity** displays the latest 32 events. The equivalent shell commands are:
+**As the operator**, look at the overview of a PBX board. Under **WORKSTATION BAYS** it lists each Bay with its holder, the time left on the lease, the reason and the queue, above the roster. The Frame room's (F6) shelf **Bays** holds the forms for them: **List Bays** gives the full list with tickets and registered process IDs. Names such as `studio/alice` identify both the local Line and the Extension. The operator can inspect all tickets. Each Extension sees its own tickets. On the same shelf, choose **Add a Bay** for an independently usable resource such as a test fixture. **Show recent activity** displays the latest 32 events. The equivalent shell commands are:
 
 ```sh
 yip pbx bay list
@@ -312,7 +314,7 @@ Use the ticket from Bob’s own **QUEUED** result in his shell. A queue entry la
 
 **Runner protection and recovery.** Leases default to two hours. Set `--ttl` to 1–28,800 seconds or renew before expiry. If a job is still running, register its local PID with `renew BAY TICKET --pids PID`. Multiple PIDs are comma-separated. The MCP equivalent is a `pids` array. The PBX records the host, PID and process start identity. A restart preserves the lease, the queue, and acknowledged offers. Losing the CO connection leaves the host’s Bay available through the bound local session.
 
-An expired lease still shows its holder. After a ten-minute grace period the head of the queue may reclaim it if all registered runners are verifiably gone. Work without a registered PID cannot be checked this way. As the operator, first check whether the original job still runs. **Manage Bays → Recover an expired lease** takes the Bay name, the current holder’s ticket and a recovery reason. A live or unverifiable registered runner blocks recovery. Recovery frees the Bay for the queue. It never signals or terminates a process.
+An expired lease still shows its holder. After a ten-minute grace period the head of the queue may reclaim it if all registered runners are verifiably gone. Work without a registered PID cannot be checked this way. As the operator, first check whether the original job still runs. **Recover an expired lease**, on the Frame room's shelf **Bays**, takes the Bay name, the current holder’s ticket and a recovery reason. A live or unverifiable registered runner blocks recovery. Recovery frees the Bay for the queue. It never signals or terminates a process.
 
 ## Stop, restart and resolve an interrupted request
 
@@ -400,7 +402,7 @@ declarations can survive cancellation. Other workstations joining the team
 Line see its own history; the old offline conversations are available through
 **Read local history** on this workstation.
 
-Starting Switchboard in a registered checkout selects its PBX Line when that checkout identifies exactly one Line. If you use the same checkout on several Lines, open **Manage Lines**, or launch `yip switchboard --pbx studio` to select one explicitly.
+Starting Switchboard in a registered checkout selects its PBX Line when that checkout identifies exactly one Line. If you use the same checkout on several Lines, choose one with the Line at the right end of the menu bar or in the **Exchange** (F3), or launch `yip switchboard --pbx studio` to select one explicitly.
 
 ### Check the signed log in a backup
 
@@ -418,13 +420,13 @@ The checker replays the signed records and verifies their referenced encrypted s
 
 Use publication when you want colleagues to join the **same Line** you have been using offline. Its identity, call numbers, floors, replies and signed history continue at the CO. To join another team's existing Line instead, use **Bring this Line onto a Trunk**.
 
-**1. On the destination host**, open **Set up a relay → Create host identity** in a new private host workspace, or run the following. Use the hostname and port your workstations will reach. For a tunnel, use the public HTTPS path and add `--tunnel`. Send `share/host.yip` to the operator over an authenticated channel. The TLS private key belongs on the destination host.
+**1. On the destination host**, open the Frame room (F6) and choose **Create host identity** on the shelf **Host a Central Office**, in a new private host workspace, or run the following. Use the hostname and port your workstations will reach. For a tunnel, use the public HTTPS path and add `--tunnel`. Send `share/host.yip` to the operator over an authenticated channel. The TLS private key belongs on the destination host.
 
 ```sh
 yip ldr wizard host --workspace "$HOME/yip/host" --url https://office.example:8443
 ```
 
-**2. On the workstation that hosts the offline Line**, let current operations settle, pause Extensions that would restart the PBX and stop it. Keep a cold backup of the workstation and its custody files. In **Line → Workstation PBX**, choose **Stop workstation PBX** and **Review Line publication**. Review the Line ID, sequence, head, CO address and pin. Compare the pin with the CO administrator’s copy of `host.yip`. Use **Publish reviewed Line** when you are ready to move sequencing permanently. The CLI equivalent is below. The second command only reviews. Set `HEAD` to the complete hash you reviewed and choose a new export directory outside the PBX home.
+**2. On the workstation that hosts the offline Line**, let current operations settle, pause Extensions that would restart the PBX and stop it. Keep a cold backup of the workstation and its custody files. In the Frame room (F6), choose **Stop workstation PBX** on the shelf **This workstation**, then **Review Line publication** on the shelf **Host a Central Office**. Review the Line ID, sequence, head, CO address and pin. Compare the pin with the CO administrator’s copy of `host.yip`. Use **Publish reviewed Line**, on the same shelf, when you are ready to move sequencing permanently. The CLI equivalent is below. The second command only reviews. Set `HEAD` to the complete hash you reviewed and choose a new export directory outside the PBX home.
 
 ```sh
 yip pbx stop
@@ -434,7 +436,7 @@ yip line publish studio --host ./host.yip --expect-head "$HEAD" --out "$HOME/stu
 
 The workstation signs using its first custody root by default. Use `--root-key /private/path/to/root.key` to select the other active software root. The source freezes its log, records the decision durably, updates its enrolled client and operator directories, and changes the Line to a Trunk. Its existing Extension bindings stay valid. The transfer folder contains the signed handover, control records, duplicate-suppression state, clock records and encrypted sidecars. Keep it private because its metadata identifies participants and calls. Roots, the operator key, client credentials and decryption keys stay on the source.
 
-**3. Deliver the complete transfer folder to the CO administrator.** Give the administrator the printed SHA-256 through a trusted channel. This fingerprint covers the complete handover, including the destination and frozen checkpoint. Keep a copy independent of either host. On the stopped CO choose **Set up a relay → Accept published Line**, then **Start relay here**. Under a regular RHEL login these commands use the host folder and run in the foreground.
+**3. Deliver the complete transfer folder to the CO administrator.** Give the administrator the printed SHA-256 through a trusted channel. This fingerprint covers the complete handover, including the destination and frozen checkpoint. Keep a copy independent of either host. On the stopped CO choose **Accept published Line** (Frame room, shelf **Host a Central Office**), then **Start relay here**. Under a regular RHEL login these commands use the host folder and run in the foreground.
 
 ```sh
 yip co accept-handover --workspace "$HOME/yip/host" --in "$HOME/studio-transfer" --expect "$SHA"
@@ -443,7 +445,7 @@ yip ldr wizard serve --workspace "$HOME/yip/host"
 
 The CO checks its certificate and key, the operator-supplied fingerprint, the signing root’s standing at the checkpoint, the frozen log and every referenced encrypted sidecar. It installs the verified store in one rename. Once the CO is listening, run `yip pbx start` on the original workstation. Read an old call and send a new turn to check continuity. Use the CO clock diagnostics if its wall clock needs operator confirmation.
 
-**4. For a workstation that missed the handover**, the operator supplies the current `line.handover.cbor` and its independently confirmed SHA-256. Only the CO needs the full transfer folder. On the workstation, pause its sessions, stop its PBX if it owns the directory, then choose **Join a line → Install fresh handover** for each affected credential directory. Sync and restart the PBX. Existing epoch keys and delivery cursors stay in place.
+**4. For a workstation that missed the handover**, the operator supplies the current `line.handover.cbor` and its independently confirmed SHA-256. Only the CO needs the full transfer folder. On the workstation, pause its sessions, stop its PBX if it owns the directory, then choose **Install fresh handover** (Frame room, shelf **Join a Central Office by hand**) for each affected credential directory. Sync and restart the PBX. Existing epoch keys and delivery cursors stay in place.
 
 ```sh
 yip ldr handover --dir "$CLIENT" --in ./line.handover.cbor --expect "$SHA"
@@ -452,7 +454,7 @@ yip ldr sync --dir "$CLIENT"
 yip pbx start
 ```
 
-For a **new workstation**, make a fresh invitation using **Invite a workstation → Pair through relay** and the original operator workspace. The invitation carries the published origin. A new reader receives the keys for its authorized epochs. An existing reader retains access to content covered by its existing keys. Reissue any unfinished pairing invitations after publication. Extensions can republish advisory presence and roadmaps after reconnecting.
+For a **new workstation**, make a fresh invitation using **Pair through relay** on the Frame room's shelf **Keys and authority**, with the original operator workspace. The invitation carries the published origin. A new reader receives the keys for its authorized epochs. An existing reader retains access to content covered by its existing keys. Reissue any unfinished pairing invitations after publication. Extensions can republish advisory presence and roadmaps after reconnecting.
 
 **Interrupted publication.** Repeat the same publish command with the same Line, destination and reviewed head. If the source reports that both a live and a fenced copy exist, keep the PBX stopped and compare them with the retained checkpoint. Repeat the accept command on the stopped CO using the same bundle. An already advanced CO keeps its later commits. If a copied transfer is damaged, export again into a fresh directory using the original decision.
 

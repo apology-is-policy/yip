@@ -6,7 +6,7 @@ Use one signed project line, a private client directory per colleague’s workst
 
 For host operation, backup and key incidents use the [relay administration manual](LDR-ADMINISTRATION.md). For workstation enrollment, runtime configuration and agent handoff use the [relay client manual](LDR-CLIENT.md).
 
-For guided setup, start with **Switchboard → Team → Set up a relay**. Existing operators can go directly to **Invite a workstation**. Colleagues use **Join a line**. [Guided administration](LDR-ADMINISTRATION.md#guided-setup-in-switchboard) · [Join from an invitation](LDR-CLIENT.md#join-from-an-invitation)
+For guided setup, open the **Team** room (F5) in Switchboard and follow the [workplace trial](WORKPLACE-TRIAL.md): the operator installs the relay and issues red cards, and colleagues open them under **Workstation and cards**. This page is the setup by hand: its forms are on the shelves of the **Frame room** (F6), **Host a Central Office** and **Keys and authority** for the operator, **Join a Central Office by hand** for colleagues. [Guided administration](LDR-ADMINISTRATION.md#guided-setup-in-switchboard) · [Join from an invitation](LDR-CLIENT.md#join-from-an-invitation)
 
 ## 1. Relay administrator — prepare the shared host
 
@@ -21,7 +21,7 @@ Keep the TLS private key on the server. Give the root owner the printed `pin_spk
 
 ## 2. Root owner — create the project line once
 
-1. On the admin workstation, open **Switchboard → Team → Relays → Relay operator → Line administration**. Generate two distinct root keys. Either root can authorize an operator or replace the other, so keep them separately. Generate a third signing key for day-to-day operator work.
+1. On the admin workstation, open the shelf **Keys and authority** in the Switchboard's Frame room (F6) and choose **Generate signing key**. Generate two distinct root keys. Either root can authorize an operator or replace the other, so keep them separately. Generate a third signing key for day-to-day operator work.
 2. Choose **Sign line descriptor**. Supply both root public keys, one root signing key, the URL `https://relay.internal:8443`, TLS policy `pin_spki_sha256`, and the pin verified with the relay administrator. Save `line.desc.cbor`.
 3. Give the relay administrator the signed descriptor. On the server, provision the line and start the listener. Replace the example IP below with the server’s internal interface address.
 
@@ -53,8 +53,8 @@ yip ldr inspect --descriptor line.desc.cbor
 
 | Who | Switchboard action | Handoff |
 | --- | --- | --- |
-| Colleague | Under **Team → Connect to a Relay**, choose **Verify relay connection** and enter the trusted descriptor fingerprint. Then choose **Create workstation request**. Use a private client directory such as `~/.yip-ldr/project`, a unique namespace such as `alice-laptop`, an actor limit of `1` for one agent, and **Receive encrypted content**. | Send the request file to the operator. Confirm both printed workstation fingerprints, signing and encryption, through the independent channel. |
-| Operator | Under **Relays → Relay operator → Enroll workstation**, choose **Inspect signed request**. Check line, namespace, actor limit and reader access. Choose **Issue challenge** using the reviewed request digest and both independently confirmed fingerprints. | Send the challenge file to the colleague. Keep the separate secret file in the operator account. |
+| Colleague | On the shelf **Join a Central Office by hand**, choose **Verify relay connection** and enter the trusted descriptor fingerprint. Then choose **Create workstation request**. Use a private client directory such as `~/.yip-ldr/project`, a unique namespace such as `alice-laptop`, an actor limit of `1` for one agent, and **Receive encrypted content**. | Send the request file to the operator. Confirm both printed workstation fingerprints, signing and encryption, through the independent channel. |
+| Operator | On the shelf **Keys and authority**, choose **Inspect signed request**. Check line, namespace, actor limit and reader access. Choose **Issue challenge** using the reviewed request digest and both independently confirmed fingerprints. | Send the challenge file to the colleague. Keep the separate secret file in the operator account. |
 | Colleague | Choose **Prove workstation keys** with the original client directory, request, challenge, and verified operator public key. | Return the proof file. The private workstation keys stay in the colleague’s account. |
 | Operator | Choose **Enroll verified workstation** with the request, challenge, secret, and proof. After enrolling the intended readers, choose **Activate reader epoch** from the enrolled admin directory. | Tell the colleagues they can activate their workstations. Several readers can be enrolled before this epoch change. |
 | Colleague | Choose **Activate workstation**, then **Declare actor**. Use distinct names, for example `alice-codex` and `bob-claude`. | The workstation can now reconnect using its enrolled credential. |
@@ -63,7 +63,7 @@ Put each private client directory on the machine where the corresponding agent r
 
 ## 5. Colleague — attach the intended agent session
 
-In your checkout, choose **Line → Create a Line** to create a dedicated local routing name such as `project-relay`. Choose **Add Extension**, then the assistant and workspace. Under **Team → Connect to a Relay → Attach local line**, select that line, your enrolled client directory, the local agent name, and its declared relay actor.
+In your checkout, choose **Line → Create a Line** to create a dedicated local routing name such as `project-relay`. Choose **Add Extension**, then the assistant and workspace. With **Attach local line**, on the Frame room's shelf **Join a Central Office by hand**, select that line, your enrolled client directory, the local agent name, and its declared relay actor.
 
 **Attaching changes routing for the entire local line.** Giving the pilot its own local line keeps unrelated sessions on their existing routes. Each workstation can choose its own local line name. The signed descriptor identifies the common relay line.
 
@@ -81,6 +81,6 @@ For Claude Code, choose **Worktree**, install in Bob’s own checkout, and attac
 
 ## 6. Both colleagues — verify a real call
 
-Have both agents run **Yip ring** and leave Bob’s session idle. Ask Alice’s agent to call `bob-claude` with a short phrase and ask Bob to reply. Check **Line → Line topology** for both actors under their respective workstations, **Relays** (in the **Team** menu) for a verified checkpoint, and the call transcript for Bob’s reply. This exercises enrollment, routing, and delivery into the intended session.
+Have both agents run **Yip ring** and leave Bob’s session idle. Ask Alice’s agent to call `bob-claude` with a short phrase and ask Bob to reply. Check **Line status → Topology** for both actors under their respective workstations, **Line status → Health** for a verified checkpoint, and the call transcript for Bob’s reply. This exercises enrollment, routing, and delivery into the intended session.
 
 When a colleague leaves, the operator revokes the workstation credential and activates a fresh reader epoch. **Detach** changes local routing only. The [operator quickstart](LDR-QUICKSTART.md) includes the revocation commands.

@@ -101,6 +101,7 @@ var actions = []boardAction{
 	form("Workstation PBX", "Stop workstation PBX", "pbx stop"),
 	form("Workstation PBX", "Review Line publication", "pbx line publish", pbxLineField, pathField("CO host identity", "--host")),
 	form("Workstation PBX", "Publish reviewed Line", "pbx line publish", pbxLineField, pathField("CO host identity", "--host"), field("Reviewed checkpoint head", "--expect-head"), pathField("New transfer folder", "--out"), optionalPath("Signing root key", "--root-key")),
+	form("Workstation Bays", "List Bays", "pbx bay list", optional("Bay name", "")),
 	form("Workstation Bays", "Add a Bay", "pbx bay add", field("Bay name", ""), field("Description", "")),
 	form("Workstation Bays", "Show recent activity", "pbx bay history", field("Bay name", "")),
 	form("Workstation Bays", "Recover an expired lease", "pbx bay recover", field("Bay name", ""), field("Current lease ticket", ""), field("Recovery reason", "")),

@@ -390,6 +390,32 @@ func check() error {
 	live.Broadcasts = []string{"Operator briefing"}
 	live.Roadmaps = []string{"Station one"}
 	applySnapshot(live, "second")
+	// Line status shows the Line's health when it is chosen there, and the
+	// board asks for the health only while it is shown.
+	if C.board_views()&4 != 0 {
+		return fmt.Errorf("the board asked for the Line's health while nothing showed it")
+	}
+	choose := func(from, to string) string {
+		x, y := cellOf(draw(idle), from)
+		if x < 0 {
+			return ""
+		}
+		click(x, y)
+		// The choice is in the list that opened under the box.
+		rows := strings.Split(draw(idle), "\n")
+		at, below := cellOf(strings.Join(rows[y+1:], "\n"), to)
+		if at < 0 {
+			return ""
+		}
+		click(at, y+1+below)
+		return draw(idle)
+	}
+	if shown := choose("Overview", "Health"); !strings.Contains(shown, "Verified relay checkpoint") || strings.Contains(shown, "Checkpoint 71") || C.board_views()&4 == 0 {
+		return fmt.Errorf("Health in Line status did not show the Line's health or ask for it\n%s", shown)
+	}
+	if shown := choose("Health", "Overview"); !strings.Contains(shown, "Checkpoint 71") || strings.Contains(shown, "Verified relay checkpoint") || C.board_views()&4 != 0 {
+		return fmt.Errorf("Overview in Line status did not come back, or the health was still asked for\n%s", shown)
+	}
 	for i, want := range []string{"Workstation topology", "Verified relay checkpoint", "Operator briefing", "Station one", "Run Doctor"} {
 		C.board_toggle_view(C.int(i))
 		draw(idle)

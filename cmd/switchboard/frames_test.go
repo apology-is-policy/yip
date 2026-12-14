@@ -89,6 +89,19 @@ func TestSecretsNeverReachTheCommandLine(t *testing.T) {
 }
 
 // What "This runs" shows is what the form runs.
+// The Bays window left the menus; its full list stays a form on the shelf.
+func TestBaysAreListedOnTheirShelf(t *testing.T) {
+	for _, a := range actions {
+		if c, ok := a.card(); ok && c.shelf == shelfBays && c.reads && strings.Join(a.words(), " ") == "pbx bay list" {
+			if args, _, err := a.arguments([]string{""}); err != nil || len(args) != 3 {
+				t.Fatalf("List Bays with no name runs %q, %v", args, err)
+			}
+			return
+		}
+	}
+	t.Fatal("no form on the shelf Bays lists the Bays")
+}
+
 func TestCommandLineShowsWhatRuns(t *testing.T) {
 	t.Setenv("YIP_SWITCHBOARD_BY", "")
 	for _, a := range actions {

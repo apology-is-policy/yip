@@ -223,7 +223,7 @@ func run(screen tcell.Screen, yip, dir string, wish roomWish) (foregroundArgs []
 			} else if a.command == "@line" && os.Getenv("YIP_ROOT") != "" && !strings.HasPrefix(values[0], pbxLabel) && os.Getenv("YIP_SWITCHBOARD_PBX") == "" {
 				actionStatus("YIP_ROOT fixes this session to one directory.", false, true)
 			} else if os.Getenv("YIP_SWITCHBOARD_PBX") != "" && !availableOnPBX(a) {
-				actionStatus("This action uses a project Line. Select it in Manage Lines first.", false, true)
+				actionStatus("This action uses a project Line. Choose one with the Line at the right of the menu bar first.", false, true)
 			} else {
 				if stopObserver != nil {
 					stopObserver()
@@ -241,7 +241,7 @@ func run(screen tcell.Screen, yip, dir string, wish roomWish) (foregroundArgs []
 					}
 					if a.command == "@monitor" {
 						err := os.Setenv("YIP_RELAY_ADMIN_SOCKET", args[2])
-						finished <- completion{message: "Relay health now reads " + args[2], err: err}
+						finished <- completion{message: "Relay health now reads " + args[2] + ". Choose Health in Line status on the Board to see it.", err: err}
 						return
 					}
 					if a.command == "@line" {

@@ -127,7 +127,10 @@ void status_lines(const std::string &text, const std::string &inks, bool wrap) {
 bool live = false;
 bool follow = true;
 bool transcript_changed = false;
-bool show_topology = false;
+// What Line status shows: the overview, the topology, or the health of the
+// Line's connection, which is read only while it is shown.
+enum StatusShown { StatusOverview, StatusTopology, StatusHealth };
+int status_shown = StatusOverview;
 
 const char *const calls[] = {
     "Reverse idle wake",
@@ -474,7 +477,7 @@ const WindowSpec windows[] = {
      "Global Codex profiles have no checkout. Inspect a profile to get its instructions. The dialog is for the Line on the board: opened for another Line, "
      "it names that Line and offers to begin anew."},
     {"Bring this Line onto a Trunk", 94, 36,
-     "Pair this workstation in Join a line first. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
+     "Join the team first, with the forms of the Frame room's shelf Join a Central Office by hand. Enter its enrolled client directory. Each local Extension needs its own relay actor. Leave its name unchanged to reuse or declare the same name. "
      "Review verifies the relay, the actor grant and ownership. Apply registers missing actors and switches the whole Line after the archive is readable. An interruption leaves local routing available until the switch. "
      "Review again to resume. Status shows pending work. Earlier conversations, attachments, broadcasts and roadmaps stay on this workstation. Local archive lists their files; enter a call ID to read its transcript."},
     {"Workstation PBX", 88, 32,
@@ -524,7 +527,7 @@ const WindowSpec windows[] = {
      "pointer, and the Transcript shows it. A call is a conversation between two Extensions; its floor says whose turn "
      "it is. Follow keeps the newest entry in view, and scrolling up pauses it. On a project Line r adds a note as "
      "operator to the selected call: your own words, and the floor stays where it is. b composes a broadcast, one "
-     "message to several Extensions at once. Line status holds an overview of the Line, or its topology. Under the "
+     "message to several Extensions at once. Line status holds an overview of the Line, its topology, or its health. Under the "
      "Transcript, Where everyone is shows each Extension's place on its arc; a click on a lane opens it in Roadmaps. "
      "The digits 1 and 2 fold Calls and the Transcript."},
     {"Pair", 0, 0,
@@ -1254,7 +1257,7 @@ void action_guide(const Action &action, bool window = true) {
         } else if (action.label == "Offer a Git export" || action.label == "Fetch a Git branch") {
             ImGui::TextWrapped("The sender chooses a dedicated bare repository. Fetch writes the branch to refs/yip/PEER/BRANCH in this checkout. Start both ends within 30 seconds.");
         } else if (action.label == "Connect enrolled workstation") {
-            ImGui::TextWrapped("Choose the client directory created by Join a line and a local name for this Trunk. After connecting, F8 sets up an Extension.");
+            ImGui::TextWrapped("Choose the client directory this workstation was enrolled in and a local name for this Trunk. A red card in the Team room connects by itself. After connecting, F8 sets up an Extension.");
         } else if (action.label == "Review Line publication" || action.label == "Publish reviewed Line") {
             ImGui::TextWrapped("Stop the PBX. Review the destination host identity and checkpoint. Publishing permanently moves sequencing to the CO. Send the transfer folder to the host and the handover fingerprint through your trusted channel.");
         } else if (action.label == "Stop workstation PBX") {
@@ -2383,7 +2386,7 @@ extern "C" void board_toggle_view(int i) {
 extern "C" int board_views() {
     // The width is for the drawn rows an older PBX sends in place of data.
     // The assistants of a pair are read while their room is on screen.
-    return (desk[Broadcasts].open ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open ? 4 : 0) |
+    return (desk[Broadcasts].open ? 1 : 0) | (roadmaps_wanted() ? 2 : 0) | (desk[Relays].open || (room == RoomBoard && status_shown == StatusHealth) ? 4 : 0) |
            (desk[WorkstationBays].open ? 8 : 0) | (room == RoomPair ? 16 : 0) | (100 << 8);
 }
 extern "C" void board_help() {
@@ -2549,7 +2552,7 @@ extern "C" void board_init(const char *unicode_sample, uint32_t foreground[256],
     transcript_width = 0;
     follow = true;
     transcript_changed = false;
-    show_topology = false;
+    status_shown = StatusOverview;
 }
 
 extern "C" void board_snapshot(const char *line, const char *error, const char *id,
@@ -2776,16 +2779,23 @@ static void draw_board_room(int width, float pane_height, bool toggle_calls, boo
             ImGui::TextColored(fore_blue, "%s", live_line.c_str());
             if (!live_error.empty())
                 ImGui::TextColored(fore_red, "%s", live_error.c_str());
-            if (!live_topology.empty() && ImGui::BeginCombo("##status", show_topology ? "Topology" : "Overview")) {
-                if (ImGui::Selectable("Overview", !show_topology))
-                    show_topology = false;
-                if (ImGui::Selectable("Topology", show_topology))
-                    show_topology = true;
+            static const char *const shown_names[] = {"Overview", "Topology", "Health"};
+            if (ImGui::BeginCombo("##status", shown_names[status_shown])) {
+                for (int i = StatusOverview; i <= StatusHealth; ++i) {
+                    if (i == StatusTopology && live_topology.empty()) continue;
+                    if (ImGui::Selectable(shown_names[i], status_shown == i)) status_shown = i;
+                }
                 ImGui::EndCombo();
             }
+            if (ImGui::IsItemHovered())
+                hint("Line status — the Line's overview; its topology, who is attached where; or its health: this workstation's PBX, "
+                     "the relay of an attached Line and the checkpoint verified last.");
             divider();
-            if (show_topology && !live_topology.empty()) status_lines(live_topology, topology_colors);
-            else status_lines(live_overview, overview_colors, pbx_label(live_line));
+            if (status_shown == StatusTopology && !live_topology.empty()) status_lines(live_topology, topology_colors);
+            else if (status_shown == StatusHealth) {
+                if (extra_text[Relays].empty()) ImGui::TextDisabled("Reading the Line's health...");
+                else status_lines(extra_text[Relays], extra_inks[Relays], true);
+            } else status_lines(live_overview, overview_colors, pbx_label(live_line));
             ImGui::PopClipRect();
         }
         ImGui::End();

@@ -82,6 +82,7 @@ var frameCards = map[string]frameCard{
 	"Workstation PBX/Review Line publication":      card(shelfHost, "Shows what moving a Line to a Central Office would do: the host it would go to and the checkpoint it would start from."),
 	"Workstation PBX/Publish reviewed Line":        card(shelfHost, "Moves a Line to a Central Office for good and writes the transfer folder to send to its host. From then on the Central Office keeps the Line's order."),
 
+	"Workstation Bays/List Bays":                look(shelfBays, "Lists the Bays of this workstation with their holders, leases, tickets and queues. With a name, that Bay alone."),
 	"Workstation Bays/Add a Bay":                card(shelfBays, "Names a thing on this workstation that one assistant at a time may use, such as a build machine or a test device."),
 	"Workstation Bays/Show recent activity":     look(shelfBays, "Shows who held a Bay and who waited for it."),
 	"Workstation Bays/Recover an expired lease": card(shelfBays, "Frees a Bay whose lease ran out and was never given back. Check first that the work has really stopped."),
