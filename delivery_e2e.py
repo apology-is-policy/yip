@@ -239,14 +239,14 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
     # claude-rewake in a launch folder shared with a Codex seat, on a NAMED line.
     # No YIP_ROOT here: the hooks must find the line themselves, which the
     # unnamed hook commands used to get wrong (they derived the folder's line).
-    work = root / "strategies"
+    work = root / "project"
     work.mkdir()
     env2 = {k: v for k, v in env.items() if k != "YIP_ROOT"}
     env2["YIP_HOME"] = str(root / "home2")
     def run2(*args, body=None):
         return subprocess.check_output([binary, *args], input=body, text=True, cwd=work, env=env2)
-    run2("install", "--runtime", "claude-rewake", "--as", "claude", "--line", "strategies", "--local", "--wake-window", "5m")
-    run2("install", "--runtime", "codex", "--as", "codex", "--line", "strategies")
+    run2("install", "--runtime", "claude-rewake", "--as", "claude", "--line", "project", "--local", "--wake-window", "5m")
+    run2("install", "--runtime", "codex", "--as", "codex", "--line", "project")
     hooks = json.loads((work / ".claude/settings.local.json").read_text())["hooks"]
     rewake = [h for g in hooks["Stop"] for h in g["hooks"] if h.get("asyncRewake")]
     assert len(rewake) == 1 and rewake[0]["timeout"] == 300, rewake
@@ -259,17 +259,17 @@ with tempfile.TemporaryDirectory(prefix="yip-delivery-e2e-") as temp:
         waiter = subprocess.Popen(["sh", "-c", rewake[0]["command"]], stdin=hook_input, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, cwd=work, env=hook_env)
     deadline = time.monotonic() + 10
-    while "rewake armed" not in run2("line", "--line", "strategies"):
+    while "rewake armed" not in run2("line", "--line", "project"):
         assert time.monotonic() < deadline and waiter.poll() is None, "waiter never armed"
         time.sleep(0.1)
     second = subprocess.run(["sh", "-c", rewake[0]["command"]], input=stdin, capture_output=True, text=True, cwd=work, env=hook_env, timeout=10)
     assert second.returncode == 0, "a second waiter armed beside the first"
-    run2("call", "claude", "Review done", "--as", "codex", "--line", "strategies", body="Two findings in the locking.")
+    run2("call", "claude", "Review done", "--as", "codex", "--line", "project", body="Two findings in the locking.")
     _, err = waiter.communicate(timeout=10)
     assert waiter.returncode == 2 and "Yip coordination notices" in err and "Review done" in err, (waiter.returncode, err)
     started = subprocess.run(["sh", "-c", session_start], input=json.dumps({"cwd": str(work), "source": "startup"}),
                              capture_output=True, text=True, cwd=work, env=hook_env, timeout=10)
     assert "codex spoke" in started.stdout or "0001-review-done" in started.stdout, started
-    doctor = run2("doctor", "--runtime", "claude-rewake", "--line", "strategies")
+    doctor = run2("doctor", "--runtime", "claude-rewake", "--line", "project")
     assert "rewake (2/2)" in doctor and "not armed" in doctor, doctor
     print("PASS claude-rewake: generated hook arms one waiter, a Codex call wakes it with exit 2, named-line hooks resolve the right line")

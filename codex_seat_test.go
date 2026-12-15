@@ -263,20 +263,20 @@ func TestLinesHostingFindsTheJoinedLine(t *testing.T) {
 	dir := seatFixture(t)
 	t.Setenv("YIP_ROOT", "") // resolve lines under YIP_HOME, as a real install does
 	root := checkoutRoot(dir)
-	if _, err := InstallWith(dir, "strategies", "claude", true, "claude-rewake", InstallOptions{}); err != nil {
+	if _, err := InstallWith(dir, "project", "claude", true, "claude-rewake", InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := InstallWith(dir, "strategies", "codex", false, "codex", InstallOptions{}); err != nil {
+	if _, err := InstallWith(dir, "project", "codex", false, "codex", InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(linesHosting(root), ","); got != "strategies" {
+	if got := strings.Join(linesHosting(root), ","); got != "project" {
 		t.Fatal("lines hosting the folder:", got)
 	}
 	derived, _ := resolveLine(root)
-	if derived == "strategies" {
+	if derived == "project" {
 		t.Fatal("fixture: the derived line should differ from --line")
 	}
-	activeLine = "strategies"
+	activeLine = "project"
 	if err := UninstallWith(dir, "", ""); err != nil {
 		t.Fatal(err)
 	}

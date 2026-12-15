@@ -196,18 +196,18 @@ func TestBindNeedsTheRewakeRuntime(t *testing.T) {
 }
 
 func TestBindAcceptsAWindowsPathUnderWSL(t *testing.T) {
-	_, wt := seedSharedLaunch(t, "Strategies-wt-x")
+	_, wt := seedSharedLaunch(t, "Project-wt-x")
 	fakeProcs(t, nil, sessionA)
 	old := wslPath
 	t.Cleanup(func() { wslPath = old })
 	wslPath = func(p string) (string, error) {
-		if p != `C:\projects\Strategies-wt-x` {
+		if p != `C:\projects\Project-wt-x` {
 			t.Fatal("asked to convert", p)
 		}
 		return wt, nil
 	}
-	res, err := Bind("claude", sessionA, `C:\projects\Strategies-wt-x`, "")
-	if err != nil || res.Worktree != wt || res.Name != "strategies-wt-x" {
+	res, err := Bind("claude", sessionA, `C:\projects\Project-wt-x`, "")
+	if err != nil || res.Worktree != wt || res.Name != "project-wt-x" {
 		t.Fatal(res, err)
 	}
 }

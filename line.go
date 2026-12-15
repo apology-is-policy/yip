@@ -626,7 +626,7 @@ func InstallWith(cwd, lineOverride, asOverride string, local bool, runtime strin
 
 // sameDir: two spellings of one directory -- letter case on a case-insensitive
 // disk (macOS), a hard link, a bind mount. EvalSymlinks normalises symlinks
-// but not case, so `cd ~/Strategies` and `cd ~/strategies` gave two "checkouts"
+// but not case, so `cd ~/Project` and `cd ~/project` gave two "checkouts"
 // and the first registration blocked the second as a different folder.
 func sameDir(a, b string) bool {
 	if a == b {

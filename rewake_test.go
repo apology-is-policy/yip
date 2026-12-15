@@ -235,19 +235,19 @@ func TestEveryClaudeRuntimeNamesItsLine(t *testing.T) {
 	for _, runtime := range []string{"claude", "claude-channels"} {
 		t.Run(runtime, func(t *testing.T) {
 			dir := seatFixture(t)
-			if _, err := InstallWith(dir, "strategies", "claude", true, runtime, InstallOptions{}); err != nil {
+			if _, err := InstallWith(dir, "project", "claude", true, runtime, InstallOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			for ev, handlers := range readHooksFile(t, filepath.Join(dir, ".claude", "settings.local.json")) {
 				for _, h := range handlers {
-					if cmd, _ := h["command"].(string); !strings.Contains(cmd, "--line 'strategies' --as 'claude'") {
+					if cmd, _ := h["command"].(string); !strings.Contains(cmd, "--line 'project' --as 'claude'") {
 						t.Fatal(ev, cmd)
 					}
 				}
 			}
 			m, _ := readJSON(filepath.Join(dir, ".mcp.json"))
 			args, _ := json.Marshal(m["mcpServers"].(map[string]any)["yip"].(map[string]any)["args"])
-			if !strings.Contains(string(args), `"--line","strategies"`) || !strings.Contains(string(args), `"claude"`) {
+			if !strings.Contains(string(args), `"--line","project"`) || !strings.Contains(string(args), `"claude"`) {
 				t.Fatal(string(args))
 			}
 		})
